@@ -55,7 +55,7 @@ jobs:
           if [ ! -f js/config.js ] || grep -qF -e "'YOUR_SUPABASE_URL'" -e '"YOUR_SUPABASE_URL"' -e "'YOUR_SUPABASE_ANON_KEY'" -e '"YOUR_SUPABASE_ANON_KEY"' js/config.js; then
             echo "::warning::js/config.js still has placeholders. The site will show 'App not configured yet' until you fill in your Supabase URL and anon key (see README)."
           fi
-      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       # Ship only the static site. Tests, docs, SQL and scripts stay out of Pages.
       - name: Stage site files
         run: |
