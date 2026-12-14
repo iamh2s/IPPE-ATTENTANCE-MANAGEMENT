@@ -1,0 +1,130 @@
+// DOM helpers shared by every section. Untrusted text only enters through text nodes and textContent, never innerHTML.
+export const $ = (sel, root = document) => root.querySelector(sel);
+
+// el('td', { class: 'x', onclick: fn }, 'text', otherNode). Properties are set when the element has them, else attributes.
+export function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (k in n) n[k] = v;
+    else if (v != null && v !== false) n.setAttribute(k, v === true ? '' : v);
+  }
+  n.append(...kids.flat().filter((k) => k != null && k !== false));
+  return n;
+}
+
+export const ROLES = { hr: 'HR', supervisor: 'Supervisor', employee: 'Employee' };
+
+// ---- messages (live regions live in index.html) ----
+const ERRORS = {
+  not_registered: 'Your Google account is not registered. Contact HR.',
+  inactive: 'Your account is deactivated. Contact HR.',
+  forbidden: "You don't have permission for this.",
+  rate_limited: 'Too many requests. Wait a minute and try again.',
+  too_many_rows: 'Too many rows in one save.',
+  range_too_large: 'Pick a range of 12 months or less.',
+  wfh_not_allowed: 'WFH is not allowed for this employee.',
+  last_hr: 'At least one HR must stay active.',
+  unknown_code: 'Unknown status code.',
+  duplicate: 'Email or employee code already exists.',
+  invalid_input: 'Invalid input.',
+};
+export const errorText = (e) =>
+  typeof e === 'string' ? e : (ERRORS[e?.code] ?? 'Something went wrong. Check your connection, reload the page and try again.');
+
+export const clearMsg = () => {
+  $('#alert').textContent = '';
+  $('#status').textContent = '';
+};
+export const say = (text) => {
+  clearMsg();
+  $('#status').textContent = text;
+};
+export const fail = (e) => {
+  clearMsg();
+  if (typeof e !== 'string' && !ERRORS[e?.code]) console.error(e);
+  $('#alert').textContent = errorText(e);
+};
+
+// ---- actions ----
+// Run an async action: ignore re-entry while it is busy, show a failure in the alert region, resolve to undefined on failure.
+export async function run(fn, host) {
+  if (host?.getAttribute('aria-busy') === 'true') return;
+  host?.setAttribute('aria-busy', 'true');
+  clearMsg();
+  try {
+    return await fn();
+  } catch (e) {
+    fail(e);
+  } finally {
+    host?.removeAttribute('aria-busy');
+  }
+}
+
+// aria-disabled (not disabled) keeps keyboard focus on the button.
+export const off = (btn, yes) => (yes ? btn.setAttribute('aria-disabled', 'true') : btn.removeAttribute('aria-disabled'));
+export const isOff = (btn) => btn.getAttribute('aria-disabled') === 'true';
+export const on = (btn, fn) =>
+  btn.addEventListener('click', () => {
+    if (!isOff(btn)) fn();
+  });
+
+// Export buttons stay inert for 10 s after each use.
+export function onExport(btn, fn) {
+  btn.addEventListener('click', () => {
+    if (isOff(btn)) return say('Please wait a few seconds before exporting again.');
+    off(btn, true);
+    setTimeout(() => off(btn, false), 10000);
+    run(fn);
+  });
+}
+
+// CSV download with a UTF-8 BOM so Excel reads accents correctly.
+export function download(name, csv) {
+  const url = URL.createObjectURL(new Blob(['﻿', csv], { type: 'text/csv;charset=utf-8' }));
+  const a = el('a', { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Each call to stamp() starts a request; the returned check says whether it is still the newest (drops stale responses).
+export const stamp = () => {
+  let n = 0;
+  return () => {
+    const mine = ++n;
+    return () => mine === n;
+  };
+};
+
+// Replace a <select>'s options with [value, text] pairs; keep `value` selected when it is still offered.
+export function fill(sel, items, value) {
+  sel.replaceChildren(...items.map(([v, t]) => el('option', { value: v }, t)));
+  if (value !== undefined && items.some(([v]) => v === value)) sel.value = value;
+}
+
+// Coloured code badge; colour is only a hint, the code letters always show.
+export const chip = (code, c) =>
+  el('span', { class: 'chip', 'data-code': code, 'data-pv': c ? Number(c.present_value) : null, 'data-co': c?.is_comp_off ? '1' : null }, code);
+
+// ---- dates: always 'YYYY-MM-DD' strings, parsed as UTC so the viewer's zone never shifts a day ----
+const utc = (d) => new Date(`${d}T00:00:00Z`);
+export const today = () => new Date().toLocaleDateString('en-CA');
+export const isMonth = (s) => /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
+export const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(utc(s).getTime());
+export const addDays = (d, n) => new Date(utc(d).getTime() + n * 864e5).toISOString().slice(0, 10);
+export const monthRange = (ym) => {
+  const [y, m] = ym.split('-').map(Number);
+  return [`${ym}-01`, `${ym}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`];
+};
+export const days = (ym) => {
+  const [from, to] = monthRange(ym);
+  const out = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) out.push(d);
+  return out;
+};
+export const monthName = (ym) => utc(`${ym}-01`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+export const fmtDate = (d) => utc(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+export const weekday = (d) => utc(d).toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' });
+export const fmtTime = (ts) => new Date(ts).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });

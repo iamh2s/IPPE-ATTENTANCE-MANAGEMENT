@@ -1,0 +1,68 @@
+name: CI and deploy
+
+# Pull requests: tests only (no secrets, read-only token).
+# Push to main: tests, then deploy the static site to GitHub Pages.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One Pages deploy at a time; a running deploy is never cancelled half-way.
+concurrency:
+  group: ci-deploy-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: CI tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '26'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Syntax-check browser scripts
+        run: |
+          for f in js/*.js; do node --check "$f"; done
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Warn if config is not filled in
+        run: |
+          if [ ! -f js/config.js ] || grep -qF -e "'YOUR_SUPABASE_URL'" -e '"YOUR_SUPABASE_URL"' -e "'YOUR_SUPABASE_ANON_KEY'" -e '"YOUR_SUPABASE_ANON_KEY"' js/config.js; then
+            echo "::warning::js/config.js still has placeholders. The site will show 'App not configured yet' until you fill in your Supabase URL and anon key (see README)."
+          fi
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+      # Ship only the static site. Tests, docs, SQL and scripts stay out of Pages.
+      - name: Stage site files
+        run: |
+          mkdir _site
+          cp -r index.html css js _site/
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

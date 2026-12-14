@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net; connect-src https://*.supabase.co; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Attendance</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b5cad'/%3E%3Cpath d='M8 17l5 5 11-11' fill='none' stroke='%23fff' stroke-width='3.5'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./css/style.css">
+<script type="module" src="./js/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <h1>Attendance</h1>
+  <div id="who" hidden>
+    <span><span id="who-name"></span> <span id="who-role" class="badge"></span></span>
+    <button id="btn-logout" type="button" class="btn">Sign out</button>
+  </div>
+</header>
+
+<nav id="nav" aria-label="Sections" hidden>
+  <ul>
+    <li><a id="nav-my" href="#my">My attendance</a></li>
+    <li><a id="nav-mark" href="#mark">Mark attendance</a></li>
+    <li><a id="nav-reports" href="#reports">Reports</a></li>
+    <li><a id="nav-people" href="#people">People</a></li>
+    <li><a id="nav-codes" href="#codes">Status codes</a></li>
+    <li><a id="nav-audit" href="#audit">Audit log</a></li>
+  </ul>
+</nav>
+
+<div class="msg"><p id="alert" role="alert"></p><p id="status" role="status"></p></div>
+
+<main id="main" tabindex="-1">
+  <noscript><p>This app needs JavaScript.</p></noscript>
+  <p id="loading" role="status">Loading…</p>
+  <p id="print-meta" class="print-only"></p>
+
+  <section id="login" class="card login" hidden aria-labelledby="h-login">
+    <h2 id="h-login">Sign in</h2>
+    <p>Use the Google account HR registered for you.</p>
+    <button id="btn-login" type="button" class="btn primary">Sign in with Google</button>
+  </section>
+
+  <!-- My attendance: every role -->
+  <section id="sec-my" hidden aria-labelledby="h-my">
+    <h2 id="h-my" tabindex="-1">My attendance</h2>
+    <div class="bar no-print">
+      <label class="field"><span>Month</span><input id="my-month" type="month" required pattern="\d{4}-\d{2}" placeholder="YYYY-MM"></label>
+      <button id="my-csv" type="button" class="btn">Download CSV</button>
+      <button id="my-pdf" type="button" class="btn">Save as PDF</button>
+    </div>
+    <dl id="my-sum" class="sum"></dl>
+    <ul id="my-counts" class="chips" aria-label="Days by status"></ul>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="My attendance table">
+      <table id="my-table">
+        <caption></caption>
+        <thead><tr><th scope="col">Date</th><th scope="col">Day</th><th scope="col">Status</th><th scope="col">Note</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Mark attendance: supervisor (own team) and HR (everyone) -->
+  <section id="sec-mark" hidden aria-labelledby="h-mark">
+    <h2 id="h-mark" tabindex="-1">Mark attendance</h2>
+    <div class="bar no-print">
+      <label class="field"><span>Date</span><input id="mark-date" type="date" required></label>
+      <div id="mark-filters" class="contents" hidden>
+        <label class="field"><span>Department</span><select id="mark-dept"></select></label>
+        <label class="field"><span>Search</span><input id="mark-q" type="search" autocomplete="off" placeholder="Name or code"></label>
+      </div>
+    </div>
+    <p id="mark-hint" class="note"></p>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Attendance marking grid">
+      <table id="mark-table">
+        <caption></caption>
+        <thead><tr><th scope="col">Employee</th><th scope="col">Status</th><th scope="col">Note</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="actions sticky-actions no-print">
+      <p id="mark-count" class="note"></p>
+      <button id="mark-allp" type="button" class="btn">Mark all P</button>
+      <button id="mark-save" type="button" class="btn primary" aria-disabled="true">Save</button>
+    </div>
+  </section>
+
+  <!-- Reports: HR -->
+  <section id="sec-reports" hidden aria-labelledby="h-reports">
+    <h2 id="h-reports" tabindex="-1">Reports</h2>
+    <div class="bar no-print">
+      <label class="field"><span>Month</span><input id="rep-month" type="month" required pattern="\d{4}-\d{2}" placeholder="YYYY-MM"></label>
+      <label class="field"><span>Department</span><select id="rep-dept"></select></label>
+      <label class="field"><span>Employee</span><select id="rep-emp"></select></label>
+      <button id="rep-csv" type="button" class="btn">Download CSV</button>
+      <button id="rep-pdf" type="button" class="btn">Save as PDF</button>
+    </div>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Monthly report table">
+      <table id="rep-table"><caption></caption><thead></thead><tbody></tbody></table>
+    </div>
+    <p id="rep-legend" class="note"></p>
+  </section>
+
+  <!-- People: HR -->
+  <section id="sec-people" hidden aria-labelledby="h-people">
+    <h2 id="h-people" tabindex="-1">People</h2>
+    <form id="ppl-form" class="card no-print" autocomplete="off">
+      <h3 id="ppl-form-h">Add person</h3>
+      <div class="grid">
+        <label class="field"><span>Full name</span><input id="ppl-name" type="text" required maxlength="100"></label>
+        <label class="field"><span>Google email</span><input id="ppl-email" type="email" required maxlength="254"></label>
+        <label class="field"><span>Employee code</span><input id="ppl-code" type="text" required maxlength="20"></label>
+        <label class="field"><span>Department</span><input id="ppl-dept" type="text" maxlength="100" list="dept-list"></label>
+        <label class="field"><span>Role</span>
+          <select id="ppl-role"><option value="employee">Employee</option><option value="supervisor">Supervisor</option><option value="hr">HR</option></select>
+        </label>
+        <label class="field"><span>Supervisor (marks this person)</span><select id="ppl-sup"></select></label>
+      </div>
+      <label class="check"><input id="ppl-wfh" type="checkbox"> Work from home allowed</label>
+      <datalist id="dept-list"></datalist>
+      <div class="actions">
+        <button id="ppl-clear" type="button" class="btn">Clear</button>
+        <button type="submit" class="btn primary">Save person</button>
+      </div>
+    </form>
+    <div class="bar no-print">
+      <label class="field"><span>Search</span><input id="ppl-q" type="search" autocomplete="off" placeholder="Name, code, email"></label>
+      <button id="ppl-csv" type="button" class="btn">Download CSV</button>
+    </div>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="People table">
+      <table id="ppl-table">
+        <caption id="ppl-count"></caption>
+        <thead><tr>
+          <th scope="col">Name</th><th scope="col">Code</th><th scope="col">Email</th><th scope="col">Department</th>
+          <th scope="col">Role</th><th scope="col">Supervisor</th><th scope="col">WFH</th><th scope="col">Status</th>
+          <th scope="col"><span class="sr-only">Actions</span></th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Status codes: HR -->
+  <section id="sec-codes" hidden aria-labelledby="h-codes">
+    <h2 id="h-codes" tabindex="-1">Status codes</h2>
+    <form id="code-form" class="card no-print" autocomplete="off">
+      <h3 id="code-form-h">Add status code</h3>
+      <div class="grid">
+        <label class="field"><span>Code (letters, up to 6)</span><input id="code-code" type="text" required maxlength="6" pattern="[A-Za-z]{1,6}"></label>
+        <label class="field"><span>Label</span><input id="code-label" type="text" required maxlength="50"></label>
+        <label class="field"><span>Counts as present</span>
+          <select id="code-pv"><option value="1">1 day</option><option value="0.5">Half day</option><option value="0">Not present</option></select>
+        </label>
+        <label class="field"><span>Sort order</span><input id="code-sort" type="number" required min="0" max="9999" step="1" value="100"></label>
+      </div>
+      <label class="check"><input id="code-co" type="checkbox"> Uses up a comp-off day</label>
+      <label class="check"><input id="code-active" type="checkbox" checked> Active (can be marked)</label>
+      <div class="actions">
+        <button id="code-clear" type="button" class="btn">Clear</button>
+        <button type="submit" class="btn primary">Save code</button>
+      </div>
+    </form>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Status codes table">
+      <table id="code-table">
+        <caption>Status codes</caption>
+        <thead><tr>
+          <th scope="col">Code</th><th scope="col">Label</th><th scope="col">Counts as present</th><th scope="col">Comp-off</th>
+          <th scope="col">Sort</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Audit log: HR -->
+  <section id="sec-audit" hidden aria-labelledby="h-audit">
+    <h2 id="h-audit" tabindex="-1">Audit log</h2>
+    <form id="aud-form" class="bar no-print">
+      <label class="field"><span>From</span><input id="aud-from" type="date" required></label>
+      <label class="field"><span>To</span><input id="aud-to" type="date" required></label>
+      <label class="field"><span>Employee</span><select id="aud-emp"></select></label>
+      <button type="submit" class="btn primary">Show</button>
+      <button id="aud-csv" type="button" class="btn">Download CSV</button>
+    </form>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Audit log table">
+      <table id="aud-table">
+        <caption></caption>
+        <thead><tr>
+          <th scope="col">When</th><th scope="col">By</th><th scope="col">Action</th><th scope="col">Employee</th>
+          <th scope="col">Date</th><th scope="col">Before</th><th scope="col">After</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <nav class="pager no-print" aria-label="Audit log pages">
+      <button id="aud-newer" type="button" class="btn">Newer</button>
+      <span id="aud-page"></span>
+      <button id="aud-older" type="button" class="btn">Older</button>
+    </nav>
+  </section>
+</main>
+</body>
+</html>
