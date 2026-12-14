@@ -511,3 +511,27 @@ One part of F-02 is not checked by `CI-02c` and needs a manual check: the README
 
 **Maintenance note:**
 - A supabase-js upgrade may change the two pinned imports. F-07b will then fail, on purpose. Update `SCRIPT_SRC` in `frontend.attack.test.js` together with both CSPs.
+
+## Order S-01 (2026-12-14): project host known, key and CSP-host checks enforced
+
+**F-07c is enforced (P2B-04 closed).**
+- In both CSPs (the `index.html` meta tag and `_headers`), every `connect-src` source must be an https or wss URL with no wildcard.
+- Each source's host must equal the host of `SUPABASE_URL` in `js/config.js`, so the CSP and the config cannot drift apart.
+- A simulation on a repo copy showed it fails when `_headers` keeps the wildcard, and when the meta tag names another project.
+
+**CI-01b is now an allowlist** for `SUPABASE_ANON_KEY`. Accepted:
+- the exact placeholder;
+- a JWT whose role is `anon`;
+- `sb_publishable_` followed by 20 or more URL-safe characters.
+
+Everything else is refused, including `sb_secret_` keys, `service_role` JWTs and `authenticated` JWTs. `SUPABASE_URL` must be the placeholder or `https://<ref>.supabase.co`. The code (comments excluded) must not mention `sb_secret_` or `service_role`.
+
+**CI-01b2 self-check** confirms the allowlist refuses:
+- `sb_secret_` keys and `service_role` JWTs;
+- `authenticated` and role-less JWTs, and malformed JWTs;
+- an empty or too-short publishable key, and keys with leading or trailing whitespace;
+- the URL placeholder used as a key, and empty or null values.
+
+**Live values (public by design):** project `vthxvazuzshcetnjihxy.supabase.co` and an `sb_publishable_` key in `js/config.js`. CI-01 confirms that no secret key, non-anon JWT or password-bearing DB URL appears anywhere in the repo.
+
+**Full `npm test`: 365 tests, 365 pass, 0 fail, 0 todo.**

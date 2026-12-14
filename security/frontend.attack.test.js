@@ -126,8 +126,22 @@ test('F-07b2 the F-07b allowlist rejects the bare CDN host and unpinned or other
     'https://cdn.jsdelivr.net/npm/angular@1.8.3/angular.min.js', 'https:', '*']) assert.ok(!ok(bad), bad);
 });
 
-test('F-07c connect-src names the project host, not every Supabase project (P2B-04)', { todo: 'P2B-04: replace https://*.supabase.co with the real project host at setup (README step 5)' }, () => {
-  assert.ok(!(csp['connect-src'] ?? []).some((s) => s.includes('*')));
+// Both CSPs (meta and _headers) must name exactly the host of SUPABASE_URL, so the CSP and js/config.js cannot drift apart.
+test('F-07c connect-src in both CSPs is the SUPABASE_URL host, never a wildcard (P2B-04)', async () => {
+  const { SUPABASE_URL } = await import(pathToFileURL(join(ROOT, 'js/config.js')).href);
+  assert.match(SUPABASE_URL, /^https:\/\/[a-z0-9]+\.supabase\.co\/?$/, 'js/config.js SUPABASE_URL is not a real project URL yet');
+  const host = new URL(SUPABASE_URL).host;
+  const policies = { 'index.html meta': html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/)?.[1] };
+  if (existsSync(join(ROOT, '_headers'))) policies._headers = read('_headers').match(/Content-Security-Policy:\s*([^\n]+)/)?.[1];
+  for (const [where, policy] of Object.entries(policies)) {
+    const srcs = (policy ?? '').split(';').map((d) => d.trim().split(/\s+/)).find(([k]) => k === 'connect-src')?.slice(1) ?? [];
+    assert.ok(srcs.length, `${where}: no connect-src`);
+    for (const s of srcs) {
+      assert.doesNotMatch(s, /\*/, `${where}: wildcard ${s}`);
+      assert.match(s, /^(https|wss):\/\//, `${where}: ${s} is not an https or wss URL`);
+      assert.equal(new URL(s).host, host, `${where}: ${s} is not ${host}`);
+    }
+  }
 });
 
 test('F-07d framing is blocked: _headers sends frame-ancestors none (F-09 from phase 2)', () => {

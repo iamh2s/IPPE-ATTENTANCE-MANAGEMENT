@@ -60,10 +60,32 @@ test('CI-01 no secret in any repo file: no non-anon JWT, sb_secret_ key or DB UR
   assert.deepEqual(hits, []);
 });
 
-test('CI-01b js/config.js holds placeholders or the anon key, never another role', () => {
-  const cfg = read('js/config.js');
-  for (const [jwt] of cfg.matchAll(/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/g)) assert.equal(jwtPayload(jwt)?.role, 'anon');
-  assert.doesNotMatch(cfg, /service_role|sb_secret_/);
+// Allowlist for the browser key: the exact placeholder, a legacy anon JWT, or a publishable key. Everything else is refused,
+// in particular sb_secret_ keys and service_role JWTs, which bypass RLS.
+const browserKeyOk = (k) =>
+  k === 'YOUR_SUPABASE_ANON_KEY'
+  || /^sb_publishable_[A-Za-z0-9_-]{20,}$/.test(k)
+  || (/^eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+$/.test(k) && jwtPayload(k)?.role === 'anon');
+
+test('CI-01b js/config.js holds only the placeholder, an anon JWT or an sb_publishable_ key', async () => {
+  const { SUPABASE_URL, SUPABASE_ANON_KEY } = await import(new URL('../js/config.js', import.meta.url).href);
+  assert.ok(browserKeyOk(SUPABASE_ANON_KEY), 'SUPABASE_ANON_KEY is not a browser-safe key');
+  assert.match(SUPABASE_URL, /^(YOUR_SUPABASE_URL|https:\/\/[a-z0-9]+\.supabase\.co\/?)$/);
+  // Code only: the file's own comments warn against these keys by name.
+  const code = read('js/config.js').replace(/^\s*\/\/[^\n]*$/gm, '');
+  assert.doesNotMatch(code, /service_role|sb_secret_/, 'a secret key appears in config.js code');
+});
+
+test('CI-01b2 the key allowlist refuses secret, service-role and malformed keys (self-check)', () => {
+  const jwt = (payload) => `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.c2ln`;
+  for (const good of ['YOUR_SUPABASE_ANON_KEY', 'sb_publishable_RZKi4nI91lmf9_labtDCZw_JOQOVEJR', jwt({ role: 'anon' })]) {
+    assert.ok(browserKeyOk(good), good);
+  }
+  for (const bad of [['sb', 'secret', 'not-a-real-key'].join('_'), jwt({ role: 'service_role' }), jwt({ role: 'authenticated' }),
+    jwt({}), 'eyJ.eyJ.x', 'sb_publishable_', 'sb_publishable_short', ' sb_publishable_RZKi4nI91lmf9_labtDCZw_JOQOVEJR',
+    'sb_publishable_RZKi4nI91lmf9_labtDCZw_JOQOVEJR\n', 'YOUR_SUPABASE_URL', '', 'anon', undefined, null]) {
+    assert.ok(!browserKeyOk(bad), String(bad));
+  }
 });
 
 test('CI-01c .gitignore keeps .env files and local settings out of the repo', () => {
