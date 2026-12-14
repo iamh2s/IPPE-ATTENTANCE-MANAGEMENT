@@ -4,7 +4,11 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
 // createClient throws on a placeholder URL, so only build it once real values are pasted in.
 export const configured = SUPABASE_URL !== 'YOUR_SUPABASE_URL' && SUPABASE_ANON_KEY !== 'YOUR_SUPABASE_ANON_KEY';
-export const sb = configured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } }) : null;
+// sessionStorage: closing the browser signs the person out (shared site PCs). The PKCE verifier lives in the same storage and
+// survives the same-tab Google redirect. Cost: a new tab means signing in again.
+export const sb = configured
+  ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce', storage: window.sessionStorage } })
+  : null;
 
 // Shared, read-mostly data: the signed-in profile, every status code (inactive ones too, old rows still use them) and visible profiles.
 export const state = { me: null, codes: [], codeOf: new Map(), profiles: [], byId: new Map() };

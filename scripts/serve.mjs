@@ -20,6 +20,8 @@ const server = createServer(async (req, res) => {
     res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(req.method === 'HEAD' ? undefined : body);
   };
+  // Only our own origins: blocks DNS rebinding from other hostnames that resolve to 127.0.0.1.
+  if (req.headers.host !== `localhost:${PORT}` && req.headers.host !== `127.0.0.1:${PORT}`) return send(421);
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(405);
   let path;
   try {

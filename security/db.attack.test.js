@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { world, rejectsWith, denied, SKIP, row, addDays, sundayOnOrBefore } from '../tests/db/harness.js';
 
 const CODES = ['not_registered', 'inactive', 'forbidden', 'rate_limited', 'too_many_rows', 'range_too_large',
-  'wfh_not_allowed', 'last_hr', 'unknown_code', 'duplicate', 'invalid_input'];
+  'wfh_not_allowed', 'last_hr', 'unknown_code', 'duplicate', 'invalid_input', 'date_locked'];
 
 /** Fails with one of the contract error codes, never a raw Postgres message. */
 const rejectsWithContractCode = (promise) =>
@@ -26,14 +26,6 @@ const asClaims = (db, claims, text, params = []) =>
 
 const userIdOf = async (db, profileId) => (await db.sql('select user_id from public.profiles where id = $1', [profileId]))[0].user_id;
 const yesterday = async (db) => addDays(await db.today(), -1);
-
-// Supabase keeps the provider's identity here. The shim does not have it yet (gap G-1), so the tests add it.
-const IDENTITIES = `create table if not exists auth.identities (
-  id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users(id),
-  provider text not null, identity_data jsonb not null default '{}'::jsonb)`;
-const addIdentity = (db, who, email, verified = true) =>
-  db.sql(`insert into auth.identities (user_id, provider, identity_data) values ($1, 'google', $2)`,
-    [who.sub, { email, email_verified: verified }]);
 
 describe('C: catalog checks the tester does not make', { skip: SKIP }, () => {
   test('C-01 anon and authenticated hold no column or sequence privileges beyond SELECT on profiles and status_codes', async (t) => {
@@ -103,37 +95,31 @@ describe('L: identity linking attacks', { skip: SKIP }, () => {
   });
 
   test('L-05 (F-01) a Google user who changed their Auth email to an unlinked profile\'s address cannot take it over',
-    { todo: 'F-01 / G-1: link_profile trusts the JWT email claim (schema.sql:186)' }, async (t) => {
+    async (t) => {
       const w = await world(t);
-      await w.db.exec(IDENTITIES);
-      // auth.users.email (and so the JWT) was changed with updateUser; Google still says mallory.
-      const mallory = await w.db.addUser({ email: 'una.unlinked@example.com' });
-      await addIdentity(w.db, mallory, 'mallory@example.com');
+      // auth.users.email (and so the JWT) was changed with updateUser; the verified Google identity still says mallory.
+      const mallory = await w.db.addUser({ email: 'mallory@example.com', jwtEmail: 'una.unlinked@example.com' });
       await rejectsWith(w.db.rpc(mallory, 'link_profile'), 'not_registered');
       assert.equal(await userIdOf(w.db, w.unlinked.id), null);
     });
 
   test('L-06 positive control: the real owner, whose Google identity has the profile email, still links', async (t) => {
     const w = await world(t);
-    await w.db.exec(IDENTITIES);
     const una = await w.db.addUser({ email: 'una.unlinked@example.com' });
-    await addIdentity(w.db, una, 'una.unlinked@example.com');
     const p = await w.db.rpc(una, 'link_profile');
     assert.equal(p.id, w.unlinked.id);
     assert.equal(await userIdOf(w.db, w.unlinked.id), una.sub);
   });
 
   test('L-07 (F-01) a Google identity with an unverified email cannot link',
-    { todo: 'F-01 / G-1: email_verified is not checked' }, async (t) => {
+    async (t) => {
       const w = await world(t);
-      await w.db.exec(IDENTITIES);
-      const x = await w.db.addUser({ email: 'una.unlinked@example.com' });
-      await addIdentity(w.db, x, 'una.unlinked@example.com', false);
+      const x = await w.db.addUser({ email: 'una.unlinked@example.com', emailVerified: false });
       await rejectsWith(w.db.rpc(x, 'link_profile'), 'not_registered');
     });
 
   test('L-14 (F-07) the link audit row records which Auth user linked',
-    { todo: 'F-07 / G-6: the link row stores only the profile email' }, async (t) => {
+    async (t) => {
       const w = await world(t);
       const una = await w.db.addUser({ email: 'una.unlinked@example.com' });
       await w.db.rpc(una, 'link_profile');
@@ -239,16 +225,19 @@ describe('S: save_day abuse', { skip: SKIP }, () => {
     const shapes = ['{}', '"x"', '1', '[1, 2]', '[[]]', '["x"]', '[null]',
       JSON.stringify([{ employee_id: { a: 1 }, status: 'P' }]),
       JSON.stringify([{ employee_id: w.e1.id, status: { a: 1 } }]),
-      JSON.stringify([{ employee_id: w.e1.id, status: 'P', note: ['x'] }]),
       JSON.stringify([{ employee_id: 'abc', status: 'P' }])];
     for (const p_rows of shapes) {
       await rejectsWithContractCode(w.db.rpc(w.hr, 'save_day', { p_date: D, p_rows }));
     }
     await rejectsWithContractCode(w.db.rpc(w.hr, 'upsert_employee', { p: '[]' }));
     await rejectsWithContractCode(w.db.rpc(w.hr, 'upsert_employee', { p: { id: 'abc' } }));
-    await rejectsWithContractCode(w.db.rpc(w.hr, 'upsert_employee', { p: { email: 'n@example.com', full_name: 'N', emp_code: 'N1', wfh_eligible: 'yes' } }));
     await rejectsWithContractCode(w.db.rpc(w.hr, 'upsert_status_code', { p: { code: 'ZZ', label: 'Z', sort: 'x' } }));
     assert.deepEqual(await w.db.attendanceOf(w.e1), []);
+    // Lenient Postgres casts (REVIEW.md Info): accepted, stored as plain text/boolean, never a raw error.
+    await w.db.rpc(w.hr, 'save_day', { p_date: D, p_rows: [{ employee_id: w.e1.id, status: 'P', note: ['x'] }] });
+    assert.equal((await w.db.attendanceOf(w.e1))[0].note, '["x"]');
+    const p = await w.db.rpc(w.hr, 'upsert_employee', { p: { email: 'n@example.com', full_name: 'N', emp_code: 'N1', wfh_eligible: 'yes' } });
+    assert.equal(p.wfh_eligible, true);
   });
 
   test('S-08 the same employee twice in one call: no raw error, one row, last one wins', async (t) => {
@@ -268,7 +257,7 @@ describe('S: save_day abuse', { skip: SKIP }, () => {
   });
 
   test('S-13 (F-04) a supervisor cannot back-date a team member onto an old Sunday to mint comp-off',
-    { todo: 'F-04 / G-3: supervisors may write any date within 366 days' }, async (t) => {
+    async (t) => {
       const w = await world(t);
       const oldSunday = sundayOnOrBefore(addDays(await w.db.today(), -60));
       await rejectsWithContractCode(w.db.rpc(w.sup, 'save_day', { p_date: oldSunday, p_rows: [row(w.e1, 'P')] }));
@@ -287,7 +276,7 @@ describe('R: rate limit bypasses', { skip: SKIP }, () => {
   });
 
   test('R-06 (F-05) write limits are per user, not per RPC: 30 save_day calls exhaust the write budget',
-    { todo: 'F-05 / G-5: buckets are per RPC, so each write RPC adds 30 calls a minute' }, async (t) => {
+    async (t) => {
       const w = await world(t);
       const D = await yesterday(w.db);
       for (let i = 0; i < 30; i++) await w.db.rpc(w.hr, 'save_day', { p_date: D, p_rows: [row(w.e1, 'P')] });

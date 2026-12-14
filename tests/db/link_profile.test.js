@@ -40,13 +40,16 @@ describe('link_profile', { skip: SKIP }, () => {
     assert.equal((await w.db.auditFor(w.e1, 'link')).length, 0, 'already linked, so no new link event');
   });
 
-  test('linking writes one audit row with action link', async (t) => {
+  test('linking writes one audit row with action link, naming the email and the Auth user', async (t) => {
     const w = await world(t);
     const g = await w.db.addUser({ email: 'una.unlinked@example.com' });
     await w.db.rpc(g, 'link_profile');
     await w.db.rpc(g, 'link_profile');
     const rows = await w.db.auditFor(w.unlinked, 'link');
     assert.equal(rows.length, 1);
+    const text = `${rows[0].old_value ?? ''} ${rows[0].new_value ?? ''}`;
+    assert.ok(text.includes('una.unlinked@example.com'), 'the audit row names the email: ' + text);
+    assert.ok(text.includes(g.sub), 'the audit row names the Auth user id: ' + text);
   });
 
   test('a user who signed in with anything but Google is refused and nothing is linked', async (t) => {
@@ -90,13 +93,6 @@ describe('link_profile', { skip: SKIP }, () => {
     await rejectsWith(w.db.rpc(w.off, 'link_profile'), 'inactive');
   });
 
-  test('a user cannot link a profile by claiming another email: the email comes from the verified JWT only', async (t) => {
-    const w = await world(t);
-    const g = await w.db.addUser({ email: 'stranger2@example.com' });
-    await rejectsWith(w.db.rpc(g, 'link_profile'), 'not_registered');
-    assert.equal(await userId(w.db, w.unlinked.id), null);
-  });
-
   test('anon cannot call it', async (t) => {
     const w = await world(t);
     await denied(w.db.rpc('anon', 'link_profile'));
@@ -109,5 +105,64 @@ describe('link_profile', { skip: SKIP }, () => {
     await w.db.rpc(a, 'link_profile');
     await rejectsWith(w.db.rpc(b, 'link_profile'), 'not_registered');
     assert.equal(await userId(w.db, w.unlinked.id), a.sub);
+  });
+
+  describe('the email comes from the verified Google identity, never from the JWT claim', () => {
+    test('a JWT email claim that differs from the identity email cannot take over a profile', async (t) => {
+      const w = await world(t);
+      const attacker = await w.db.addUser({ email: 'attacker@example.com', jwtEmail: 'una.unlinked@example.com' });
+      await rejectsWith(w.db.rpc(attacker, 'link_profile'), 'not_registered');
+      assert.equal(await userId(w.db, w.unlinked.id), null);
+      assert.equal((await w.db.auditFor(w.unlinked, 'link')).length, 0);
+    });
+
+    test('the same attack against the first HR fails', async (t) => {
+      const w = await world(t);
+      const boss = await w.db.addProfile({ email: 'boss@example.com', full_name: 'Boss', emp_code: 'HR9', role: 'hr' });
+      const attacker = await w.db.addUser({ email: 'attacker@example.com', jwtEmail: 'boss@example.com' });
+      await rejectsWith(w.db.rpc(attacker, 'link_profile'), 'not_registered');
+      assert.equal(await userId(w.db, boss.id), null);
+    });
+
+    test('the identity email decides even when the JWT claim names someone else', async (t) => {
+      const w = await world(t);
+      const g = await w.db.addUser({ email: 'una.unlinked@example.com', jwtEmail: 'something.else@example.com' });
+      assert.equal((await w.db.rpc(g, 'link_profile')).id, w.unlinked.id);
+    });
+
+    test('an identity whose email Google did not verify cannot link', async (t) => {
+      const w = await world(t);
+      const g = await w.db.addUser({ email: 'una.unlinked@example.com', emailVerified: false });
+      await rejectsWith(w.db.rpc(g, 'link_profile'), 'not_registered');
+      assert.equal(await userId(w.db, w.unlinked.id), null);
+    });
+
+    test('a user with no identity row at all cannot link', async (t) => {
+      const w = await world(t);
+      const g = await w.db.addUser({ email: 'una.unlinked@example.com', identity: false });
+      await rejectsWith(w.db.rpc(g, 'link_profile'), 'not_registered');
+    });
+
+    test('a non-Google identity with the right email cannot link, even if the JWT says Google', async (t) => {
+      const w = await world(t);
+      const g = await w.db.addUser({ email: 'una.unlinked@example.com', provider: 'email' }); // identity provider: email
+      await rejectsWith(w.db.rpc({ ...g, provider: 'google' }, 'link_profile'), 'not_registered');
+      assert.equal(await userId(w.db, w.unlinked.id), null);
+    });
+
+    test('with several identities only the Google one counts, whichever was created first', async (t) => {
+      const w = await world(t);
+      const g = await w.db.addUser({ email: 'harmless@example.com', identity: false });
+      await w.db.addIdentity(g, { provider: 'email', email: 'una.unlinked@example.com', createdAt: '2026-01-01T00:00:00Z' }); // older, other login method
+      await w.db.addIdentity(g, { provider: 'google', email: 'harmless@example.com', createdAt: '2026-02-01T00:00:00Z' });
+      await rejectsWith(w.db.rpc(g, 'link_profile'), 'not_registered');
+      assert.equal(await userId(w.db, w.unlinked.id), null);
+    });
+
+    test('a verified Google identity is matched case-insensitively', async (t) => {
+      const w = await world(t);
+      const g = await w.db.addUser({ email: 'Una.UNLINKED@Example.com' });
+      assert.equal((await w.db.rpc(g, 'link_profile')).id, w.unlinked.id);
+    });
   });
 });

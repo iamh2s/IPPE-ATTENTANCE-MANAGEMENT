@@ -32,7 +32,7 @@ Rules for every agent:
 - Supabase JS pinned: `import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm'`
 - `js/config.js` exports `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the anon or publishable key, public by design).
 - Tests: Node 26 built-in runner, `npm test` = `node --test`. `package.json` has `"type": "module"`.
-- Dates are always `'YYYY-MM-DD'` strings. "Today" in the UI = local date: `new Date().toLocaleDateString('en-CA')`.
+- Dates are always `'YYYY-MM-DD'` strings. "Today" in the UI = local date: `new Date().toLocaleDateString('en-CA')`. "Today" in the database = `(now() at time zone 'Asia/Kolkata')::date`, one constant at the top of `schema.sql` (Supabase runs in UTC).
 - Naming: snake_case for all DB columns, RPC names, RPC args and JSON fields.
 
 ## 3. Roles
@@ -40,7 +40,7 @@ Rules for every agent:
 | Role (`profiles.role`) | Can | Cannot |
 |---|---|---|
 | `hr` | Everything: people CRUD (soft delete), roles, teams, WFH flag, status codes, mark/delete any attendance, reports, exports, audit | Remove or deactivate the last active HR |
-| `supervisor` | View own attendance. Create/update attendance for **own team** (`profiles.supervisor_id = own id`) | Delete attendance. Use WFH. Mark self or anyone outside the team. Any people/code/role change. Reports, audit |
+| `supervisor` | View own attendance. Create/update attendance for **own team** (`profiles.supervisor_id = own id`), only for dates from today − 7 to today | Delete attendance. Use WFH. Mark self or anyone outside the team. Any people/code/role change. Reports, audit |
 | `employee` | View own attendance, totals, comp-off balance. Export own records | Any write. See anyone else |
 
 **Visibility rule (used by every read):** HR sees all profiles; supervisor sees self + own team; employee sees self. Inactive or unlinked users see nothing.
@@ -51,10 +51,10 @@ Rules for every agent:
 profiles
   id             uuid pk default gen_random_uuid()
   user_id        uuid unique null references auth.users(id) on delete set null   -- set on first Google login
-  email          text unique not null      -- stored lowercase, trimmed
+  email          text unique not null      -- stored lowercase, trimmed, max 254 chars
   full_name      text not null             -- 1..100 chars
   emp_code       text unique not null      -- 1..20 chars
-  department     text null
+  department     text null                 -- max 100 chars
   role           text not null default 'employee' check (role in ('hr','supervisor','employee'))
   supervisor_id  uuid null references profiles(id)
   wfh_eligible   boolean not null default false
@@ -125,16 +125,16 @@ All RPCs: `SECURITY DEFINER`, `set search_path = ''`, fully qualified names, `EX
 | RPC | Args | Returns | Who | Rules |
 |---|---|---|---|---|
 | `ping` | none | `'ok'` | anyone | Keep-alive for the free tier. Reads no data. |
-| `link_profile` | none | profile JSON (section 7) | signed-in | Only Google users (`auth.jwt()->'app_metadata'->>'provider' = 'google'`). If a profile has `user_id = auth.uid()`: return it (`inactive` if not active). Else link the active profile whose `email = lower(jwt email)` and `user_id is null`, audit `link`, return it. Else `not_registered`. Call on every app load. |
+| `link_profile` | none | profile JSON (section 7) | signed-in | Only Google users (`auth.jwt()->'app_metadata'->>'provider' = 'google'`). If a profile has `user_id = auth.uid()`: return it (`inactive` if not active). Else link the active profile whose `email` equals the lowercased email of the caller's **Google identity** (`auth.identities`, provider `google`, `identity_data.email_verified` true; never the JWT `email` claim) and `user_id is null`; audit `link` with the email and the Auth user id; return it. Else `not_registered`. Call on every app load. |
 | `get_attendance` | `p_from date, p_to date, p_employee uuid default null` | JSON array of attendance rows, ordered by `att_date, employee_id` | all roles | Visibility rule. `p_employee` filters (must be visible, else `forbidden`). `p_to >= p_from`, span ≤ 366 days, else `range_too_large`. |
 | `get_comp_off` | `p_employee uuid default null` | JSON array `[{employee_id, earned, used, balance}]` | all roles | All-time, visibility rule. Earned = Sundays with `present_value > 0`. Used = rows whose code `is_comp_off`. Same rule as `compOffBalance` in JS. |
-| `save_day` | `p_date date, p_rows jsonb` | `{"saved": n, "deleted": m}` | hr, supervisor | `p_rows = [{employee_id, status, note}]`, 1..500 rows (`too_many_rows`). Upsert on `(employee_id, att_date)`, so retries are safe (idempotent). `status: null` = delete (HR only). Code must exist and be active (`unknown_code`). WFH only if employee `wfh_eligible` (`wfh_not_allowed`); supervisors may never set WFH (`forbidden`). Supervisor: only own team, never self (`forbidden`). Target employee must be active (`invalid_input`). `p_date` within today ± 366 days (`invalid_input`). Sets `marked_by`, `updated_at`. Audit via trigger. |
+| `save_day` | `p_date date, p_rows jsonb` | `{"saved": n, "deleted": m}` | hr, supervisor | `p_rows = [{employee_id, status, note}]`, 1..500 rows (`too_many_rows`). Upsert on `(employee_id, att_date)`, so retries are safe (idempotent). `status: null` = delete (HR only). Code must exist and be active (`unknown_code`). WFH only if employee `wfh_eligible` (`wfh_not_allowed`); supervisors may never set WFH (`forbidden`). Supervisor: only own team, never self (`forbidden`). Target employee must be active (`invalid_input`). `p_date` within today ± 366 days (`invalid_input`); supervisors only today − 7 to today (`date_locked`). Sets `marked_by`, `updated_at`. Audit via trigger. |
 | `upsert_employee` | `p jsonb` | profile JSON | hr | Fields: `id` (omit to create), `email`, `full_name`, `emp_code`, `department`, `wfh_eligible`. Never touches `role`, `supervisor_id`, `active`, `user_id`. Email change on a linked profile resets `user_id` to null. Validation → `invalid_input`, duplicate email/code → `duplicate`. Audit `profile_change`. |
 | `set_active` | `p_profile uuid, p_active boolean` | void | hr | Soft delete/restore. `last_hr` if it would leave zero active HR. Audit `active_change`. |
 | `set_role` | `p_profile uuid, p_role text` | void | hr | `last_hr` guard. Audit `role_change` (old/new role). Team links stay but only count while the role is `supervisor`. |
-| `set_supervisor` | `p_employee uuid, p_supervisor uuid` (null clears) | void | hr | `p_supervisor` must be an active `supervisor` and not the employee (`invalid_input`). Audit `team_change`. |
+| `set_supervisor` | `p_employee uuid, p_supervisor uuid` (null clears) | void | hr | `p_supervisor` must be an active `supervisor` and not the employee; the employee must not be `hr`; two supervisors may not be on each other's team (`invalid_input`). Audit `team_change`. |
 | `upsert_status_code` | `p jsonb` | status code JSON | hr | Fields: `code`, `label`, `present_value`, `is_comp_off`, `active`, `sort`. Validation → `invalid_input`. Audit `code_change`. |
-| `get_audit` | `p_from date, p_to date, p_employee uuid default null, p_limit int default 200, p_offset int default 0` | JSON array of audit rows, newest first | hr | Range on `changed_at::date`, ≤ 366 days. `p_limit` 1..1000. |
+| `get_audit` | `p_from date, p_to date, p_employee uuid default null, p_limit int default 200, p_offset int default 0` | JSON array of audit rows, newest first | hr | Range on the Asia/Kolkata date of `changed_at`, ≤ 366 days. `p_limit` 1..1000. |
 
 JSON is returned as one `jsonb` value (not `setof`), so the API's 1000-row cap never truncates results silently.
 
@@ -170,11 +170,12 @@ RPCs fail with `raise exception '<code>'`. The frontend reads `error.message` an
 | `last_hr` | Would leave zero active HR | "At least one HR must stay active." |
 | `unknown_code` | Status code missing or inactive | "Unknown status code." |
 | `duplicate` | Email or employee code already used | "Email or employee code already exists." |
+| `date_locked` | Supervisor marking outside today − 7 to today | "Supervisors can only mark the last 7 days. Ask HR for older dates." |
 | `invalid_input` | Anything else failing validation | "Invalid input." |
 
 ## 9. Rate limits
 
-- Each write RPC: 30 calls per user per minute. `get_attendance`, `get_comp_off`, `get_audit`: 60 per user per minute. Over the limit: `rate_limited`.
+- All write RPCs together: 30 calls per user per minute. All read RPCs together (`get_attendance`, `get_comp_off`, `get_audit`): 60 per user per minute. Counted per user and class under a per-user advisory lock, so parallel calls cannot slip past. Over the limit: `rate_limited`.
 - Login attempts: Supabase Auth built-in limits.
 - UI: each export button is disabled for 10 s after use.
 - All limit numbers are constants at the top of `supabase/schema.sql`.
@@ -211,28 +212,37 @@ The download adds a UTF-8 BOM (`﻿`) so Excel shows names correctly; `toCsv` it
 
 ## 12. Repository, hosting and automation (added by master)
 
-- Repo: `https://github.com/iamh2s/IPPE-ATTENTANCE-MANAGEMENT` (**public**, currently empty, default branch `main`).
-- Live site: `https://iamh2s.github.io/IPPE-ATTENTANCE-MANAGEMENT/` (a sub-path). Every URL in `index.html`, CSS and JS must be **relative** (`./js/app.js`, never `/js/app.js`).
+- Repo: `https://github.com/iamh2s/IPPE-ATTENTANCE-MANAGEMENT` (**public**, default branch `main`). The master pushed a first snapshot; it keeps pushing after integration.
+- Hosting: **Cloudflare Pages** (free, fastest CDN), deployed from GitHub Actions. GitHub Pages is **not** used.
+  - Pages project name `ippe-attendance` → `https://ippe-attendance.pages.dev/`. If Cloudflare adds a suffix because the name is taken, the real URL is printed by the deploy job and shown in the Cloudflare dashboard.
+  - Keep every URL in `index.html`, CSS and JS **relative** (`./js/app.js`, never `/js/app.js`).
 - Local preview: `http://localhost:5173/` via `scripts/serve.mjs`.
-- Supabase redirect URLs to document: `http://localhost:5173/` and the live site URL above.
-- Agents never run `git init`, commit or push. The master does that at the end, after the user approves.
+- Supabase redirect URLs to document: `http://localhost:5173/` and the live Cloudflare URL.
+- Agents never run `git init`, commit or push. Only the master does, after the user approves.
 
 Public repo rules:
-- Never commit a secret: no service-role key, DB password or connection string anywhere in the repo. The anon key and project URL in `js/config.js` are public by design and may be committed.
+- Never commit a secret: no service-role key, DB password, connection string or Cloudflare token anywhere in the repo. The anon key and project URL in `js/config.js` are public by design and may be committed.
 - No workflow may publish employee data: no database dumps or exports as workflow artifacts or logs (public repo artifacts and logs are readable by others).
-- No `pull_request_target`; workflows triggered by pull requests get no secrets. Least-privilege `permissions` on every workflow.
+- No `pull_request_target`; workflows triggered by pull requests get no secrets. Least-privilege `permissions` on every workflow. Third-party actions pinned to a full commit SHA.
 
 Automation (owned by devops):
 
 | Workflow | Trigger | Does |
 |---|---|---|
-| CI + deploy | pull request: test only. Push to `main`: test, then deploy | `npm ci`, `npm test` (unit, PGlite DB tests, security attack tests), `node --check` on JS. Deploy only `index.html`, `css/`, `js/` to GitHub Pages. |
-| DB deploy | push to `main` touching `supabase/schema.sql`, plus manual | Runs `supabase/schema.sql` with `psql -v ON_ERROR_STOP=1` using secret `SUPABASE_DB_URL` (Supabase **Session pooler** string; GitHub runners have no IPv6, so the direct connection fails). Job uses environment `production` so the user can require approval. Runs only after tests pass. Never runs `first_hr.sql`. |
+| CI + deploy | pull request: test only. Push to `main`: test, then deploy | `npm ci`, `npm test` (unit, PGlite DB tests, security attack tests), `node --check` on JS. Deploy stages only `index.html`, `css/`, `js/` into `_site/` and runs `wrangler pages deploy _site --project-name=ippe-attendance --branch=main` through `cloudflare/wrangler-action` (pinned SHA), creating the Pages project first if it does not exist. Secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; if either is missing, print a warning and skip the deploy (do not fail). |
+| DB deploy | push to `main` touching `supabase/schema.sql`, plus manual | Runs `supabase/schema.sql` with `psql -v ON_ERROR_STOP=1` using secret `SUPABASE_DB_URL` (Supabase **Session pooler** string; GitHub runners have no IPv6, so the direct connection fails). Job uses environment `production` so the user can require approval. Runs only after tests pass. Never runs `first_hr.sql`. If the secret is missing, print a warning and skip (do not fail). |
 | Keep-alive | twice a week, plus manual | Calls the `ping` RPC using the URL and anon key read from `js/config.js` (no secrets needed). |
 | Dependabot | weekly | Updates GitHub Actions versions and npm dev dependencies. |
 | CodeQL | pull request, push to `main`, weekly | JavaScript code scanning (free for public repos). |
 
+- Security hardening from security/REVIEW.md (owners in brackets):
+  - [devops] Site deploy job uses environment `cloudflare` (deployment branch `main` only, no reviewer) holding the environment secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. DB deploy uses environment `production` (branch `main` only, **required reviewer mandatory**) holding the environment secret `SUPABASE_DB_URL`. No repository-level secrets.
+  - [devops] `psql -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse`; `npm ci --ignore-scripts` everywhere; wrangler-action steps set an exact `wranglerVersion`; `scripts/serve.mjs` answers 421 unless the Host header is `localhost:5173` or `127.0.0.1:5173`.
+  - [frontend] `_headers` at the repo root: the meta CSP plus `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Strict-Transport-Security: max-age=31536000`. [devops] The deploy copies `_headers` into `_site/`.
+  - [frontend] The Supabase client keeps the session in `sessionStorage`, so closing the browser signs the person out (shared site PCs). Sign-in errors show a fixed message, never text from the URL. Every `rpc()` call wraps `upsert_*` payloads as `{ p: { ... } }`.
+  - [master, at setup] When `js/config.js` gets the real project URL, replace the `*.supabase.co` wildcards in `connect-src` with that exact host, in both the meta CSP and `_headers` (P2B-04).
+- `.gitattributes` (devops) sets `* text=auto eol=lf`, so Windows checkouts do not turn scripts and SQL into CRLF.
 - `supabase/schema.sql` is applied automatically on every change, so it must be safe to re-run on a live database: no `drop table`, no `truncate`, no data loss; additive changes only.
 - If `js/config.js` still holds placeholders, the page shows "App not configured yet, see README" instead of failing, and the deploy job prints a warning (it does not fail).
 - Placeholder values are exactly `'YOUR_SUPABASE_URL'` and `'YOUR_SUPABASE_ANON_KEY'`. Every check (page, deploy warning, `scripts/ping.mjs`) compares against these exact values, case-sensitive, never a loose word match (a real key or a comment could contain "your").
-- User-only steps (the agents and master never do these): create the Supabase project and Google OAuth client, enable Pages with source "GitHub Actions", add secret `SUPABASE_DB_URL`, create the `production` environment, add branch protection on `main`.
+- User-only steps (the agents and master never do these): create the Supabase project and Google OAuth client; create the Cloudflare account and an API token with the "Cloudflare Pages: Edit" permission; create GitHub environments `cloudflare` (secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) and `production` (secret `SUPABASE_DB_URL`, required reviewer), both limited to `main`; add branch protection on `main`.

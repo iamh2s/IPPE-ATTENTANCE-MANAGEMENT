@@ -90,6 +90,31 @@ describe('upsert_employee', { skip: SKIP }, () => {
     });
   });
 
+  describe('length caps', () => {
+    const email = (n) => `${'a'.repeat(n - '@example.com'.length)}@example.com`;
+
+    test('an email of 254 characters is accepted, 255 is invalid_input', async (t) => {
+      const w = await world(t);
+      const ok = await upsert(w, w.hr, { ...NEW, email: email(254) });
+      assert.equal(ok.email.length, 254);
+      await rejectsWith(upsert(w, w.hr, { ...NEW, email: email(255), emp_code: 'N2' }), 'invalid_input');
+    });
+
+    test('a department of 100 characters is accepted, 101 is invalid_input, on create and on update', async (t) => {
+      const w = await world(t);
+      assert.equal((await upsert(w, w.hr, { ...NEW, department: 'd'.repeat(100) })).department.length, 100);
+      await rejectsWith(upsert(w, w.hr, { ...NEW, email: 'two@example.com', emp_code: 'N2', department: 'd'.repeat(101) }), 'invalid_input');
+      await rejectsWith(upsert(w, w.hr, { id: w.e1.id, department: 'd'.repeat(101) }), 'invalid_input');
+      assert.equal((await profile(w.db, w.e1.id)).department, null);
+    });
+
+    test('an email change to an over-long address on a linked profile is refused and keeps the link', async (t) => {
+      const w = await world(t);
+      await rejectsWith(upsert(w, w.hr, { id: w.e1.id, email: email(255) }), 'invalid_input');
+      assert.equal((await profile(w.db, w.e1.id)).user_id, w.e1.sub);
+    });
+  });
+
   describe('duplicate', () => {
     test('same email (any case) or same employee code is refused on create', async (t) => {
       const w = await world(t);
@@ -319,6 +344,25 @@ describe('set_supervisor', { skip: SKIP }, () => {
     await w.db.rpc(w.hr, 'set_active', { p_profile: w.sup2.id, p_active: false });
     await rejectsWith(setSup(w, w.hr, w.e1, w.sup2), 'invalid_input'); // deactivated
     assert.equal((await profile(w.db, w.e1.id)).supervisor_id, w.sup.id, 'nothing changed');
+  });
+
+  test('an HR can never be put on a team', async (t) => {
+    const w = await world(t);
+    await rejectsWith(setSup(w, w.hr, w.hr2, w.sup), 'invalid_input');
+    assert.equal((await profile(w.db, w.hr2.id)).supervisor_id, null);
+  });
+
+  test('two supervisors may not be on each other’s team (A under B, then B under A)', async (t) => {
+    const w = await world(t);
+    await setSup(w, w.hr, w.sup2, w.sup); // one direction is fine: Sia is on Sam's team
+    assert.equal((await profile(w.db, w.sup2.id)).supervisor_id, w.sup.id);
+    await rejectsWith(setSup(w, w.hr, w.sup, w.sup2), 'invalid_input'); // and not the other way round
+    assert.equal((await profile(w.db, w.sup.id)).supervisor_id, null);
+  });
+
+  test('a supervisor is never their own supervisor, even through a one-step cycle', async (t) => {
+    const w = await world(t);
+    await rejectsWith(setSup(w, w.hr, w.sup, w.sup), 'invalid_input');
   });
 
   test('an unknown employee is invalid_input', async (t) => {

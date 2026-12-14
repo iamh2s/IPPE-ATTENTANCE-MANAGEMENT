@@ -1,7 +1,7 @@
 name: CI and deploy
 
 # Pull requests: tests only (no secrets, read-only token).
-# Push to main: tests, then deploy the static site to GitHub Pages.
+# Push to main (or a manual run on main): tests, then deploy to Cloudflare Pages.
 on:
   pull_request:
   push:
@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 
-# One Pages deploy at a time; a running deploy is never cancelled half-way.
+# One deploy at a time; a running deploy is never cancelled half-way.
 concurrency:
   group: ci-deploy-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -28,41 +28,73 @@ jobs:
         with:
           node-version: '26'
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm test
       - name: Syntax-check browser scripts
         run: |
           for f in js/*.js; do node --check "$f"; done
 
   deploy:
-    name: Deploy to GitHub Pages
+    name: Deploy to Cloudflare Pages
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
+    # Environment "cloudflare": its secrets are only given to runs on main.
+    environment: cloudflare
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - name: Check Cloudflare secrets
+        id: secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::warning::Cloudflare secrets are missing from the 'cloudflare' environment (CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID). Skipping the deploy. See README."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Warn if config is not filled in
         run: |
           if [ ! -f js/config.js ] || grep -qF -e "'YOUR_SUPABASE_URL'" -e '"YOUR_SUPABASE_URL"' -e "'YOUR_SUPABASE_ANON_KEY'" -e '"YOUR_SUPABASE_ANON_KEY"' js/config.js; then
             echo "::warning::js/config.js still has placeholders. The site will show 'App not configured yet' until you fill in your Supabase URL and anon key (see README)."
           fi
-      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
-      # Ship only the static site. Tests, docs, SQL and scripts stay out of Pages.
+      # Ship only the static site (plus _headers when present). Tests, docs, SQL and scripts stay out.
       - name: Stage site files
+        if: steps.secrets.outputs.ready == 'true'
         run: |
           mkdir _site
           cp -r index.html css js _site/
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+          if [ -f _headers ]; then cp _headers _site/; fi
+      # Creates the project on the first run. "Already exists" on later runs is expected;
+      # a real failure shows up in the deploy step below.
+      - name: Create Pages project if missing
+        if: steps.secrets.outputs.ready == 'true'
+        continue-on-error: true
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
-          path: _site
-      - id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: '4.173.1'
+          command: pages project create ippe-attendance --production-branch=main
+      - name: Deploy
+        if: steps.secrets.outputs.ready == 'true'
+        id: deploy
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: '4.173.1'
+          command: pages deploy _site --project-name=ippe-attendance --branch=main
+      - name: Print the site address
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          DEPLOY_URL: ${{ steps.deploy.outputs.deployment-url }}
+        run: |
+          echo "::notice::Site deployed at ${DEPLOY_URL:-https://ippe-attendance.pages.dev/}"
+          echo "If the address differs from this, the Cloudflare dashboard shows the exact one."

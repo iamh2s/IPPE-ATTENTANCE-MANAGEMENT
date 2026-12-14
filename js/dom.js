@@ -28,6 +28,7 @@ const ERRORS = {
   unknown_code: 'Unknown status code.',
   duplicate: 'Email or employee code already exists.',
   invalid_input: 'Invalid input.',
+  date_locked: 'Supervisors can only mark the last 7 days. Ask HR for older dates.',
 };
 export const errorText = (e) =>
   typeof e === 'string' ? e : (ERRORS[e?.code] ?? 'Something went wrong. Check your connection, reload the page and try again.');

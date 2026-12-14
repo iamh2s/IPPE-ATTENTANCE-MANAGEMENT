@@ -164,6 +164,12 @@ describe('summarizeMonth', () => {
     assert.deepEqual(a, b);
   });
 
+  test('marked is the number of records, even when two records share a date', () => {
+    const r = summarizeMonth([rec('2026-12-01', 'P'), rec('2026-12-01', 'A'), rec('2026-12-02', 'P')], CODES);
+    assert.equal(r.marked, 3);
+    assert.deepEqual(r.counts, { P: 2, A: 1 });
+  });
+
   test('result has exactly counts, present, marked', () => {
     assert.deepEqual(Object.keys(summarizeMonth([], CODES)).sort(), ['counts', 'marked', 'present']);
   });
@@ -209,8 +215,9 @@ describe('compOffBalance', () => {
       { code: 'CO', present_value: 0, is_comp_off: false },
       { code: 'OFF', present_value: 0, is_comp_off: true },
     ];
-    const r = compOffBalance([rec(MON, 'CO'), rec('2026-12-15', 'OFF')], codes);
-    assert.equal(r.used, 1);
+    // CO (flag false) must not count; both OFF rows (flag true) must.
+    const r = compOffBalance([rec(MON, 'CO'), rec('2026-12-15', 'OFF'), rec('2026-12-16', 'OFF')], codes);
+    assert.equal(r.used, 2);
   });
 
   test('present_value as a string is coerced before the > 0 test', () => {

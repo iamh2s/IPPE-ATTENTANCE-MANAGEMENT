@@ -217,6 +217,23 @@ describe('get_audit', { skip: SKIP }, () => {
     assert.deepEqual(await audit(w, w.hr, { p_from: addDays(today, 1), p_to: addDays(today, 5), p_employee: w.e1.id }), []);
   });
 
+  test('the day of a change is its Asia/Kolkata date, whatever the session time zone', async (t) => {
+    const w = await world(t);
+    // 18:29:59 UTC is 23:59:59 IST on the 14th; one second later it is the 15th in India.
+    const at = async (ts) => (await w.db.sql(`insert into public.attendance_audit (changed_at, action, employee_id, new_value) values ($1, 'update', $2, $3) returning id`, [ts, w.e1.id, ts]))[0].id;
+    const late14 = await at('2026-12-14T18:29:59Z');
+    const early15 = await at('2026-12-14T18:30:00Z');
+    const ids = async (from, to, tz) => (await w.db.as(w.hr, async (tx) => {
+      if (tz) await tx.sql(`set local time zone '${tz}'`);
+      return (await tx.sql(`select public.get_audit($1::date, $2::date, $3::uuid) as r`, [from, to, w.e1.id]))[0].r;
+    })).map((r) => r.id);
+    for (const tz of [null, 'UTC', 'America/Los_Angeles', 'Pacific/Kiritimati']) {
+      assert.deepEqual(await ids('2026-12-14', '2026-12-14', tz), [late14], `14th, tz ${tz}`);
+      assert.deepEqual(await ids('2026-12-15', '2026-12-15', tz), [early15], `15th, tz ${tz}`);
+      assert.deepEqual((await ids('2026-12-14', '2026-12-15', tz)).sort((a, b) => a - b), [late14, early15], `both, tz ${tz}`);
+    }
+  });
+
   test('pages with p_limit and p_offset without gaps or repeats', async (t) => {
     const w = await world(t);
     const day = await w.db.today();

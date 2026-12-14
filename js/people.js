@@ -54,13 +54,16 @@ async function submit(ev) {
   const sup = $('#ppl-sup').value || null;
   await run(async () => {
     try {
+      // upsert_employee takes ONE argument named p (a jsonb object), so the payload is wrapped
       const saved = await rpc('upsert_employee', {
-        ...(editId && { id: editId }),
-        email: v('#ppl-email'),
-        full_name: v('#ppl-name'),
-        emp_code: v('#ppl-code'),
-        department: v('#ppl-dept'),
-        wfh_eligible: $('#ppl-wfh').checked,
+        p: {
+          ...(editId && { id: editId }),
+          email: v('#ppl-email'),
+          full_name: v('#ppl-name'),
+          emp_code: v('#ppl-code'),
+          department: v('#ppl-dept'),
+          wfh_eligible: $('#ppl-wfh').checked,
+        },
       });
       editId = saved.id; // if a later step fails, a retry must update this person, not create a duplicate
       const cur = state.byId.get(saved.id); // undefined for a new person: role employee, no supervisor

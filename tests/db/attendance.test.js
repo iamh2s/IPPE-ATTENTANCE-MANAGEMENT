@@ -138,6 +138,10 @@ describe('save_day', { skip: SKIP }, () => {
       const w = await world(t);
       await rejectsWith(save(w, w.sup, await w.db.today(), [row(w.sup, 'P')]), 'forbidden');
       assert.deepEqual(await w.db.attendanceOf(w.sup), []);
+      // Defence in depth: even if bad data (SQL editor) made a supervisor their own supervisor, they still cannot mark themselves.
+      await w.db.sql(`update public.profiles set supervisor_id = id where id = $1`, [w.sup.id]);
+      await rejectsWith(save(w, w.sup, await w.db.today(), [row(w.sup, 'P')]), 'forbidden');
+      assert.deepEqual(await w.db.attendanceOf(w.sup), []);
     });
 
     test('a deactivated team member cannot be marked', async (t) => {
@@ -160,6 +164,89 @@ describe('save_day', { skip: SKIP }, () => {
       await w.db.rpc(w.hr, 'set_role', { p_profile: w.sup.id, p_role: 'supervisor' });
       assert.equal((await save(w, w.sup, day, [row(w.e1, 'P')])).saved, 1);
     });
+  });
+
+  describe('date window (today is Asia/Kolkata)', () => {
+    test('a supervisor can save from today - 7 up to today, both ends included', async (t) => {
+      const w = await world(t);
+      const today = await w.db.today();
+      for (const d of [today, addDays(today, -1), addDays(today, -7)]) assert.equal((await save(w, w.sup, d, [row(w.e1, 'P')])).saved, 1, d);
+    });
+
+    test('a supervisor outside that window gets date_locked and nothing is saved or audited', async (t) => {
+      const w = await world(t);
+      const today = await w.db.today();
+      for (const d of [addDays(today, -8), addDays(today, 1), addDays(today, -30), addDays(today, -366), addDays(today, 366)]) {
+        await rejectsWith(save(w, w.sup, d, [row(w.e1, 'P')]), 'date_locked');
+      }
+      assert.deepEqual(await w.db.attendanceOf(w.e1), []);
+      assert.deepEqual(await w.db.auditFor(w.e1), []);
+    });
+
+    test('a supervisor cannot edit an old row either, so history stays as HR left it', async (t) => {
+      const w = await world(t);
+      const old = addDays(await w.db.today(), -30);
+      await w.db.seedAttendance(w.e1, old, 'A');
+      await rejectsWith(save(w, w.sup, old, [row(w.e1, 'P')]), 'date_locked');
+      assert.equal((await w.db.attendanceOf(w.e1))[0].status, 'A');
+    });
+
+    test('HR keeps the full window: -8, +1, and exactly today +/- 366 work; 367 does not', async (t) => {
+      const w = await world(t);
+      const today = await w.db.today();
+      for (const d of [addDays(today, -8), addDays(today, 1), addDays(today, -366), addDays(today, 366)]) assert.equal((await save(w, w.hr, d, [row(w.e1, 'P')])).saved, 1, d);
+      for (const d of [addDays(today, -367), addDays(today, 367)]) await rejectsWith(save(w, w.hr, d, [row(w.e1, 'P')]), 'invalid_input');
+    });
+
+    test('a supervisor in a locked window still gets the other errors first for non-supervisors: an employee is forbidden, not date_locked', async (t) => {
+      const w = await world(t);
+      await rejectsWith(save(w, w.e1, addDays(await w.db.today(), -30), [row(w.e1, 'P')]), 'forbidden');
+    });
+
+    // Pin the clock to 00:30 IST on 15 Dec, which is still 14 Dec in UTC: "today" must be the 15th.
+    const NIGHT = '2026-12-14T19:00:00Z';
+
+    test('at 00:30 IST (still yesterday in UTC) a supervisor can mark the Indian date, and the lock follows India', async (t) => {
+      const w = await world(t);
+      await w.db.withClock(NIGHT, async () => {
+        assert.equal(await w.db.today(), '2026-12-15');
+        for (const d of ['2026-12-15', '2026-12-08']) assert.equal((await save(w, w.sup, d, [row(w.e1, 'P')])).saved, 1, d);
+        for (const d of ['2026-12-16', '2026-12-07']) await rejectsWith(save(w, w.sup, d, [row(w.e1, 'P')]), 'date_locked');
+      });
+    });
+
+    test('at 00:30 IST HR can reach today +/- 366 counted from the Indian date', async (t) => {
+      const w = await world(t);
+      await w.db.withClock(NIGHT, async () => {
+        for (const d of ['2027-12-16', '2025-12-14']) assert.equal((await save(w, w.hr, d, [row(w.e1, 'P')])).saved, 1, d);
+        for (const d of ['2027-12-17', '2025-12-13']) await rejectsWith(save(w, w.hr, d, [row(w.e1, 'P')]), 'invalid_input');
+      });
+    });
+
+    // The window must follow Asia/Kolkata, not the database session's time zone. At any moment at least one of
+    // these zones has a calendar date different from India's, so a window built on current_date fails here.
+    const ZONES = ['UTC', 'Asia/Kolkata', 'America/Los_Angeles', 'Pacific/Pago_Pago', 'Pacific/Kiritimati'];
+    const saveIn = (w, who, tz, date, rows) =>
+      w.db.as(who, async (tx) => {
+        await tx.sql(`set local time zone '${tz}'`);
+        return (await tx.sql(`select public.save_day($1::date, $2::jsonb) as r`, [date, JSON.stringify(rows)]))[0].r;
+      });
+
+    for (const tz of ZONES) {
+      test(`the supervisor window is the same with the session time zone set to ${tz}`, async (t) => {
+        const w = await world(t);
+        const today = await w.db.today();
+        for (const d of [today, addDays(today, -7)]) assert.equal((await saveIn(w, w.sup, tz, d, [row(w.e1, 'P')])).saved >= 0, true, d);
+        for (const d of [addDays(today, 1), addDays(today, -8)]) await rejectsWith(saveIn(w, w.sup, tz, d, [row(w.e1, 'P')]), 'date_locked');
+      });
+
+      test(`HR's +/- 366 day window is the same with the session time zone set to ${tz}`, async (t) => {
+        const w = await world(t);
+        const today = await w.db.today();
+        for (const d of [addDays(today, 366), addDays(today, -366)]) assert.equal((await saveIn(w, w.hr, tz, d, [row(w.e1, 'P')])).saved, 1, d);
+        for (const d of [addDays(today, 367), addDays(today, -367)]) await rejectsWith(saveIn(w, w.hr, tz, d, [row(w.e1, 'P')]), 'invalid_input');
+      });
+    }
   });
 
   describe('all or nothing for HR too', () => {

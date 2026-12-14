@@ -110,7 +110,9 @@ tr.changed th::after { content: " (changed)"; font-weight: 400; font-size: .8125
 td .btn + .btn { margin-left: .4rem; }
 td.acts { white-space: nowrap; }
 td.wide { max-width: 22rem; overflow-wrap: anywhere; font-size: .8125rem; }
-#mark-table select, #mark-table input { width: 100%; min-width: 8rem; }
+#mark-table td.stack { min-width: 11rem; }
+#mark-table select, #mark-table input { display: block; width: 100%; }
+#mark-table select { margin-bottom: .4rem; }
 
 @media (min-width: 48rem) {
   main { padding: 1.5rem; }

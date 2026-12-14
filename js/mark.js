@@ -13,8 +13,9 @@ const dirty = () => [...rows.values()].some(changed);
 export function init() {
   const date = $('#mark-date');
   loaded = date.value = today();
-  date.min = addDays(today(), -366); // the server accepts today +/- 366 days
-  date.max = addDays(today(), 366);
+  // HR: the server accepts today +/- 366 days. Supervisor: only the last 7 days (date_locked otherwise).
+  date.min = addDays(today(), isHr() ? -366 : -7);
+  date.max = isHr() ? addDays(today(), 366) : today();
   date.addEventListener('change', () => {
     if (dirty() && !confirm('Discard unsaved changes?')) date.value = loaded;
     else load();
@@ -35,6 +36,8 @@ export const show = () => (dirty() ? undefined : load());
 async function load() {
   const date = $('#mark-date').value;
   if (!isDate(date)) return fail('Pick a date.');
+  // min/max do not stop a typed date, so check here too.
+  if (!isHr() && (date < $('#mark-date').min || date > $('#mark-date').max)) return fail({ code: 'date_locked' });
   const ok = fresh();
   const data = await run(() => rpc('get_attendance', { p_from: date, p_to: date }), $('#sec-mark'));
   if (!data || !ok()) return;
@@ -66,13 +69,13 @@ function build(date, recs) {
     const orig = { status: rec?.status ?? '', note: rec?.note ?? '' };
     const sel = el('select', { 'aria-label': `Status for ${p.full_name}` });
     fill(sel, statusOptions(p, orig.status), orig.status || (prefill ? 'HOL' : ''));
-    const note = el('input', { type: 'text', maxlength: 500, value: orig.note, autocomplete: 'off', 'aria-label': `Note for ${p.full_name}` });
+    // Saving a note re-sends the status, and a supervisor may never send WFH: such a row can only be changed by switching its status.
+    const note = el('input', { type: 'text', maxlength: 500, value: orig.note, autocomplete: 'off', readOnly: !isHr() && orig.status === 'WFH', 'aria-label': `Note for ${p.full_name}` });
     const tr = el(
       'tr',
       {},
       el('th', { scope: 'row' }, el('span', { class: 'nm' }, p.full_name), el('span', { class: 'sub' }, [p.emp_code, p.department].filter(Boolean).join(' · '))),
-      el('td', {}, sel),
-      el('td', {}, note),
+      el('td', { class: 'stack' }, sel, note), // one stacked cell: a separate Note column falls off a 375px screen
     );
     const r = { id: p.id, p, orig, sel, note, tr };
     for (const c of [sel, note]) c.addEventListener('input', () => touch(r));

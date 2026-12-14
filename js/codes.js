@@ -37,13 +37,16 @@ async function submit(ev) {
   const code = $('#code-code').value.trim().toUpperCase();
   if (!editing && state.codeOf.has(code)) return fail({ code: 'duplicate' }); // saving would silently overwrite it
   await run(async () => {
+    // upsert_status_code takes ONE argument named p (a jsonb object), so the payload is wrapped
     await rpc('upsert_status_code', {
-      code,
-      label: $('#code-label').value.trim(),
-      present_value: Number($('#code-pv').value),
-      is_comp_off: $('#code-co').checked,
-      active: $('#code-active').checked,
-      sort: Number($('#code-sort').value),
+      p: {
+        code,
+        label: $('#code-label').value.trim(),
+        present_value: Number($('#code-pv').value),
+        is_comp_off: $('#code-co').checked,
+        active: $('#code-active').checked,
+        sort: Number($('#code-sort').value),
+      },
     });
     await loadCodes();
     reset();
@@ -54,7 +57,7 @@ async function submit(ev) {
 
 async function toggle(c) {
   await run(async () => {
-    await rpc('upsert_status_code', { code: c.code, active: !c.active }); // keys left out keep their value
+    await rpc('upsert_status_code', { p: { code: c.code, active: !c.active } }); // keys left out keep their value
     await loadCodes();
     render();
     say(`${c.code} is now ${c.active ? 'inactive' : 'active'}.`);

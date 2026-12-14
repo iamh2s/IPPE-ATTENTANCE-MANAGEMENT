@@ -43,16 +43,37 @@ describe('schema.sql can be re-run on a live database', { skip: SKIP }, () => {
 });
 
 describe('first_hr.sql', { skip: SKIP || (!existsSync(FIRST_HR_FILE) && 'supabase/first_hr.sql does not exist') }, () => {
-  const firstHr = () => readFileSync(FIRST_HR_FILE, 'utf8');
+  const PLACEHOLDER = 'YOUR_GMAIL_HERE';
+  const BOSS = 'boss@example.com';
+  const raw = () => readFileSync(FIRST_HR_FILE, 'utf8');
+  const firstHr = (email = BOSS) => raw().replaceAll(PLACEHOLDER, email); // what the owner does before running it
+
+  test('the file still carries the placeholder the tests substitute', () => {
+    assert.ok(raw().includes(PLACEHOLDER), `expected ${PLACEHOLDER} in supabase/first_hr.sql; update PLACEHOLDER in this test if it was renamed`);
+  });
+
+  test('run unedited it raises and creates no profile', async (t) => {
+    const db = await createDb();
+    t.after(() => db.close());
+    await assert.rejects(db.exec(raw()), /first_hr\.sql/);
+    assert.equal((await db.sql(`select count(*)::int as n from public.profiles`))[0].n, 0);
+  });
+
+  test('a malformed email also raises and creates no profile', async (t) => {
+    const db = await createDb();
+    t.after(() => db.close());
+    for (const bad of ['no-at-sign', 'a@b', 'sp ace@example.com']) await assert.rejects(db.exec(firstHr(bad)), /first_hr\.sql/, bad);
+    assert.equal((await db.sql(`select count(*)::int as n from public.profiles`))[0].n, 0);
+  });
 
   test('creates an HR profile that links on the first Google login and can then run the whole app', async (t) => {
     const db = await createDb();
     t.after(() => db.close());
     await db.exec(firstHr());
     const [hr] = await db.sql(`select id, email, role, active, user_id from public.profiles`);
-    assert.deepEqual({ role: hr.role, active: hr.active, user_id: hr.user_id }, { role: 'hr', active: true, user_id: null });
+    assert.deepEqual({ email: hr.email, role: hr.role, active: hr.active, user_id: hr.user_id }, { email: BOSS, role: 'hr', active: true, user_id: null });
 
-    const g = await db.addUser({ email: hr.email });
+    const g = await db.addUser({ email: BOSS });
     const p = await db.rpc(g, 'link_profile');
     assert.equal(p.id, hr.id);
     assert.equal(p.role, 'hr');
@@ -62,14 +83,20 @@ describe('first_hr.sql', { skip: SKIP || (!existsSync(FIRST_HR_FILE) && 'supabas
     assert.equal((await db.rpc(g, 'get_audit', { p_from: '2026-01-01', p_to: '2026-12-31' })).length > 0, true);
   });
 
+  test('the email is lower-cased and trimmed', async (t) => {
+    const db = await createDb();
+    t.after(() => db.close());
+    await db.exec(firstHr('  Boss@Example.COM '));
+    assert.equal((await db.sql(`select email from public.profiles`))[0].email, BOSS);
+  });
+
   test('running it again restores access if HR was lost (recovery), without duplicating the profile', async (t) => {
     const db = await createDb();
     t.after(() => db.close());
     await db.exec(firstHr());
     await db.sql(`update public.profiles set role = 'employee', active = false`);
     await db.exec(firstHr());
-    const rows = await db.sql(`select role, active from public.profiles`);
-    assert.deepEqual(rows, [{ role: 'hr', active: true }]);
+    assert.deepEqual(await db.sql(`select role, active from public.profiles`), [{ role: 'hr', active: true }]);
   });
 
   test('before any HR exists, nobody can use the API: a Google user is not registered', async (t) => {

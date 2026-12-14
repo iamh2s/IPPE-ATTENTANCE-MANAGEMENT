@@ -7,13 +7,16 @@ begin;
 create schema if not exists private;  -- not in the API's exposed schemas
 
 -- ===========================================================================
--- Limits: edit the numbers here, then re-run this file.
+-- Limits and time zone: edit the values here, then re-run this file.
 -- ===========================================================================
-create or replace function private.write_limit() returns int language sql immutable set search_path = '' as 'select 30';   -- calls per user per minute, per write RPC
-create or replace function private.read_limit()  returns int language sql immutable set search_path = '' as 'select 60';   -- calls per user per minute, per read RPC
+create or replace function private.write_limit() returns int language sql immutable set search_path = '' as 'select 30';   -- calls per user per minute, all write RPCs together
+create or replace function private.read_limit()  returns int language sql immutable set search_path = '' as 'select 60';   -- calls per user per minute, all read RPCs together
 create or replace function private.max_rows()    returns int language sql immutable set search_path = '' as 'select 500';  -- rows per save_day call
-create or replace function private.max_days()    returns int language sql immutable set search_path = '' as 'select 366';  -- longest read range; how far save_day may be from today
+create or replace function private.max_days()    returns int language sql immutable set search_path = '' as 'select 366';  -- longest read range; how far HR's save_day may be from today
+create or replace function private.sup_days()    returns int language sql immutable set search_path = '' as 'select 7';    -- supervisors save only today - 7 .. today
 create or replace function private.max_page()    returns int language sql immutable set search_path = '' as 'select 1000'; -- largest get_audit p_limit
+create or replace function private.tz()          returns text language sql immutable set search_path = '' as $$ select 'Asia/Kolkata' $$; -- the company's "today"
+create or replace function private.today()       returns date language sql stable set search_path = '' as $$ select (now() at time zone private.tz())::date $$;
 
 -- ===========================================================================
 -- Tables
@@ -31,6 +34,17 @@ create table if not exists public.profiles (
   active        boolean not null default true,
   created_at    timestamptz not null default now()
 );
+
+-- Length limits added after the first release: guarded, so a re-run on a live table adds each one once.
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.profiles'::regclass and conname = 'profiles_email_max') then
+    alter table public.profiles add constraint profiles_email_max check (char_length(email) <= 254);
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.profiles'::regclass and conname = 'profiles_department_max') then
+    alter table public.profiles add constraint profiles_department_max check (char_length(department) <= 100);
+  end if;
+end $$;
 
 create table if not exists public.status_codes (
   code          text primary key check (code ~ '^[A-Z]{1,6}$'),
@@ -68,7 +82,7 @@ create table if not exists public.attendance_audit (
 
 create table if not exists private.rate_log (
   user_id   uuid not null,
-  rpc       text not null,
+  rpc       text not null,  -- rate class: 'write' or 'read'
   called_at timestamptz not null default now()
 );
 create index if not exists rate_log_idx on private.rate_log (user_id, rpc, called_at);
@@ -129,16 +143,18 @@ language sql stable security definer set search_path = '' as $$
   )
 $$;
 
--- Sliding one-minute window per user and RPC.
+-- Sliding one-minute window per user and class ('write' or 'read').
+-- The per-user lock makes parallel calls wait, so they cannot all read the same count.
 -- shortcut: a failing call rolls back its own log row, so only successful calls count; fine while failed calls change nothing.
-create or replace function private.check_rate(p_rpc text, p_max int) returns void
+create or replace function private.check_rate(p_class text, p_max int) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
+  perform pg_advisory_xact_lock(hashtextextended(auth.uid()::text, 0));
   delete from private.rate_log where user_id = auth.uid() and called_at < now() - interval '1 minute';
-  if (select count(*) from private.rate_log where user_id = auth.uid() and rpc = p_rpc) >= p_max then
+  if (select count(*) from private.rate_log where user_id = auth.uid() and rpc = p_class) >= p_max then
     raise exception 'rate_limited';
   end if;
-  insert into private.rate_log (user_id, rpc) values (auth.uid(), p_rpc);
+  insert into private.rate_log (user_id, rpc) values (auth.uid(), p_class);
 end $$;
 
 -- Raises last_hr unless an active HR other than p_profile remains.
@@ -173,21 +189,27 @@ create or replace trigger audit_changes after insert or update or delete on publ
 create or replace function public.ping() returns text
 language sql stable security definer set search_path = '' as $$ select 'ok'::text $$;
 
+-- The email comes from the caller's verified Google identity, never from the JWT email claim (an Auth email change could forge it).
 create or replace function public.link_profile() returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare r public.profiles;
+declare r public.profiles; v_email text;
 begin
   if auth.uid() is null or coalesce(auth.jwt() -> 'app_metadata' ->> 'provider', '') <> 'google' then
     raise exception 'not_registered';
   end if;
   select * into r from public.profiles where user_id = auth.uid();
   if not found then
+    select lower(i.identity_data ->> 'email') into v_email
+      from auth.identities i
+     where i.user_id = auth.uid() and i.provider = 'google' and i.identity_data ->> 'email_verified' = 'true'
+     order by i.created_at
+     limit 1;
     update public.profiles set user_id = auth.uid()
-     where email = lower(auth.jwt() ->> 'email') and user_id is null and active
+     where email = v_email and user_id is null and active
      returning * into r;
     if not found then raise exception 'not_registered'; end if;
     insert into public.attendance_audit (changed_by, action, employee_id, new_value)
-    values (r.id, 'link', r.id, r.email);
+    values (r.id, 'link', r.id, jsonb_build_object('email', r.email, 'auth_user', auth.uid())::text);
   elsif not r.active then
     raise exception 'inactive';
   end if;
@@ -198,7 +220,7 @@ create or replace function public.get_attendance(p_from date, p_to date, p_emplo
 returns jsonb language plpgsql security definer set search_path = '' as $$
 begin
   perform private.me();
-  perform private.check_rate('get_attendance', private.read_limit());
+  perform private.check_rate('read', private.read_limit());
   if p_from is null or p_to is null then raise exception 'invalid_input'; end if;
   if p_to < p_from or p_to - p_from > private.max_days() then raise exception 'range_too_large'; end if;
   if p_employee is not null and not private.can_see(p_employee) then raise exception 'forbidden'; end if;
@@ -216,7 +238,7 @@ create or replace function public.get_comp_off(p_employee uuid default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 begin
   perform private.me();
-  perform private.check_rate('get_comp_off', private.read_limit());
+  perform private.check_rate('read', private.read_limit());
   if p_employee is not null and not private.can_see(p_employee) then raise exception 'forbidden'; end if;
   return coalesce((
     select jsonb_agg(jsonb_build_object('employee_id', x.id, 'earned', x.earned, 'used', x.used,
@@ -247,8 +269,11 @@ declare
 begin
   v_me := private.me();
   if v_me.role not in ('hr', 'supervisor') then raise exception 'forbidden'; end if;
-  perform private.check_rate('save_day', private.write_limit());
-  if p_date is null or abs(p_date - current_date) > private.max_days() then raise exception 'invalid_input'; end if;
+  perform private.check_rate('write', private.write_limit());
+  if p_date is null or abs(p_date - private.today()) > private.max_days() then raise exception 'invalid_input'; end if;
+  if v_me.role = 'supervisor' and p_date not between private.today() - private.sup_days() and private.today() then
+    raise exception 'date_locked';
+  end if;
   if jsonb_typeof(p_rows) is distinct from 'array' or jsonb_array_length(p_rows) = 0 then
     raise exception 'invalid_input';
   end if;
@@ -300,7 +325,7 @@ declare
   v_new jsonb;
 begin
   v_me := private.require_hr();
-  perform private.check_rate('upsert_employee', private.write_limit());
+  perform private.check_rate('write', private.write_limit());
   if jsonb_typeof(p) is distinct from 'object' then raise exception 'invalid_input'; end if;
   if p ->> 'id' is null then
     insert into public.profiles (email, full_name, emp_code)
@@ -336,7 +361,7 @@ returns void language plpgsql security definer set search_path = '' as $$
 declare v_me public.profiles; v_old public.profiles;
 begin
   v_me := private.require_hr();
-  perform private.check_rate('set_active', private.write_limit());
+  perform private.check_rate('write', private.write_limit());
   select * into v_old from public.profiles where id = p_profile;
   if not found or p_active is null then raise exception 'invalid_input'; end if;
   if v_old.active = p_active then return; end if;
@@ -352,7 +377,7 @@ returns void language plpgsql security definer set search_path = '' as $$
 declare v_me public.profiles; v_old public.profiles;
 begin
   v_me := private.require_hr();
-  perform private.check_rate('set_role', private.write_limit());
+  perform private.check_rate('write', private.write_limit());
   select * into v_old from public.profiles where id = p_profile;
   if not found or p_role is null or p_role not in ('hr', 'supervisor', 'employee') then
     raise exception 'invalid_input';
@@ -366,14 +391,16 @@ end $$;
 
 create or replace function public.set_supervisor(p_employee uuid, p_supervisor uuid)
 returns void language plpgsql security definer set search_path = '' as $$
-declare v_me public.profiles; v_old uuid;
+declare v_me public.profiles; v_old uuid; v_role text;
 begin
   v_me := private.require_hr();
-  perform private.check_rate('set_supervisor', private.write_limit());
-  select supervisor_id into v_old from public.profiles where id = p_employee;
+  perform private.check_rate('write', private.write_limit());
+  select supervisor_id, role into v_old, v_role from public.profiles where id = p_employee;
   if not found then raise exception 'invalid_input'; end if;
-  if p_supervisor is not null and (p_supervisor = p_employee or not exists (
-       select 1 from public.profiles where id = p_supervisor and role = 'supervisor' and active)) then
+  -- HR is never on a team; the supervisor may not be on the employee's own team (A on B's team and B on A's)
+  if p_supervisor is not null and (p_supervisor = p_employee or v_role = 'hr' or not exists (
+       select 1 from public.profiles where id = p_supervisor and role = 'supervisor' and active
+          and supervisor_id is distinct from p_employee)) then
     raise exception 'invalid_input';
   end if;
   if v_old is not distinct from p_supervisor then return; end if;
@@ -391,7 +418,7 @@ declare
   v_new jsonb;
 begin
   v_me := private.require_hr();
-  perform private.check_rate('upsert_status_code', private.write_limit());
+  perform private.check_rate('write', private.write_limit());
   if jsonb_typeof(p) is distinct from 'object' then raise exception 'invalid_input'; end if;
   select to_jsonb(s) into v_old from public.status_codes s where s.code = p ->> 'code' for update;
   if v_old is null then
@@ -419,7 +446,7 @@ create or replace function public.get_audit(p_from date, p_to date, p_employee u
 returns jsonb language plpgsql security definer set search_path = '' as $$
 begin
   perform private.require_hr();
-  perform private.check_rate('get_audit', private.read_limit());
+  perform private.check_rate('read', private.read_limit());
   if p_from is null or p_to is null then raise exception 'invalid_input'; end if;
   if p_to < p_from or p_to - p_from > private.max_days() then raise exception 'range_too_large'; end if;
   if p_limit is null or p_limit not between 1 and private.max_page() or p_offset is null or p_offset < 0 then
@@ -428,7 +455,7 @@ begin
   return coalesce((
     select jsonb_agg(to_jsonb(x) order by x.changed_at desc, x.id desc)
     from (select * from public.attendance_audit
-          where changed_at::date between p_from and p_to
+          where (changed_at at time zone private.tz())::date between p_from and p_to
             and (p_employee is null or employee_id = p_employee)
           order by changed_at desc, id desc
           limit p_limit offset p_offset) x

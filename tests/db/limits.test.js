@@ -13,7 +13,7 @@ async function hitLimit(call, n) {
   await rejectsWith(call(n), 'rate_limited');
 }
 
-describe('write RPCs: 30 calls per user per minute', { skip: SKIP }, () => {
+describe('write RPCs share one limit: 30 calls per user per minute', { skip: SKIP }, () => {
   const writes = {
     save_day: (w, who, today) => (i) => w.db.rpc(who, 'save_day', { p_date: today, p_rows: [row(w.e1, i % 2 ? 'A' : 'P')] }),
     upsert_employee: (w, who) => (i) => w.db.rpc(who, 'upsert_employee', { p: { id: w.e1.id, department: `D${i}` } }),
@@ -58,7 +58,7 @@ describe('write RPCs: 30 calls per user per minute', { skip: SKIP }, () => {
   });
 });
 
-describe('read RPCs: 60 calls per user per minute', { skip: SKIP }, () => {
+describe('read RPCs share one limit: 60 calls per user per minute', { skip: SKIP }, () => {
   const reads = {
     get_attendance: (w, who) => () => w.db.rpc(who, 'get_attendance', { p_from: '2026-12-01', p_to: '2026-12-31' }),
     get_comp_off: (w, who) => () => w.db.rpc(who, 'get_comp_off'),
@@ -76,6 +76,78 @@ describe('read RPCs: 60 calls per user per minute', { skip: SKIP }, () => {
     const w = await world(t);
     await hitLimit(reads.get_attendance(w, w.e1), READ_LIMIT);
     assert.deepEqual(await reads.get_attendance(w, w.e2)(), []);
+  });
+});
+
+describe('rate classes: all writes share one budget, all reads another', { skip: SKIP }, () => {
+  const writeCalls = (w, who, today) => [
+    () => w.db.rpc(who, 'save_day', { p_date: today, p_rows: [row(w.e1, 'P')] }),
+    () => w.db.rpc(who, 'upsert_employee', { p: { id: w.e1.id, department: 'D' } }),
+    () => w.db.rpc(who, 'set_active', { p_profile: w.e1.id, p_active: true }),
+    () => w.db.rpc(who, 'set_role', { p_profile: w.e1.id, p_role: 'employee' }),
+    () => w.db.rpc(who, 'set_supervisor', { p_employee: w.e1.id, p_supervisor: w.sup.id }),
+    () => w.db.rpc(who, 'upsert_status_code', { p: { code: 'P', label: 'Present' } }),
+  ];
+  const readCalls = (w, who) => [
+    () => w.db.rpc(who, 'get_attendance', { p_from: '2026-12-01', p_to: '2026-12-31' }),
+    () => w.db.rpc(who, 'get_comp_off'),
+    () => w.db.rpc(who, 'get_audit', { p_from: '2026-12-01', p_to: '2026-12-31' }),
+  ];
+
+  test('30 writes spread over all six write RPCs use up the budget: the 31st of any of them is rate_limited', async (t) => {
+    const w = await world(t);
+    const today = await w.db.today();
+    const hr = await w.db.addPerson({ role: 'hr' });
+    const calls = writeCalls(w, hr, today);
+    for (let i = 0; i < WRITE_LIMIT; i++) await calls[i % calls.length]();
+    for (const call of calls) await rejectsWith(call(), 'rate_limited');
+  });
+
+  test('so cycling through the write RPCs does not give 6 x 30 calls', async (t) => {
+    const w = await world(t);
+    const today = await w.db.today();
+    const hr = await w.db.addPerson({ role: 'hr' });
+    const calls = writeCalls(w, hr, today);
+    let ok = 0;
+    for (let i = 0; i < 6 * WRITE_LIMIT; i++) {
+      try { await calls[i % calls.length](); ok++; } catch (e) { assert.equal(e.message, 'rate_limited'); }
+    }
+    assert.equal(ok, WRITE_LIMIT);
+  });
+
+  test('60 reads spread over get_attendance, get_comp_off and get_audit use up the read budget', async (t) => {
+    const w = await world(t);
+    const hr = await w.db.addPerson({ role: 'hr' });
+    const calls = readCalls(w, hr);
+    for (let i = 0; i < READ_LIMIT; i++) await calls[i % calls.length]();
+    for (const call of calls) await rejectsWith(call(), 'rate_limited');
+  });
+
+  test('writes and reads are separate budgets: exhausting one leaves the other open', async (t) => {
+    const w = await world(t);
+    const today = await w.db.today();
+    const hr = await w.db.addPerson({ role: 'hr' });
+    const writes = writeCalls(w, hr, today);
+    const reads = readCalls(w, hr);
+    for (let i = 0; i < WRITE_LIMIT; i++) await writes[0]();
+    await rejectsWith(writes[0](), 'rate_limited');
+    for (let i = 0; i < READ_LIMIT; i++) await reads[0]();   // reads still have all 60
+    await rejectsWith(reads[0](), 'rate_limited');
+    await rejectsWith(writes[1](), 'rate_limited');           // and writes stay blocked
+    await w.db.ageRateLog('2 minutes');
+    await writes[0]();
+    await reads[0]();
+  });
+
+  test('the budget is per user', async (t) => {
+    const w = await world(t);
+    const today = await w.db.today();
+    const a = await w.db.addPerson({ role: 'hr' });
+    const b = await w.db.addPerson({ role: 'hr' });
+    const calls = writeCalls(w, a, today);
+    for (let i = 0; i < WRITE_LIMIT; i++) await calls[0]();
+    await rejectsWith(calls[1](), 'rate_limited');
+    await writeCalls(w, b, today)[1]();
   });
 });
 

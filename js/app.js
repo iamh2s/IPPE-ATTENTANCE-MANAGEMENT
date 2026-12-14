@@ -50,13 +50,15 @@ async function boot() {
   $('#btn-logout').addEventListener('click', () => sb.auth.signOut({ scope: 'local' }));
 
   // Google denied or Supabase refused the sign-in: the error comes back in the URL.
-  const urlError = new URLSearchParams(location.search).get('error_description');
+  // Only the fact of an error is used. URL text is attacker-controlled, so it is never shown.
+  const params = new URLSearchParams(location.search);
+  const urlError = params.has('error') || params.has('error_description');
   if (urlError) history.replaceState(null, '', location.pathname);
 
   const { data } = await sb.auth.getSession();
   if (!data.session) {
     screen('login');
-    return urlError ? fail(`Sign-in failed: ${urlError}`) : undefined;
+    return urlError ? fail('Sign-in failed or was cancelled. Please try again.') : undefined;
   }
   try {
     state.me = await rpc('link_profile'); // every load: links the Google account to its profile on first login

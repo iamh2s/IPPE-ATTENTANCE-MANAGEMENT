@@ -80,15 +80,30 @@ export async function createDb() {
       const rows = await db.query(who, `select public.${name}(${named(args)}) as r`, keys.map((k) => args[k]));
       return rows[0].r;
     },
-    /** Add a Supabase Auth user. Returns the "who" object for db.as / db.rpc. */
-    async addUser({ email, provider = 'google', sub } = {}) {
+    /**
+     * Add a Supabase Auth user and its login identity. Returns the "who" object for db.as / db.rpc.
+     *   email         address of the identity (what Google verified)
+     *   jwtEmail      the `email` claim in the JWT; defaults to `email`. Differs when testing claim spoofing.
+     *   provider      'google' (default) or anything else, e.g. 'email'
+     *   emailVerified identity_data.email_verified, true by default
+     *   identity      false = create the auth user without any identity row
+     */
+    async addUser({ email, jwtEmail, provider = 'google', emailVerified = true, identity = true, sub } = {}) {
       const n = ++counter;
       email ??= `user${n}@example.com`;
       const rows = await db.sql(
         `insert into auth.users (id, email, raw_app_meta_data) values (coalesce($1::uuid, gen_random_uuid()), $2, $3) returning id`,
         [sub ?? null, email, { provider, providers: [provider] }],
       );
-      return { sub: rows[0].id, email, provider };
+      const who = { sub: rows[0].id, email: jwtEmail ?? email, identityEmail: email, provider };
+      if (identity) await db.addIdentity(who, { provider, email, emailVerified });
+      return who;
+    },
+    /** Add one more login identity to an existing user (a user may have several). */
+    async addIdentity(who, { provider = 'google', email, emailVerified = true, createdAt = null } = {}) {
+      await db.sql(`insert into auth.identities (user_id, provider, identity_data, created_at) values ($1, $2, $3, coalesce($4::timestamptz, now()))`, [
+        who.sub, provider, { email, email_verified: emailVerified, sub: who.sub }, createdAt,
+      ]);
     },
     /** Insert a profile (as the SQL editor does). */
     async addProfile(p = {}) {
@@ -119,9 +134,18 @@ export async function createDb() {
       const profile = await db.addProfile({ ...p, email, user_id: who.sub });
       return { ...who, id: profile.id, profile };
     },
-    /** The database's own idea of today ('YYYY-MM-DD'), so date window tests agree with current_date. */
+    /** The schema's own "today" (private.today(), Asia/Kolkata) as 'YYYY-MM-DD', so tests and schema cannot drift. */
     async today() {
-      return (await db.sql(`select current_date::text as d`))[0].d;
+      return (await db.sql(`select private.today()::text as d`))[0].d;
+    },
+    /**
+     * Run fn with the database clock pinned to an instant (ISO string). PGlite reads Date.now(), so this moves
+     * now() for every statement inside fn. Tests in one file run one after another, so the patch cannot leak.
+     */
+    async withClock(iso, fn) {
+      const real = Date.now;
+      Date.now = () => Date.parse(iso);
+      try { return await fn(); } finally { Date.now = real; }
     },
     /** Insert an attendance row as the SQL editor does (no RPC rules, audit row has changed_by null). */
     async seedAttendance(emp, date, status, note = null) {
