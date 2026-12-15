@@ -61,7 +61,8 @@ jobs:
           fi
       - name: Warn if config is not filled in
         run: |
-          if [ ! -f js/config.js ] || grep -qF -e "'YOUR_SUPABASE_URL'" -e '"YOUR_SUPABASE_URL"' -e "'YOUR_SUPABASE_ANON_KEY'" -e '"YOUR_SUPABASE_ANON_KEY"' js/config.js; then
+          # Match only real export lines (not comments) that still hold the exact placeholder.
+          if [ ! -f js/config.js ] || grep -qP '^\s*export\s+const\s+(SUPABASE_URL\s*=\s*[\x27\x22]YOUR_SUPABASE_URL|SUPABASE_ANON_KEY\s*=\s*[\x27\x22]YOUR_SUPABASE_ANON_KEY)[\x27\x22]' js/config.js; then
             echo "::warning::js/config.js still has placeholders. The site will show 'App not configured yet' until you fill in your Supabase URL and anon key (see README)."
           fi
       # Ship only the static site (plus _headers when present). Tests, docs, SQL and scripts stay out.
