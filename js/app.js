@@ -1,6 +1,7 @@
 // Shell: Google sign-in, role gating, hash routing. Each section module exports init() (once) and show() (on every visit).
 import { configured, sb, state, rpc, loadCodes, loadProfiles } from './api.js';
-import { $, ROLES, clearMsg, fail, run } from './dom.js';
+import { $, ROLES, clearMsg, fail, run, today, weekday, fmtDate } from './dom.js';
+import * as dashboard from './dashboard.js';
 import * as my from './my.js';
 import * as mark from './mark.js';
 import * as reports from './reports.js';
@@ -10,6 +11,7 @@ import * as audit from './audit.js';
 
 const ALL = ['employee', 'supervisor', 'hr'];
 const SECTIONS = {
+  dashboard: { title: 'Dashboard', roles: ALL, mod: dashboard },
   my: { title: 'My attendance', roles: ALL, mod: my },
   mark: { title: 'Mark attendance', roles: ['supervisor', 'hr'], mod: mark },
   reports: { title: 'Reports', roles: ['hr'], mod: reports },
@@ -24,9 +26,43 @@ let allowed = [];
 const screen = (name) => {
   $('#loading').hidden = name !== 'loading';
   $('#login').hidden = name !== 'login';
-  $('#who').hidden = $('#nav').hidden = name !== 'app';
+  $('#who').hidden = $('#nav').hidden = $('#swirl').hidden = name !== 'app';
   if (name !== 'app') for (const id of IDS) $(`#sec-${id}`).hidden = true;
 };
+
+// Theme: light unless the toggle says otherwise; the choice lasts for this tab only (sessionStorage).
+const setTheme = (dark) => {
+  if (dark) document.documentElement.dataset.theme = 'dark';
+  else delete document.documentElement.dataset.theme;
+  $('#btn-theme').setAttribute('aria-pressed', String(dark));
+};
+try {
+  setTheme(sessionStorage.getItem('theme') === 'dark');
+} catch {} // storage blocked: stay light
+$('#btn-theme').addEventListener('click', () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  setTheme(dark);
+  try {
+    sessionStorage.setItem('theme', dark ? 'dark' : 'light');
+  } catch {}
+});
+
+// Phones: the sheet behind "More" holds the General group. It closes on Escape, on a click elsewhere and on every route change.
+const nav = $('#nav');
+const more = $('#nav-more');
+const setMore = (open) => {
+  if (open) nav.dataset.open = '';
+  else delete nav.dataset.open;
+  more.setAttribute('aria-expanded', String(open));
+};
+more.addEventListener('click', () => setMore(!('open' in nav.dataset)));
+addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && 'open' in nav.dataset) {
+    setMore(false);
+    more.focus();
+  }
+});
+addEventListener('click', (e) => !nav.contains(e.target) && setMore(false));
 
 async function boot() {
   if (!configured) {
@@ -73,9 +109,12 @@ async function boot() {
 function start() {
   const { me } = state;
   $('#who-name').textContent = me.full_name;
+  $('#who-init').textContent = [...me.full_name.trim()][0]?.toUpperCase() ?? '';
   $('#who-role').textContent = ROLES[me.role];
   allowed = IDS.filter((id) => SECTIONS[id].roles.includes(me.role));
   for (const id of IDS) $(`#nav-${id}`).parentElement.hidden = !allowed.includes(id);
+  $('#nav-general').hidden = $('#nav-more').hidden = !['people', 'codes', 'audit'].some((id) => allowed.includes(id));
+  $('#swirl-date').textContent = `${weekday(today())}, ${fmtDate(today())}`;
   for (const id of allowed) SECTIONS[id].mod.init();
   screen('app');
   addEventListener('hashchange', () => route(true));
@@ -84,7 +123,7 @@ function start() {
 
 async function route(focusHeading) {
   const want = location.hash.slice(1);
-  const id = allowed.includes(want) ? want : state.me.role === 'employee' ? 'my' : 'mark';
+  const id = allowed.includes(want) ? want : 'dashboard';
   if (id !== want) history.replaceState(null, '', `#${id}`);
   for (const k of IDS) {
     $(`#sec-${k}`).hidden = k !== id;
@@ -92,7 +131,9 @@ async function route(focusHeading) {
     if (k === id) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
-  document.title = `${SECTIONS[id].title} · Attendance`;
+  document.title = `${SECTIONS[id].title} · IPPE Attendance`;
+  setMore(false);
+  $('#top-search').hidden = id !== 'dashboard';
   clearMsg();
   if (focusHeading) $(`#h-${id}`).focus();
   // Roster and codes are re-read on every visit so a long-open tab never shows a stale team.

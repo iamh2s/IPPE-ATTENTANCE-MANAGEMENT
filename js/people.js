@@ -1,6 +1,6 @@
 // People (HR): add and edit staff, role, supervisor, WFH flag, soft delete. Each write is its own checked RPC.
 import { rpc, state, loadProfiles, label } from './api.js';
-import { $, el, ROLES, run, say, fill, onExport, download } from './dom.js';
+import { $, el, emptyRow, ROLES, run, say, fill, onExport, download } from './dom.js';
 import { toCsv } from './report.js';
 
 let editId = ''; // profile being edited; '' = adding
@@ -98,6 +98,7 @@ function render() {
     .sort((a, b) => b.active - a.active || a.full_name.localeCompare(b.full_name));
   $('#ppl-count').textContent = `${shown.length} of ${state.profiles.length} people`;
   $('#ppl-table tbody').replaceChildren(
+    ...(shown.length ? [] : [emptyRow(9, q ? 'No one matches your search.' : 'No people yet. Add the first person above.')]),
     ...shown.map((p) =>
       el(
         'tr',
@@ -109,7 +110,7 @@ function render() {
         el('td', {}, ROLES[p.role]),
         el('td', {}, p.supervisor_id ? label(p.supervisor_id) : ''),
         el('td', {}, p.wfh_eligible ? 'Yes' : 'No'),
-        el('td', {}, p.active ? 'Active' : 'Inactive'),
+        el('td', {}, el('span', { class: 'pill', 'data-on': p.active ? '1' : '0' }, p.active ? 'Active' : 'Inactive')),
         el(
           'td',
           { class: 'acts' },

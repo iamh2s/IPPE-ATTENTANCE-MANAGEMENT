@@ -1,10 +1,11 @@
 // Mark attendance: one day, one row per employee. Supervisor: own team, no WFH. HR: everyone, can clear a day.
 import { rpc, state } from './api.js';
-import { $, el, run, say, fail, fill, off, on, stamp, today, addDays, isDate, fmtDate, weekday } from './dom.js';
+import { $, el, run, say, fail, fill, off, on, stamp, today, addDays, isDate, fmtDate, weekday, family, FAMILIES } from './dom.js';
 import { isSunday } from './report.js';
+import { invalidate } from './dashboard.js';
 
 const fresh = stamp();
-const rows = new Map(); // employee id -> { id, p, orig: { status, note }, sel, note, tr }
+const rows = new Map(); // employee id -> { id, p, orig: { status, note }, sel, note, li }
 let loaded = ''; // date the grid currently shows
 const isHr = () => state.me.role === 'hr';
 const changed = (r) => r.sel.value !== r.orig.status || r.note.value.trim() !== r.orig.note;
@@ -23,8 +24,17 @@ export function init() {
   $('#mark-filters').hidden = !isHr();
   $('#mark-dept').addEventListener('change', filter);
   $('#mark-q').addEventListener('input', filter);
+  // One listener for the whole list: 120 people would otherwise carry 240.
+  $('#mark-list').addEventListener('input', (ev) => {
+    const r = rows.get(ev.target.closest('li')?.dataset.id);
+    if (r) {
+      paint(r);
+      refresh();
+    }
+  });
   on($('#mark-allp'), markAllP);
   on($('#mark-save'), save);
+  // Closing or reloading the tab with unsaved edits asks first. Switching sections keeps the edits (see show()).
   addEventListener('beforeunload', (e) => {
     if (dirty()) e.preventDefault();
   });
@@ -70,20 +80,20 @@ function build(date, recs) {
     const sel = el('select', { 'aria-label': `Status for ${p.full_name}` });
     fill(sel, statusOptions(p, orig.status), orig.status || (prefill ? 'HOL' : ''));
     // Saving a note re-sends the status, and a supervisor may never send WFH: such a row can only be changed by switching its status.
-    const note = el('input', { type: 'text', maxlength: 500, value: orig.note, autocomplete: 'off', readOnly: !isHr() && orig.status === 'WFH', 'aria-label': `Note for ${p.full_name}` });
-    const tr = el(
-      'tr',
-      {},
-      el('th', { scope: 'row' }, el('span', { class: 'nm' }, p.full_name), el('span', { class: 'sub' }, [p.emp_code, p.department].filter(Boolean).join(' · '))),
-      el('td', { class: 'stack' }, sel, note), // one stacked cell: a separate Note column falls off a 375px screen
+    const note = el('input', { type: 'text', maxlength: 500, value: orig.note, placeholder: 'Note (optional)', autocomplete: 'off', readOnly: !isHr() && orig.status === 'WFH', 'aria-label': `Note for ${p.full_name}` });
+    const li = el(
+      'li',
+      { class: 'person', 'data-id': p.id },
+      el('div', { class: 'who' }, el('span', { class: 'nm' }, p.full_name), el('span', { class: 'flag' }, 'Unsaved'), el('span', { class: 'sub' }, [p.emp_code, p.department].filter(Boolean).join(' · '))),
+      sel,
+      note,
     );
-    const r = { id: p.id, p, orig, sel, note, tr };
-    for (const c of [sel, note]) c.addEventListener('input', () => touch(r));
+    const r = { id: p.id, p, orig, sel, note, li };
     rows.set(p.id, r);
-    tr.classList.toggle('changed', changed(r));
+    paint(r);
   }
 
-  $('#mark-table caption').textContent = `${weekday(date)}, ${fmtDate(date)}`;
+  $('#mark-day').textContent = `${weekday(date)}, ${fmtDate(date)}`;
   $('#mark-hint').textContent = sunday
     ? 'Sunday: blank rows default to HOL. Mark P or OD for people who worked; each earns one comp-off day.'
     : team.length
@@ -91,20 +101,43 @@ function build(date, recs) {
       : isHr()
         ? 'No active employees yet. Add people under People.'
         : 'No active employees are assigned to you. Ask HR to assign your team.';
-  $('#mark-table tbody').replaceChildren(...[...rows.values()].map((r) => r.tr));
+  $('#mark-summary').hidden = !rows.size;
+  $('#mark-list').replaceChildren(...[...rows.values()].map((r) => r.li));
   filter();
   refresh();
 }
 
-function touch(r) {
-  r.tr.classList.toggle('changed', changed(r));
-  refresh();
+// A row's look follows its state: unsaved flag, and the picker takes its status colour.
+function paint(r) {
+  r.li.classList.toggle('changed', changed(r));
+  const v = r.sel.value;
+  if (v) r.sel.setAttribute('data-fam', family(v, state.codeOf.get(v)));
+  else r.sel.removeAttribute('data-fam');
 }
 
+// Day summary, unsaved count and Save label. Counts follow what is selected now, saved or not.
 function refresh() {
-  const n = [...rows.values()].filter(changed).length;
+  const all = [...rows.values()];
+  const n = all.filter(changed).length;
+  const by = {};
+  for (const r of all) {
+    if (!r.sel.value) continue;
+    const f = family(r.sel.value, state.codeOf.get(r.sel.value));
+    by[f] = (by[f] ?? 0) + 1;
+  }
+  const marked = Object.values(by).reduce((a, b) => a + b, 0);
+
   $('#mark-save').textContent = n ? `Save ${n} change${n > 1 ? 's' : ''}` : 'Save';
   off($('#mark-save'), !n);
+  $('#mark-unsaved').textContent = n ? `${n} unsaved` : all.length ? 'All saved' : '';
+  $('#mark-progress-text').textContent = `${marked} of ${all.length} marked`;
+  $('#mark-progress').max = Math.max(all.length, 1);
+  $('#mark-progress').value = marked;
+  $('#mark-fams').replaceChildren(
+    ...Object.entries(FAMILIES)
+      .filter(([f]) => by[f])
+      .map(([f, label]) => el('li', {}, el('span', { class: 'chip wide', 'data-fam': f }, `${label} ${by[f]}`))),
+  );
 }
 
 function filter() {
@@ -113,7 +146,7 @@ function filter() {
   let shown = 0;
   for (const r of rows.values()) {
     const hit = (!dept || r.p.department === dept) && (!q || `${r.p.full_name} ${r.p.emp_code}`.toLowerCase().includes(q));
-    r.tr.hidden = !hit;
+    r.li.hidden = !hit;
     shown += hit;
   }
   $('#mark-count').textContent = `Showing ${shown} of ${rows.size} employees.`;
@@ -123,17 +156,19 @@ function filter() {
 function markAllP() {
   let n = 0;
   for (const r of rows.values()) {
-    if (r.tr.hidden || r.sel.value || ![...r.sel.options].some((o) => o.value === 'P')) continue;
+    if (r.li.hidden || r.sel.value || ![...r.sel.options].some((o) => o.value === 'P')) continue;
     r.sel.value = 'P';
-    touch(r);
+    paint(r);
     n++;
   }
-  say(n ? `Filled ${n} blank rows with P. Review, then save.` : 'No blank rows to fill.');
+  refresh();
+  if (n) say(`Filled ${n} blank rows with P. Review, then save.`);
+  else say('No blank rows to fill.', 'info');
 }
 
 async function save() {
   const changes = [...rows.values()].filter(changed);
-  if (!changes.length) return say('No changes to save.');
+  if (!changes.length) return say('No changes to save.', 'info');
   const orphan = changes.find((r) => !r.sel.value && !r.orig.status); // a note with no status has nothing to attach to
   if (orphan) {
     orphan.sel.focus();
@@ -144,8 +179,10 @@ async function save() {
   if (clearing && !confirm(`Remove the saved status of ${clearing} employee${clearing > 1 ? 's' : ''} for this day?`)) return;
 
   const date = loaded;
+  $('#mark-save').textContent = 'Saving…';
   const res = await run(() => rpc('save_day', { p_date: date, p_rows }), $('#mark-save'));
-  if (!res) return;
+  if (!res) return refresh(); // failed: put the label back, keep every edit
+  invalidate(); // the dashboard's numbers are now stale
   await load(); // show what the server now holds
   say(`Saved ${res.saved} change${res.saved === 1 ? '' : 's'}${res.deleted ? `, removed ${res.deleted}` : ''} for ${fmtDate(date)}.`);
 }

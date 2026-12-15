@@ -5,44 +5,138 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- shortcut: tslib and iceberg-js are supabase-js 2.120.0's CDN dependencies; re-check them in the browser on every supabase-js bump, or vendor supabase-js -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/ https://cdn.jsdelivr.net/npm/tslib@2.8.1/+esm https://cdn.jsdelivr.net/npm/iceberg-js@0.8.1/+esm; connect-src https://vthxvazuzshcetnjihxy.supabase.co; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
-<title>Attendance</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b5cad'/%3E%3Cpath d='M8 17l5 5 11-11' fill='none' stroke='%23fff' stroke-width='3.5'/%3E%3C/svg%3E">
+<title>IPPE Attendance</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d7347'/%3E%3Cpath d='M8 17l5 5 11-11' fill='none' stroke='%23fff' stroke-width='3.5'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="./css/style.css">
 <script type="module" src="./js/app.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
+<div class="app">
+<aside class="side">
+  <p class="brand"><span class="logo" aria-hidden="true"></span>IPPE Attendance</p>
+  <nav id="nav" aria-label="Sections" hidden>
+    <div class="nav-group" data-group="menu">
+      <p class="nav-h" id="nav-h-menu">Menu</p>
+      <ul aria-labelledby="nav-h-menu">
+        <li><a id="nav-dashboard" href="#dashboard">Dashboard</a></li>
+        <li><a id="nav-my" href="#my">My attendance</a></li>
+        <li><a id="nav-mark" href="#mark">Mark attendance</a></li>
+        <li><a id="nav-reports" href="#reports">Reports</a></li>
+      </ul>
+    </div>
+    <div class="nav-group" id="nav-general">
+      <p class="nav-h" id="nav-h-general">General</p>
+      <ul aria-labelledby="nav-h-general">
+        <li><a id="nav-people" href="#people">People</a></li>
+        <li><a id="nav-codes" href="#codes">Status codes</a></li>
+        <li><a id="nav-audit" href="#audit">Audit log</a></li>
+      </ul>
+    </div>
+    <button id="nav-more" type="button" class="more" aria-expanded="false" aria-controls="nav-general">More</button>
+  </nav>
+  <div id="swirl" class="swirl" hidden>
+    <p class="swirl-k">Today</p>
+    <p id="swirl-date" class="swirl-v"></p>
+    <p class="swirl-s">Mark attendance before the day ends.</p>
+  </div>
+</aside>
+
+<div class="col">
 <header class="top">
-  <h1>Attendance</h1>
-  <div id="who" hidden>
-    <span><span id="who-name"></span> <span id="who-role" class="badge"></span></span>
-    <button id="btn-logout" type="button" class="btn">Sign out</button>
+  <p class="brand"><span class="logo" aria-hidden="true"></span>IPPE Attendance</p>
+  <label id="top-search" class="search" hidden>
+    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <span class="sr-only">Search the team list</span>
+    <input id="dash-q" type="search" placeholder="Search team" autocomplete="off">
+  </label>
+  <div class="tools">
+    <button id="btn-theme" type="button" class="icon-btn" aria-pressed="false">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      <span class="sr-only">Dark theme</span>
+    </button>
+    <a id="bell" class="icon-btn" href="#dashboard" hidden>
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+      <span id="bell-n" class="dot" aria-hidden="true"></span>
+      <span id="bell-t" class="sr-only"></span>
+    </a>
+    <div id="who" hidden>
+      <span class="user"><span id="who-init" class="avatar" aria-hidden="true"></span><span id="who-name" class="user-name"></span><span id="who-role" class="badge"></span></span>
+      <button id="btn-logout" type="button" class="btn small">Sign out</button>
+    </div>
   </div>
 </header>
 
-<nav id="nav" aria-label="Sections" hidden>
-  <ul>
-    <li><a id="nav-my" href="#my">My attendance</a></li>
-    <li><a id="nav-mark" href="#mark">Mark attendance</a></li>
-    <li><a id="nav-reports" href="#reports">Reports</a></li>
-    <li><a id="nav-people" href="#people">People</a></li>
-    <li><a id="nav-codes" href="#codes">Status codes</a></li>
-    <li><a id="nav-audit" href="#audit">Audit log</a></li>
-  </ul>
-</nav>
-
+<div class="panel">
 <div class="msg"><p id="alert" role="alert"></p><p id="status" role="status"></p></div>
 
 <main id="main" tabindex="-1">
+  <h1 class="sr-only">IPPE Attendance</h1>
   <noscript><p>This app needs JavaScript.</p></noscript>
   <p id="loading" role="status">Loading…</p>
   <p id="print-meta" class="print-only"></p>
 
   <section id="login" class="card login" hidden aria-labelledby="h-login">
+    <span class="logo big" aria-hidden="true"></span>
     <h2 id="h-login">Sign in</h2>
-    <p>Use the Google account HR registered for you.</p>
-    <button id="btn-login" type="button" class="btn primary">Sign in with Google</button>
+    <p class="muted">Use the Google account HR registered for you.</p>
+    <button id="btn-login" type="button" class="btn primary block">Sign in with Google</button>
+  </section>
+
+  <!-- Dashboard: every role; HR sees everyone, a supervisor their team, an employee only themselves -->
+  <section id="sec-dashboard" hidden aria-labelledby="h-dashboard">
+    <div class="dash-head">
+      <div>
+        <h2 id="h-dashboard" tabindex="-1">Dashboard</h2>
+        <p id="dash-sub" class="note"></p>
+      </div>
+      <button id="dash-refresh" type="button" class="btn small no-print">Refresh</button>
+    </div>
+    <p id="dash-live" class="sr-only" role="status"></p>
+    <dl id="dash-stats" class="stats">
+      <div class="stat hero" data-fam="green"><dt><span class="key" aria-hidden="true"></span>Present today</dt><dd class="big" data-k="present"></dd><dd class="sub" data-s="present"></dd></div>
+      <div class="stat" data-fam="red"><dt><span class="key" aria-hidden="true"></span>Absent today</dt><dd class="big" data-k="absent"></dd><dd class="sub" data-s="absent"></dd></div>
+      <div class="stat" data-fam="amber"><dt><span class="key" aria-hidden="true"></span>On leave</dt><dd class="big" data-k="leave"></dd><dd class="sub" data-s="leave"></dd></div>
+      <div class="stat" data-fam="blue"><dt><span class="key" aria-hidden="true"></span>Working from home or on duty</dt><dd class="big" data-k="remote"></dd><dd class="sub" data-s="remote"></dd></div>
+    </dl>
+    <div class="dash">
+      <section class="card c-week rel" aria-labelledby="h-week">
+        <h3 id="h-week">This week <small id="week-range"></small></h3>
+        <!-- The list is the text equivalent: each day is focusable and reads out its own figures. -->
+        <ul id="week-bars" class="wk" aria-label="Attendance by day this week"></ul>
+        <p id="tip" class="tip" role="presentation" hidden></p>
+      </section>
+      <section class="card c-gauge" aria-labelledby="h-gauge">
+        <h3 id="h-gauge">This month <small id="gauge-range"></small></h3>
+        <div class="gauge-wrap">
+          <div class="gauge-box">
+            <div id="gauge" class="gauge" aria-hidden="true"></div>
+            <p class="gauge-val"><b id="gauge-pct">–</b><span>present</span></p>
+          </div>
+          <ul id="gauge-key" class="key-list" aria-label="Month to date by outcome"></ul>
+          <p id="gauge-text" class="sr-only"></p>
+        </div>
+      </section>
+      <section class="card c-team" aria-labelledby="h-team">
+        <h3 id="h-team">Team today <small id="team-count"></small></h3>
+        <ul id="team-list" class="team" tabindex="0" aria-label="People and today's status"></ul>
+        <p id="team-empty" class="note" hidden></p>
+      </section>
+      <div class="c-side">
+        <section class="card hl" aria-labelledby="h-co">
+          <h3 id="h-co">Your comp-off balance</h3>
+          <p id="co-big" class="big"></p>
+          <p id="co-text"></p>
+        </section>
+        <section id="unmarked-card" class="card" aria-labelledby="h-unmarked" hidden>
+          <h3 id="h-unmarked">Not marked yet today</h3>
+          <ul id="unmarked-list" class="plain"></ul>
+          <p id="unmarked-more" class="note" hidden></p>
+          <a id="unmarked-go" class="btn primary" href="#mark">Mark attendance</a>
+        </section>
+      </div>
+    </div>
   </section>
 
   <!-- My attendance: every role -->
@@ -54,7 +148,14 @@
       <button id="my-pdf" type="button" class="btn">Save as PDF</button>
     </div>
     <dl id="my-sum" class="sum"></dl>
-    <ul id="my-counts" class="chips" aria-label="Days by status"></ul>
+    <ul id="my-counts" class="chips legend" aria-label="Days by status"></ul>
+    <div class="card cal-card no-print">
+      <!-- Same data as the table below, drawn as a month grid. Hidden from assistive tech so it is not read twice. -->
+      <table id="my-cal" class="cal" aria-hidden="true">
+        <thead><tr><th scope="col">Mon</th><th scope="col">Tue</th><th scope="col">Wed</th><th scope="col">Thu</th><th scope="col">Fri</th><th scope="col">Sat</th><th scope="col">Sun</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
     <div class="table-wrap" tabindex="0" role="region" aria-label="My attendance table">
       <table id="my-table">
         <caption></caption>
@@ -71,19 +172,21 @@
       <label class="field"><span>Date</span><input id="mark-date" type="date" required></label>
       <div id="mark-filters" class="contents" hidden>
         <label class="field"><span>Department</span><select id="mark-dept"></select></label>
-        <label class="field"><span>Search</span><input id="mark-q" type="search" autocomplete="off" placeholder="Name or code"></label>
+        <label class="field grow"><span>Search</span><input id="mark-q" type="search" autocomplete="off" placeholder="Name or code"></label>
       </div>
     </div>
-    <p id="mark-hint" class="note"></p>
-    <div class="table-wrap" tabindex="0" role="region" aria-label="Attendance marking grid">
-      <table id="mark-table">
-        <caption></caption>
-        <thead><tr><th scope="col">Employee</th><th scope="col">Status and note</th></tr></thead>
-        <tbody></tbody>
-      </table>
-    </div>
-    <div class="actions sticky-actions no-print">
+    <div id="mark-summary" class="card day" hidden>
+      <p id="mark-progress-text" class="day-count"></p>
+      <progress id="mark-progress" aria-label="Employees marked" max="1" value="0"></progress>
+      <ul id="mark-fams" class="chips" aria-label="Marked so far, by group"></ul>
       <p id="mark-count" class="note"></p>
+    </div>
+    <p id="mark-hint" class="note"></p>
+    <h3 id="mark-day" class="day-title"></h3>
+    <div class="roster-head" aria-hidden="true"><span>Employee</span><span>Status</span><span>Note</span></div>
+    <ul id="mark-list" class="roster"></ul>
+    <div class="actions sticky-actions no-print">
+      <p id="mark-unsaved" class="note"></p>
       <button id="mark-allp" type="button" class="btn">Mark all P</button>
       <button id="mark-save" type="button" class="btn primary" aria-disabled="true">Save</button>
     </div>
@@ -99,10 +202,10 @@
       <button id="rep-csv" type="button" class="btn">Download CSV</button>
       <button id="rep-pdf" type="button" class="btn">Save as PDF</button>
     </div>
-    <div class="table-wrap" tabindex="0" role="region" aria-label="Monthly report table">
-      <table id="rep-table"><caption></caption><thead></thead><tbody></tbody></table>
+    <ul id="rep-legend" class="chips legend" aria-label="Legend"></ul>
+    <div class="table-wrap tall" tabindex="0" role="region" aria-label="Monthly report table">
+      <table id="rep-table" class="frozen"><caption></caption><thead></thead><tbody></tbody></table>
     </div>
-    <p id="rep-legend" class="note"></p>
   </section>
 
   <!-- People: HR -->
@@ -128,10 +231,10 @@
       </div>
     </form>
     <div class="bar no-print">
-      <label class="field"><span>Search</span><input id="ppl-q" type="search" autocomplete="off" placeholder="Name, code, email"></label>
+      <label class="field grow"><span>Search</span><input id="ppl-q" type="search" autocomplete="off" placeholder="Name, code, email"></label>
       <button id="ppl-csv" type="button" class="btn">Download CSV</button>
     </div>
-    <div class="table-wrap" tabindex="0" role="region" aria-label="People table">
+    <div class="table-wrap tall" tabindex="0" role="region" aria-label="People table">
       <table id="ppl-table">
         <caption id="ppl-count"></caption>
         <thead><tr>
@@ -164,7 +267,7 @@
         <button type="submit" class="btn primary">Save code</button>
       </div>
     </form>
-    <div class="table-wrap" tabindex="0" role="region" aria-label="Status codes table">
+    <div class="table-wrap tall" tabindex="0" role="region" aria-label="Status codes table">
       <table id="code-table">
         <caption>Status codes</caption>
         <thead><tr>
@@ -186,7 +289,7 @@
       <button type="submit" class="btn primary">Show</button>
       <button id="aud-csv" type="button" class="btn">Download CSV</button>
     </form>
-    <div class="table-wrap" tabindex="0" role="region" aria-label="Audit log table">
+    <div class="table-wrap tall" tabindex="0" role="region" aria-label="Audit log table">
       <table id="aud-table">
         <caption></caption>
         <thead><tr>
@@ -203,5 +306,8 @@
     </nav>
   </section>
 </main>
+</div>
+</div>
+</div>
 </body>
 </html>

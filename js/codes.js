@@ -1,6 +1,6 @@
 // Status codes (HR): add, edit, deactivate. Codes are never deleted, so old attendance rows keep their meaning.
 import { rpc, state, loadCodes } from './api.js';
-import { $, el, run, say, fail } from './dom.js';
+import { $, el, chip, emptyRow, run, say, fail } from './dom.js';
 
 const PRESENT = { 1: '1 day', 0.5: 'Half day', 0: 'Not present' };
 let editing = false;
@@ -67,16 +67,17 @@ async function toggle(c) {
 
 function render() {
   $('#code-table tbody').replaceChildren(
+    ...(state.codes.length ? [] : [emptyRow(7, 'No status codes yet. Add the first one above.')]),
     ...state.codes.map((c) =>
       el(
         'tr',
         { 'data-code': c.code, class: c.active ? '' : 'off' },
-        el('th', { scope: 'row' }, c.code),
+        el('th', { scope: 'row' }, chip(c.code, c)),
         el('td', {}, c.label),
         el('td', {}, PRESENT[Number(c.present_value)] ?? String(c.present_value)),
         el('td', {}, c.is_comp_off ? 'Uses a comp-off day' : ''),
         el('td', { class: 'num' }, String(c.sort)),
-        el('td', {}, c.active ? 'Active' : 'Inactive'),
+        el('td', {}, el('span', { class: 'pill', 'data-on': c.active ? '1' : '0' }, c.active ? 'Active' : 'Inactive')),
         el(
           'td',
           { class: 'acts' },

@@ -36,9 +36,12 @@ export const errorText = (e) =>
 export const clearMsg = () => {
   $('#alert').textContent = '';
   $('#status').textContent = '';
+  delete $('#status').dataset.kind;
 };
-export const say = (text) => {
+// kind 'info' styles a neutral note ("nothing to do"); the default styles a success.
+export const say = (text, kind) => {
   clearMsg();
+  if (kind) $('#status').dataset.kind = kind;
   $('#status').textContent = text;
 };
 export const fail = (e) => {
@@ -73,7 +76,7 @@ export const on = (btn, fn) =>
 // Export buttons stay inert for 10 s after each use.
 export function onExport(btn, fn) {
   btn.addEventListener('click', () => {
-    if (isOff(btn)) return say('Please wait a few seconds before exporting again.');
+    if (isOff(btn)) return say('Please wait a few seconds before exporting again.', 'info');
     off(btn, true);
     setTimeout(() => off(btn, false), 10000);
     run(fn);
@@ -105,9 +108,21 @@ export function fill(sel, items, value) {
   if (value !== undefined && items.some(([v]) => v === value)) sel.value = value;
 }
 
+// ---- status colour families: ONE mapping, used by chips, calendar, legend, reports and the status picker ----
+export const FAMILIES = { green: 'Present', red: 'Absent', amber: 'Leave', violet: 'Permission', blue: 'Comp-off', gray: 'Holiday' };
+const FAMILY_OF = { P: 'green', WFH: 'green', OD: 'green', A: 'red', LOP: 'red', CL: 'amber', SL: 'amber', HL: 'amber', PERM: 'violet', CO: 'blue', HOL: 'gray' };
+// A code HR added later falls back on what it does: comp-off blue, present green, half amber, otherwise gray.
+export const family = (code, c) =>
+  FAMILY_OF[code] ?? (c?.is_comp_off ? 'blue' : Number(c?.present_value) >= 1 ? 'green' : Number(c?.present_value) > 0 ? 'amber' : 'gray');
+
 // Coloured code badge; colour is only a hint, the code letters always show.
-export const chip = (code, c) =>
-  el('span', { class: 'chip', 'data-code': code, 'data-pv': c ? Number(c.present_value) : null, 'data-co': c?.is_comp_off ? '1' : null }, code);
+export const chip = (code, c) => el('span', { class: 'chip', 'data-fam': family(code, c) }, code);
+
+// Avatar letters: first letters of the first two words of a name.
+export const initials = (name) => name.trim().split(/\s+/).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase();
+
+// One-sentence empty state for a table body.
+export const emptyRow = (cols, text) => el('tr', { class: 'empty' }, el('td', { colspan: cols }, text));
 
 // ---- dates: always 'YYYY-MM-DD' strings, parsed as UTC so the viewer's zone never shifts a day ----
 const utc = (d) => new Date(`${d}T00:00:00Z`);

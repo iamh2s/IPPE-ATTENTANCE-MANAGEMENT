@@ -51,6 +51,28 @@ function render(allTime) {
     ...order.map((k) => el('li', {}, chip(k, codeOf.get(k)), ` ${codeOf.get(k)?.label ?? k}: ${sum.counts[k]}`)),
   );
 
+  // Month grid, Monday first: leading blanks, then every day, then blanks to finish the last week.
+  const cells = [...Array((new Date(`${ym}-01T00:00:00Z`).getUTCDay() + 6) % 7).fill(null), ...days(ym)];
+  while (cells.length % 7) cells.push(null);
+  $('#my-cal tbody').replaceChildren(
+    ...Array.from({ length: cells.length / 7 }, (_, w) =>
+      el(
+        'tr',
+        {},
+        ...cells.slice(w * 7, w * 7 + 7).map((d) => {
+          if (!d) return el('td', { class: 'pad' });
+          const r = byDate.get(d);
+          return el(
+            'td',
+            { class: [isSunday(d) && 'sun', d === today() && 'today'].filter(Boolean).join(' ') || null },
+            el('span', { class: 'dn' }, String(Number(d.slice(8)))),
+            r && chip(r.status, codeOf.get(r.status)),
+          );
+        }),
+      ),
+    ),
+  );
+
   $('#my-table caption').textContent = `Attendance for ${monthName(ym)}: ${me.full_name} (${me.emp_code})`;
   $('#my-table tbody').replaceChildren(
     ...days(ym).map((d) => {
@@ -69,7 +91,7 @@ function render(allTime) {
 }
 
 function exportCsv() {
-  if (!records.length) return say('Nothing to export for this month.');
+  if (!records.length) return say('Nothing to export for this month.', 'info');
   const { me, codeOf } = state;
   const rows = records.map((r) => ({
     emp_code: me.emp_code,

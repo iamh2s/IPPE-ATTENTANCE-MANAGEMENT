@@ -1,6 +1,6 @@
 // Audit log (HR): date range + employee filter, newest first, paged. CSV exports every row in range, not just the page.
 import { rpc, state, label } from './api.js';
-import { $, el, run, say, fail, fill, off, on, onExport, download, stamp, today, addDays, isDate, fmtDate, fmtTime } from './dom.js';
+import { $, el, emptyRow, run, say, fail, fill, off, on, onExport, download, stamp, today, addDays, isDate, fmtDate, fmtTime } from './dom.js';
 import { toCsv } from './report.js';
 
 const PAGE = 50;
@@ -72,7 +72,7 @@ function render(list, f) {
             el('td', { class: 'wide' }, val(r, r.new_value)),
           ),
         )
-      : [el('tr', {}, el('td', { colspan: 7 }, 'No changes in this range.'))]),
+      : [emptyRow(7, 'No changes in this range.')]),
   );
   $('#aud-page').textContent = `Page ${page + 1}`;
   off($('#aud-newer'), page === 0);

@@ -1,6 +1,6 @@
 // Reports (HR): one row per employee for a month, a column per status code, present total, all-time comp-off balance.
 import { rpc, state } from './api.js';
-import { $, el, run, say, fail, fill, onExport, download, stamp, today, monthRange, monthName, isMonth } from './dom.js';
+import { $, el, chip, emptyRow, run, say, fail, fill, onExport, download, stamp, today, monthRange, monthName, isMonth } from './dom.js';
 import { summarizeMonth, toCsv } from './report.js';
 
 const fresh = stamp();
@@ -54,9 +54,11 @@ function render() {
   $('#rep-table caption').textContent = `Monthly report, ${monthName(data.ym)}${dept ? `, ${dept}` : ''}`;
   const th = (t, cls) => el('th', { scope: 'col', class: cls }, t);
   $('#rep-table thead').replaceChildren(
-    el('tr', {}, th('Name'), th('Code'), th('Department'), ...cols.map((c) => th(c.code, 'num')), th('Present days', 'num'), th('Days marked', 'num'), th('Comp-off balance', 'num')),
+    el('tr', {}, th('Name'), th('Code'), th('Department'), ...cols.map((c) => th(chip(c.code, c), 'num')), th('Present days', 'num'), th('Days marked', 'num'), th('Comp-off balance', 'num')),
   );
+  const colCount = 6 + cols.length;
   $('#rep-table tbody').replaceChildren(
+    ...(list.length ? [] : [emptyRow(colCount, 'No employees match these filters.')]),
     ...list.map(({ p, s, balance }) =>
       el(
         'tr',
@@ -71,11 +73,11 @@ function render() {
       ),
     ),
   );
-  $('#rep-legend').textContent = list.length ? cols.map((c) => `${c.code} = ${c.label}`).join(' · ') : 'No employees match.';
+  $('#rep-legend').replaceChildren(...cols.map((c) => el('li', {}, chip(c.code, c), ` ${c.label}`)));
 }
 
 function exportCsv() {
-  if (!view.list.length) return say('Nothing to export.');
+  if (!view.list.length) return say('Nothing to export.', 'info');
   const codeCols = view.cols.map((c) => c.code);
   const rows = view.list.map(({ p, s, balance }) => ({
     emp_code: p.emp_code,
