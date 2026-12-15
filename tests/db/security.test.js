@@ -81,13 +81,17 @@ describe('privileges and structure', { skip: SKIP }, () => {
     assert.deepEqual(rows, []);
   });
 
-  test('every RPC is SECURITY DEFINER with an empty search_path; so is every SECURITY DEFINER helper', async (t) => {
+  test('every RPC except ping is SECURITY DEFINER with an empty search_path (ping is SECURITY INVOKER); so is every SECURITY DEFINER helper', async (t) => {
     const { db } = await world(t);
     const rows = await db.sql(`select n.nspname || '.' || p.proname as f, p.prosecdef, p.proconfig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                                where n.nspname in ('public', 'private') and p.prokind = 'f' and p.prorettype <> 'trigger'::regtype`);
     const rpc = rows.filter((r) => r.f.startsWith('public.'));
     assert.deepEqual(rpc.map((r) => r.f.slice(7)).sort(), [...RPCS].sort());
-    for (const r of rpc) assert.equal(r.prosecdef, true, `${r.f} must be SECURITY DEFINER`);
+    // ping is the one exception: it reads nothing, so anon runs it as itself, never with the owner's privileges.
+    for (const r of rpc.filter((r) => r.f !== 'public.ping')) assert.equal(r.prosecdef, true, `${r.f} must be SECURITY DEFINER`);
+    const ping = rpc.find((r) => r.f === 'public.ping');
+    assert.equal(ping.prosecdef, false, 'public.ping must be SECURITY INVOKER: anon runs no owner-privileged code');
+    assert.ok((ping.proconfig ?? []).some((c) => /^search_path=("")?$/.test(c)), `public.ping must set search_path to empty, has ${JSON.stringify(ping.proconfig)}`);
     for (const r of rows.filter((r) => r.prosecdef)) {
       assert.ok((r.proconfig ?? []).some((c) => /^search_path=("")?$/.test(c)), `${r.f} must set search_path to empty, has ${JSON.stringify(r.proconfig)}`);
     }

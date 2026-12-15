@@ -348,3 +348,13 @@ describe('P: what PostgREST reads would expose', { skip: SKIP }, () => {
     await denied(w.db.query(w.e1, `select private.guard_last_hr($1)`, [w.hr.id]));
   });
 });
+
+describe('A: what anon can run', { skip: SKIP }, () => {
+  test('A-01 (S-02) anon runs no SECURITY DEFINER code, and ping still answers ok', async (t) => {
+      const w = await world(t);
+      assert.equal(await w.db.rpc('anon', 'ping'), 'ok');
+      const rows = await w.db.sql(`select p.oid::regprocedure::text as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                                    where n.nspname in ('public', 'private') and p.prosecdef and has_function_privilege('anon', p.oid, 'execute')`);
+      assert.deepEqual(rows, []);
+    });
+});

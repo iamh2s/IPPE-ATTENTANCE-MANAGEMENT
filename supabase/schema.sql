@@ -187,7 +187,7 @@ create or replace trigger audit_changes after insert or update or delete on publ
 -- ===========================================================================
 
 create or replace function public.ping() returns text
-language sql stable security definer set search_path = '' as $$ select 'ok'::text $$;
+language sql stable security invoker set search_path = '' as $$ select 'ok'::text $$;
 
 -- The email comes from the caller's verified Google identity, never from the JWT email claim (an Auth email change could forge it).
 create or replace function public.link_profile() returns jsonb
