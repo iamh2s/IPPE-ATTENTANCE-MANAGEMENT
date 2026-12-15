@@ -29,6 +29,7 @@ const ERRORS = {
   duplicate: 'Email or employee code already exists.',
   invalid_input: 'Invalid input.',
   date_locked: 'Supervisors can only mark the last 7 days. Ask HR for older dates.',
+  captcha_failed: 'The security check was not accepted. Please try again.',
 };
 export const errorText = (e) =>
   typeof e === 'string' ? e : (ERRORS[e?.code] ?? 'Something went wrong. Check your connection, reload the page and try again.');

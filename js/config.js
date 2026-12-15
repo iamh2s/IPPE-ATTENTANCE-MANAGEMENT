@@ -4,3 +4,9 @@
 // The export name SUPABASE_ANON_KEY is kept because scripts and tests import it; it holds the publishable key.
 export const SUPABASE_URL = 'https://vthxvazuzshcetnjihxy.supabase.co';
 export const SUPABASE_ANON_KEY = 'sb_publishable_RZKi4nI91lmf9_labtDCZw_JOQOVEJR';
+// Cloudflare Turnstile SITE key: public by design, like the two values above. The matching secret key lives only in the
+// Pages environment variable TURNSTILE_SECRET and never in this repository.
+// '' switches the check off. Keep it '' until go-live, then put the real site key here. '' is also the emergency off switch
+// (and the right value on a host without functions/api/verify, such as GitHub Pages). For local runs only, Cloudflare's dummy
+// always-pass key is 1x00000000000000000000AA: never commit it.
+export const TURNSTILE_SITE_KEY = '';

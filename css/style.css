@@ -413,3 +413,14 @@ select[data-fam] { background-color: var(--f-bg); color: var(--f-fg); box-shadow
   .chip, .pill, .st { background: none; color: #000; border-color: #000; border-radius: 3px; }
   @page { margin: 12mm; }
 }
+
+/* Turnstile widget on the sign-in card: reserve its height so the card does not jump when it appears */
+.gate { display: flex; justify-content: center; min-height: 65px; margin-top: var(--sp-3); }
+.login #gate-msg { margin: var(--sp-2) 0 0; }
+
+/* Session warning (js/session.js): a native <dialog> opened with showModal(), so the page behind is inert */
+dialog.modal { width: min(28rem, calc(100% - 2rem)); padding: var(--sp-4); border: 1px solid var(--line); border-radius: var(--r-l); background: var(--card); color: var(--text); box-shadow: 0 20px 50px rgb(0 0 0 / .35); }
+dialog.modal::backdrop { background: rgb(13 18 15 / .6); }
+dialog.modal h2 { margin: 0 0 var(--sp-2); font-size: 1.25rem; }
+dialog.modal p { margin: 0 0 var(--sp-3); }
+#sd-count { display: block; margin-top: var(--sp-1); font-size: 2rem; line-height: 1.2; font-variant-numeric: tabular-nums; }

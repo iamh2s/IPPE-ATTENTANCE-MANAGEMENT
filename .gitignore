@@ -11,3 +11,7 @@ Thumbs.db
 
 # Claude MCP config: tied to the owner's Supabase login, keep it out of the public repo
 .mcp.json
+.dev.vars
+
+# Backup private key (scripts/backup/keygen.mjs): never in git
+ippe-backup-private-key.pem

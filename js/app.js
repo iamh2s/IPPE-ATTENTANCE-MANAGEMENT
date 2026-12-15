@@ -1,6 +1,8 @@
 // Shell: Google sign-in, role gating, hash routing. Each section module exports init() (once) and show() (on every visit).
 import { configured, sb, state, rpc, loadCodes, loadProfiles } from './api.js';
-import { $, ROLES, clearMsg, fail, run, today, weekday, fmtDate } from './dom.js';
+import { $, ROLES, clearMsg, fail, on, run, say, today, weekday, fmtDate } from './dom.js';
+import * as session from './session.js';
+import * as gate from './gate.js';
 import * as dashboard from './dashboard.js';
 import * as my from './my.js';
 import * as mark from './mark.js';
@@ -27,6 +29,7 @@ const screen = (name) => {
   $('#loading').hidden = name !== 'loading';
   $('#login').hidden = name !== 'login';
   $('#who').hidden = $('#nav').hidden = $('#swirl').hidden = name !== 'app';
+  if (name === 'login') session.clear(); // the next sign-in starts a fresh 8 hours
   if (name !== 'app') for (const id of IDS) $(`#sec-${id}`).hidden = true;
 };
 
@@ -71,10 +74,18 @@ async function boot() {
     return fail('App not configured yet. See README.');
   }
   sb.auth.onAuthStateChange((event) => {
-    if (event === 'SIGNED_OUT' && state.me) location.reload(); // also covers sign-out in another tab; wipes all rendered data
+    if (event !== 'SIGNED_OUT' || !state.me) return;
+    // Supabase sends SIGNED_OUT to every tab of the site, so first check this tab's own session is gone. setTimeout: no auth calls inside the callback.
+    setTimeout(() =>
+      session.signedOut({
+        hasSession: async () => (await sb.auth.getSession()).data.session,
+        reload: () => location.reload(), // wipes all rendered data
+      }),
+    );
   });
-  $('#btn-login').addEventListener('click', () =>
+  on($('#btn-login'), () =>
     run(async () => {
+      await gate.verify(); // Turnstile token must pass /api/verify first
       const { error } = await sb.auth.signInWithOAuth({
         provider: 'google',
         // select_account: lets someone who hit "not registered" pick another Google account instead of looping
@@ -94,16 +105,32 @@ async function boot() {
   const { data } = await sb.auth.getSession();
   if (!data.session) {
     screen('login');
-    return urlError ? fail('Sign-in failed or was cancelled. Please try again.') : undefined;
+    gate.start();
+    if (urlError) return fail('Sign-in failed or was cancelled. Please try again.');
+    const why = session.takeWhy(); // a timeout or another tab ended the last session
+    if (why) say(why, 'info');
+    return;
   }
   try {
     state.me = await rpc('link_profile'); // every load: links the Google account to its profile on first login
   } catch (e) {
     if (['not_registered', 'inactive'].includes(e.code)) await sb.auth.signOut({ scope: 'local' });
     screen('login');
+    gate.start();
     return fail(e);
   }
   start();
+}
+
+// A timeout, or another tab, ended the session: hide everything now, then sign out. The reload wipes every in-memory copy of the data.
+async function endSession() {
+  dashboard.invalidate();
+  screen('login');
+  try {
+    await sb.auth.signOut({ scope: 'local' });
+  } finally {
+    location.reload();
+  }
 }
 
 function start() {
@@ -117,6 +144,7 @@ function start() {
   $('#swirl-date').textContent = `${weekday(today())}, ${fmtDate(today())}`;
   for (const id of allowed) SECTIONS[id].mod.init();
   screen('app');
+  session.start({ onEnd: endSession, onSignOut: () => $('#btn-logout').click(), id: me.id });
   addEventListener('hashchange', () => route(true));
   route(false);
 }

@@ -168,6 +168,7 @@ Developers only: `npm ci` then `npm test` run the tests.
 |---|---|---|
 | **CI and deploy** | Every pull request: tests only. Push to `main` or a manual run on `main`: tests, then deploy. | Runs the tests and a syntax check on `js/*.js`. On `main`, publishes `index.html`, `css/`, `js/` and `_headers` (when present) to Cloudflare Pages, using the `cloudflare` environment's secrets. Warns and skips the deploy if those secrets are missing. Warns if `js/config.js` is not filled in. |
 | **Database schema deploy** | Push to `main` that changes `supabase/schema.sql`, or a manual run | Runs the tests, then applies `supabase/schema.sql` to the database, using the `production` environment (reviewer approval, then its secret). Warns and skips if `SUPABASE_DB_URL` is missing. Never runs `first_hr.sql`. |
+| **Daily backup** | Not in this repo | Runs in the private repo `ippe-attendance-backups`. It stores an encrypted copy of the data as a release. See Backups. |
 | **Supabase keep-alive** | Monday and Thursday, or a manual run | Calls the `ping` function so the free database is not paused. Skips with a notice until `js/config.js` is filled in. |
 | **CodeQL** | Pull requests, pushes to `main`, and Sundays | Scans the JavaScript for security problems. |
 | **Dependabot** | Weekly | Opens pull requests to update GitHub Actions and npm packages. Review them; do not merge them blindly. |
@@ -206,15 +207,75 @@ Use **Deactivate**, not delete. It keeps their history and the audit log intact.
 
 HR can add, change or deactivate codes in **Status codes**.
 
-### Monthly backup (5 minutes, first working day of each month)
+---
 
-1. Sign in as HR and open **Reports**. Choose last month and click **Export CSV**.
-2. Open **Audit log**, choose last month, and click **Export CSV**.
-3. Save both files in a folder that your company backs up.
+## Backups (daily, in a private GitHub repo)
 
-The Supabase free plan does not include automatic backups for this app, so do this every month.
+Every evening at 18:30 (Indian time), a job in a **private** repo, `ippe-attendance-backups`, in the HR GitHub account, copies the live attendance data, encrypts it, and saves it as a release there. The copy is read through the read-only role `backup_reader`, never the owner's own login. The free Supabase plan keeps no backups of its own, so this copy is the only one.
+
+### How it runs
+
+- It runs every day at 13:00 UTC (18:30 IST). You can also start it by hand from the **Actions** tab. Scheduled runs can start late.
+- Each run makes a release `daily-YYYY-MM-DD` with one encrypted file, `ippe-attendance-YYYY-MM-DD.bin`. A second run on the same day replaces that day's file.
+- The monthly copy, release `monthly-YYYY-MM`, is made by the first successful run of each month.
+- Daily releases older than 30 days, and monthly releases older than 365 days, are deleted.
+- The file is encrypted. Anyone with access to the repo can download it, but cannot open it without the private key and its passphrase.
+- The export code comes from this public repo at a pinned commit (`CODE_REF` in the workflow). The developer moves that pin when the export code changes. Before moving it, the developer reviews `git diff <old>..<new> -- scripts/backup package.json package-lock.json`, because a swapped public key would send future backups to someone else.
+
+### One-time setup (owner, in this order)
+
+1. **Create the private repo.** Signed in to the HR GitHub account, create a **private** repository named `ippe-attendance-backups`. Ticking **Add a README file** is optional.
+2. **Make the key pair.** On this PC, in the project folder, run `node scripts/backup/keygen.mjs`.
+   - Generate the passphrase in your password manager, at least 16 characters. A passphrase you make up yourself is not enough.
+   - The private key file goes to your user folder. Copy it to a USB stick and to one other place that is not GitHub. Keep it out of both GitHub accounts.
+   - The public key lands in the project. The developer commits it.
+3. **Apply the database role.** With your OK, the master agent uploads the code and applies the `backup_reader` database change. Then, in the Supabase SQL Editor, set its password to 32 or more letters and digits: `alter role backup_reader with login password 'CHOOSE-A-LONG-PASSWORD';`. Save the password in your password manager. Then delete that query from the SQL editor's saved snippets.
+4. **Add the secret.** In the private repo, open **Settings → Secrets and variables → Actions**, choose **New repository secret**, and name it `SUPABASE_BACKUP_DB_URL`. Its value is the **Session pooler** string from Supabase, with the user changed to `backup_reader.vthxvazuzshcetnjihxy` and the password from step 3.
+5. **Add the workflow.** Signed in to the HR GitHub account, open the backup repo, choose **Add file → Create new file**, name it `.github/workflows/backup.yml`, and paste in the file the developer gives you: the template with the code commit filled in. That commit must already contain the committed public key; the developer handles this. Commit to `main`. If the repo is still empty, that first commit creates `main`.
+6. **Run it once.** In the repo's **Actions** tab, open **Daily backup**, choose **Run workflow**, and check that a `daily-…` release appears under **Releases**.
+7. **Download a backup.** In the private repo, open **Releases**, pick a date, and download the `.bin` file.
+8. **Keep the accounts separate.** The backups and the code live in separate GitHub accounts. Turn on two-step sign-in (2FA) on both. Keep the private key file out of both accounts. Never add the code account as a collaborator on the backup repo.
+
+### Restore (runbook)
+
+Use this only if the live data is lost. It restores into a new Supabase project. Ask a developer to sit with you the first time.
+
+1. Download the `.bin` file (step 7 above). Create a new Supabase project, and in its SQL Editor run `supabase/schema.sql` from this repository.
+2. In the project folder, run `npm ci --omit=dev --ignore-scripts` once.
+3. Before running the restore, set the new project's **Session pooler** details, using the four PowerShell lines below with your values in place of the placeholders. Without them the restore falls back to localhost.
+
+   ```powershell
+   $env:PGHOST = "<pooler host>"
+   $env:PGPORT = "5432"
+   $env:PGUSER = "postgres.<new-project-ref>"
+   $env:PGDATABASE = "postgres"
+   ```
+
+4. Run `node scripts/backup/restore.mjs file.bin --key ippe-backup-private-key.pem`, using the key file from your user folder or the USB copy. It asks for the key's passphrase and for the new project's postgres password. It then shows the backup date, the row counts and the HR emails, and asks you to type `yes` before it writes anything. (Backend is adding this confirmation in B-07.)
+5. Point the app at the new project. The developer does the file and push steps:
+   - In `js/config.js`, set `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the publishable key) to the new project's values.
+   - In `index.html` (the Content-Security-Policy meta tag) and in `_headers`, add the new project's host (`<project-ref>.supabase.co`) to `connect-src`, in both places.
+   - In the new Supabase project, under **Authentication**, turn on the Google provider with your Google client ID and secret. Under **URL Configuration**, set the **Site URL** and **Redirect URLs** to the app's address.
+   - In the GitHub repository's secrets, set `SUPABASE_DB_URL` (environment `production`, used by the database deploy) to the new project's string. The Cloudflare secrets do not change.
+   - In the private backup repo, set the `SUPABASE_BACKUP_DB_URL` secret to the new project's `backup_reader` string, and add the `backup_reader` role there too. The developer commits and pushes to `main`, and the deploy picks it up.
+6. Check the people, attendance and audit pages in the app, then sign in with your HR account.
+
+### Extra copy: the monthly HR exports
+
+Still worth doing, as a second copy you can read without any tools. On the first working day of each month, sign in as HR, open **Reports**, choose last month and click **Export CSV**. Then open **Audit log**, choose last month, and click **Export CSV**. Save both in a folder your company backs up.
+
+Once a month, also download the newest `monthly-` file from the private repo's **Releases** to a USB stick or another offline folder.
 
 ---
+## Sign-in bot check (Turnstile)
+
+The sign-in page runs a bot check (Cloudflare Turnstile) before Google sign-in. It only deters casual bots, so it is not a security control on its own.
+
+1. In the Cloudflare dashboard, open **Turnstile**, click **Add widget**, set the hostname to `ippe-attendance.pages.dev` only, and choose **Managed** mode. If you later use your own domain, add it to the widget's hostnames too.
+2. Send the developer the **site key**. It is public, so sending it is safe.
+3. In Cloudflare, open the Pages project, go to **Settings → Variables and Secrets**, choose **Production**, and add `TURNSTILE_SECRET` with type **Secret**. Never put this value in chat, on GitHub, or in any file. It takes effect from the next deployment.
+4. The developer puts the site key in `js/config.js` and pushes. That deployment picks up both settings.
+5. If the check cannot load, or our check or Cloudflare stops answering, sign-in still works, because the check fails open. If the widget itself shows an error on every try (for example, the hostname in step 1 is wrong), switch the check off as below and fix the widget. To switch the check off completely, set `TURNSTILE_SITE_KEY` to `''` in `js/config.js` and push.
 
 ## Keep-alive and the free-tier limits
 
@@ -226,9 +287,12 @@ If the app stops working, check the Supabase dashboard:
 2. Wait a few minutes, then reload the app.
 3. In the **Actions** tab, run the **Supabase keep-alive** workflow once.
 
-Your data is kept while the project is paused. If you cannot restore the project, use your latest monthly CSV backups.
+Your data is kept while the project is paused. If you cannot restore the project, use your latest backup file (see Backups).
 
-**GitHub turns off scheduled workflows** after 60 days with no activity in the repository, so the keep-alive would stop too. If that happens, the **Actions** tab shows a notice. Open the **Supabase keep-alive** workflow and click **Enable workflow**. Any commit to the repository counts as activity and prevents this.
+**GitHub turns off scheduled workflows in public repositories** after 60 days with no repository activity. This repository is public, so the **Supabase keep-alive** workflow can stop without any error. The daily backup lives in a private repo, which this rule does not apply to. GitHub's documentation does not say that it sends a notice when this happens.
+
+- Once a month, open the **Actions** tab. If a workflow is shown as disabled, click it and then click **Enable workflow**.
+- A change to a workflow's schedule (its `cron` line) made by someone with write access also turns that workflow back on.
 
 ---
 
@@ -239,7 +303,7 @@ Your data is kept while the project is paused. If you cannot restore the project
 | `index.html`, `css/`, `js/` | The web app. `js/config.js` holds the two public Supabase settings. |
 | `supabase/` | `schema.sql` (tables and rules, applied automatically) and `first_hr.sql` (run once by hand). |
 | `tests/` | Automated tests (`npm test`). |
-| `scripts/` | `serve.mjs` (local preview) and `ping.mjs` (keep-alive). |
+| `scripts/` | `serve.mjs` (local preview) and `ping.mjs` (keep-alive). `scripts/backup/` holds the export and restore code for the daily backup. |
 | `security/` | Security review notes and attack tests. |
 | `.github/` | Workflows and the Dependabot settings. |
 | `.env.example` | Local checklist of the settings (copy to `.env`, which is never published). |

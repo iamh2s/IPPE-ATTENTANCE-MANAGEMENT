@@ -358,3 +358,56 @@ describe('A: what anon can run', { skip: SKIP }, () => {
       assert.deepEqual(rows, []);
     });
 });
+
+// The daily backup (private repo ippe-attendance-backups) connects as backup_reader: its reach is what a leaked SUPABASE_BACKUP_DB_URL exposes (T-64).
+describe('B: backup_reader reach (private-repo backup, T-64)', { skip: SKIP }, () => {
+  const TABLES = ['public.attendance', 'public.attendance_audit', 'public.profiles', 'public.status_codes'];
+  const landed = async (t, db) => (await db.sql(`select 1 from pg_roles where rolname = 'backup_reader'`)).length > 0
+    || (t.todo('B-03: role backup_reader has not landed in supabase/schema.sql'), false);
+  const asReader = (db, text) => db.pg.transaction(async (tx) => { await tx.exec('set local role backup_reader'); return (await tx.query(text)).rows; });
+
+  test('B-01 backup_reader is NOLOGIN in git, has no admin attribute, and no API role is a member of it or it of them', async (t) => {
+    const w = await world(t);
+    if (!(await landed(t, w.db))) return;
+    const [r] = await w.db.sql(`select rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolreplication from pg_roles where rolname = 'backup_reader'`);
+    assert.deepEqual(r, { rolcanlogin: false, rolsuper: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false });
+    const links = await w.db.sql(`select a.rolname as member, b.rolname as of from pg_auth_members m join pg_roles a on a.oid = m.member
+                                   join pg_roles b on b.oid = m.roleid where 'backup_reader' in (a.rolname, b.rolname)`);
+    // Only the creating admin may hold it (Postgres 16+ records that); anon/authenticated holding it would expose every row.
+    assert.deepEqual(links.filter((l) => !(l.of === 'backup_reader' && ['postgres', 'supabase_admin'].includes(l.member))), []);
+  });
+
+  test('B-02 privileges: SELECT on exactly the four tables; no write, function, sequence, private or auth access', async (t) => {
+    const w = await world(t);
+    if (!(await landed(t, w.db))) return;
+    const rel = (priv) => w.db.sql(`select n.nspname || '.' || c.relname as t from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where c.relkind in ('r', 'v', 'm', 'p', 'f') and n.nspname not in ('pg_catalog', 'information_schema')
+        and has_any_column_privilege('backup_reader', c.oid, '${priv}') order by 1`);
+    assert.deepEqual((await rel('SELECT')).map((r) => r.t), TABLES);
+    assert.deepEqual(await rel('INSERT, UPDATE, REFERENCES'), []);
+    assert.deepEqual(await w.db.sql(`select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema')
+      and ((c.relkind in ('r', 'p') and has_table_privilege('backup_reader', c.oid, 'DELETE, TRUNCATE, TRIGGER'))
+        or (c.relkind = 'S' and has_sequence_privilege('backup_reader', c.oid, 'USAGE, UPDATE')))`), []);
+    assert.deepEqual(await w.db.sql(`select p.oid::regprocedure::text as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname in ('public', 'private') and has_function_privilege('backup_reader', p.oid, 'EXECUTE')`), []);
+    const [s] = await w.db.sql(`select has_schema_privilege('backup_reader', 'private', 'USAGE') as private, has_schema_privilege('backup_reader', 'auth', 'USAGE') as auth,
+      (select count(*)::int from pg_namespace where has_schema_privilege('backup_reader', oid, 'CREATE')) as creates`);
+    assert.deepEqual(s, { private: false, auth: false, creates: 0 });
+  });
+
+  test('B-03 as backup_reader: every row of the four tables is readable (RLS hides none); writes, RPCs, private and auth are refused', async (t) => {
+    const w = await world(t);
+    if (!(await landed(t, w.db))) return;
+    await w.db.rpc(w.hr, 'save_day', { p_date: await yesterday(w.db), p_rows: [row(w.e1, 'P')] }); // gives attendance and audit rows
+    for (const tbl of TABLES) {
+      const [{ n }] = await w.db.sql(`select count(*)::int as n from ${tbl}`);
+      assert.ok(n > 0, `${tbl} has fixture rows`);
+      assert.deepEqual(await asReader(w.db, `select count(*)::int as n from ${tbl}`), [{ n }], `${tbl}: backup_reader must see every row`);
+    }
+    for (const q of [`insert into public.status_codes (code, label) values ('ZZ', 'x')`, `update public.profiles set full_name = 'x'`,
+      `delete from public.attendance`, `select public.get_comp_off()`, `select public.ping()`, `select count(*) from private.rate_log`,
+      `select count(*) from auth.users`, `select count(*) from auth.identities`]) {
+      await denied(asReader(w.db, q));
+    }
+  });
+});

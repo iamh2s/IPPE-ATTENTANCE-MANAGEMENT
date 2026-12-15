@@ -3,6 +3,7 @@ import { rpc, state } from './api.js';
 import { $, el, run, say, fail, fill, off, on, stamp, today, addDays, isDate, fmtDate, weekday, family, FAMILIES } from './dom.js';
 import { isSunday } from './report.js';
 import { invalidate } from './dashboard.js';
+import { ending } from './session.js';
 
 const fresh = stamp();
 const rows = new Map(); // employee id -> { id, p, orig: { status, note }, sel, note, li }
@@ -36,7 +37,7 @@ export function init() {
   on($('#mark-save'), save);
   // Closing or reloading the tab with unsaved edits asks first. Switching sections keeps the edits (see show()).
   addEventListener('beforeunload', (e) => {
-    if (dirty()) e.preventDefault();
+    if (dirty() && !ending) e.preventDefault(); // a timeout sign-out is never blocked
   });
 }
 

@@ -125,7 +125,7 @@ All RPCs: `SECURITY DEFINER`, `set search_path = ''`, fully qualified names, `EX
 | RPC | Args | Returns | Who | Rules |
 |---|---|---|---|---|
 | `ping` | none | `'ok'` | anyone | Keep-alive for the free tier. Reads no data. |
-| `link_profile` | none | profile JSON (section 7) | signed-in | Only Google users (`auth.jwt()->'app_metadata'->>'provider' = 'google'`). If a profile has `user_id = auth.uid()`: return it (`inactive` if not active). Else link the active profile whose `email` equals the lowercased email of the caller's **Google identity** (`auth.identities`, provider `google`, `identity_data.email_verified` true; never the JWT `email` claim) and `user_id is null`; audit `link` with the email and the Auth user id; return it. Else `not_registered`. Call on every app load. |
+| `link_profile` | none | profile JSON (section 7) | signed-in | Only Google users (`auth.jwt()->'app_metadata'->>'provider' = 'google'`). If a profile has `user_id = auth.uid()`: return it (`inactive` if not active). Else link the active profile whose `email` equals the lowercased email of the caller's **Google identity** (`auth.identities`, provider `google`, `identity_data.email_verified` true; never the JWT `email` claim) and `user_id is null`; audit `link` with the email and the Auth user id; return it. Else `not_registered`. Call on every app load. Limit: 10 calls per user per minute (section 9). |
 | `get_attendance` | `p_from date, p_to date, p_employee uuid default null` | JSON array of attendance rows, ordered by `att_date, employee_id` | all roles | Visibility rule. `p_employee` filters (must be visible, else `forbidden`). `p_to >= p_from`, span ≤ 366 days, else `range_too_large`. |
 | `get_comp_off` | `p_employee uuid default null` | JSON array `[{employee_id, earned, used, balance}]` | all roles | All-time, visibility rule. Earned = Sundays with `present_value > 0`. Used = rows whose code `is_comp_off`. Same rule as `compOffBalance` in JS. |
 | `save_day` | `p_date date, p_rows jsonb` | `{"saved": n, "deleted": m}` | hr, supervisor | `p_rows = [{employee_id, status, note}]`, 1..500 rows (`too_many_rows`). Upsert on `(employee_id, att_date)`, so retries are safe (idempotent). `status: null` = delete (HR only). Code must exist and be active (`unknown_code`). WFH only if employee `wfh_eligible` (`wfh_not_allowed`); supervisors may never set WFH (`forbidden`). Supervisor: only own team, never self (`forbidden`). Target employee must be active (`invalid_input`). `p_date` within today ± 366 days (`invalid_input`); supervisors only today − 7 to today (`date_locked`). Sets `marked_by`, `updated_at`. Audit via trigger. |
@@ -163,7 +163,7 @@ RPCs fail with `raise exception '<code>'`. The frontend reads `error.message` an
 | `not_registered` | No linked profile for this Google account | "Your Google account is not registered. Contact HR." |
 | `inactive` | Profile deactivated | "Your account is deactivated. Contact HR." |
 | `forbidden` | Role or team does not allow this | "You don't have permission for this." |
-| `rate_limited` | Too many calls | "Too many requests. Wait a minute and try again." |
+| `rate_limited` | Too many calls in one minute (section 9), including sign-ins | "Too many requests. Wait a minute and try again." |
 | `too_many_rows` | save_day > 500 rows | "Too many rows in one save." |
 | `range_too_large` | Date span > 366 days or reversed | "Pick a range of 12 months or less." |
 | `wfh_not_allowed` | WFH for a non-eligible employee | "WFH is not allowed for this employee." |
@@ -175,7 +175,8 @@ RPCs fail with `raise exception '<code>'`. The frontend reads `error.message` an
 
 ## 9. Rate limits
 
-- All write RPCs together: 30 calls per user per minute. All read RPCs together (`get_attendance`, `get_comp_off`, `get_audit`): 60 per user per minute. Counted per user and class under a per-user advisory lock, so parallel calls cannot slip past. Over the limit: `rate_limited`.
+- All write RPCs together: 30 calls per user per minute. All read RPCs together (`get_attendance`, `get_comp_off`, `get_audit`): 60 per user per minute. `link_profile` (sign-in, on every app load): 10 per user per minute, a budget of its own, so reloading the page never uses up the read or write budget. Counted per user and class under a per-user advisory lock, so parallel calls cannot slip past. Over the limit: `rate_limited`.
+- `link_profile` checks its limit before it looks up any profile, so a blocked caller learns nothing else. A call that fails (`not_registered`, `inactive`) is not counted, because its count rolls back with the error. That is harmless: a caller can only ever ask about their own verified Google address, and Supabase Auth limits sign-ins.
 - Login attempts: Supabase Auth built-in limits.
 - UI: each export button is disabled for 10 s after use.
 - All limit numbers are constants at the top of `supabase/schema.sql`.
@@ -246,3 +247,57 @@ Automation (owned by devops):
 - If `js/config.js` still holds placeholders, the page shows "App not configured yet, see README" instead of failing, and the deploy job prints a warning (it does not fail).
 - Placeholder values are exactly `'YOUR_SUPABASE_URL'` and `'YOUR_SUPABASE_ANON_KEY'`. Every check (page, deploy warning, `scripts/ping.mjs`) compares against these exact values, case-sensitive, never a loose word match (a real key or a comment could contain "your").
 - User-only steps (the agents and master never do these): create the Supabase project and Google OAuth client; create the Cloudflare account and an API token with the "Cloudflare Pages: Edit" permission; create GitHub environments `cloudflare` (secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) and `production` (secret `SUPABASE_DB_URL`, required reviewer), both limited to `main`; add branch protection on `main`.
+
+## 13. Backup and restore (backup v1)
+
+Supabase Free keeps no backups, so a GitHub Actions job exports the data every day and stores one encrypted file as a release in a private backup repo in a separate GitHub account. No PC needs to be on, and nothing that GitHub holds can decrypt a backup.
+
+Owners:
+- backend: everything in `scripts/backup/` except the workflow, and the role in `supabase/schema.sql`. That covers `export.mjs`, `restore.mjs` and `keygen.mjs`; `lib.mjs` (every statement export and restore run); and `seal.mjs` (the file format and encryption).
+- devops: the workflow in the backup repo (schedule, secret, releases, retention).
+- security: reviews `seal.mjs` (S-08).
+
+The only dependency is the npm package `postgres` (postgres.js, no dependencies of its own), pinned in `package.json`. The encryption uses `node:crypto` and `node:zlib` only.
+
+- **Role `backup_reader`** (created by `schema.sql`):
+  - NOLOGIN and BYPASSRLS, with USAGE on `public` and SELECT on exactly the four data tables. It has no other right: no writes, no RPCs, no `private`, no `auth`.
+  - The owner enables it once in the SQL editor with `alter role backup_reader login password '…'`. The password is never in git, and re-running `schema.sql` keeps it.
+- **Keys, made once by the owner:** `node scripts/backup/keygen.mjs [folder]`. It needs only Node, not `npm ci`.
+  - It asks twice, without echo, for a passphrase of at least 16 characters. Generate it in a password manager; a passphrase you make up yourself is not enough, because the key file's own encryption is cheap to attack.
+  - It writes an RSA-4096 pair. The private key `ippe-backup-private-key.pem` (encrypted PKCS#8) goes to the folder, by default the home folder; `.gitignore` lists that name. The public key goes to `scripts/backup/backup-public-key.pem`, which is committed.
+  - It refuses a folder inside the repo, which sits in a synced folder, and never overwrites a key file. It prints only the paths it wrote.
+  - Keep the private key and its passphrase offline, in two places. Never put them in git, GitHub or a synced folder. Without both, no backup can be read.
+- **Where it runs:** the workflow lives in the private backup repo, not here, and only that repo holds the secret. Each day it:
+  1. checks this repo out into `code/` at a pinned commit, which is changed only on purpose;
+  2. runs `npm ci --omit=dev` there (`postgres` is a production dependency);
+  3. runs `node code/scripts/backup/export.mjs` with an empty `$RUNNER_TEMP/out` as the current directory;
+  4. stores the one `.bin` as a release tagged `daily-YYYY-MM-DD`, and also `monthly-YYYY-MM` on the 1st. It deletes daily releases after 30 days and monthly ones after 365. Release titles and notes hold only the date.
+- **Export** (`node scripts/backup/export.mjs`):
+  - **Connection:** it reads one variable, `BACKUP_DB_URL`: `backup_reader`'s session-pooler URL, from the backup repo's secret. TLS is always on, whatever the URL says.
+  - **Key:** it loads `backup-public-key.pem` from its own folder, never from the current directory, and checks it before it connects.
+  - **Snapshot:** it reads the four tables and `manifest.csv` (`table,row_count`) from one repeatable-read snapshot into memory, and adds `VERSION.txt` (format, UTC time, and `CODE_REF`: the pinned commit of this repo that ran, not the backup repo's own `GITHUB_SHA`). It stops if its role is still subject to RLS, because a partial backup would look complete.
+  - **Output:** it writes exactly one file, `ippe-attendance-YYYY-MM-DD.bin` (UTC date). No plaintext ever touches the disk, and it never overwrites a file.
+  - **Exit:** on success it prints nothing and exits 0. On failure it exits 1, writes no file, and prints one line to stderr, for example `export failed at connect (ECONNREFUSED)`. That line has the step and an error code only, never the URL, host, user, password or data.
+- **The file (`seal.mjs`):**
+  - The contents are `gzip(JSON {format: 'ippe-backup-1', files: {name: utf8 text}})`, encrypted with AES-256-GCM under a random 32-byte key and a random 12-byte IV.
+  - The key is wrapped with RSA-OAEP (SHA-256) for the public key.
+  - Layout: magic `IPPEBKUP`, version byte 1, wrapped-key length (2 bytes), wrapped key, IV, 16-byte tag, ciphertext. The GCM additional data is every byte before the tag.
+  - Any changed byte makes the restore fail. That catches damage, not forgery: anyone with the public key who can write to the backup repo's releases can make a valid file. The restore confirmation below is the check against that.
+- **Restore:**
+  1. Create a new Supabase project.
+  2. Paste `supabase/schema.sql` into its SQL editor and run it. Don't run `first_hr.sql`: the backup holds the HR profiles.
+  3. Download the `.bin` file from a release in the backup repo.
+  4. In the repo folder, after `npm ci --ignore-scripts`, set `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE` for the new project's `postgres` user. Then run `node scripts/backup/restore.mjs <file.bin> --key <ippe-backup-private-key.pem> [--force]`.
+     - It asks for the key's passphrase, then decrypts and checks the file in memory before it connects.
+     - It shows the backup's date, the row count per table and the emails of the HR profiles, then asks you to type `yes`. Check them against what you expect: an unknown HR email or odd counts mean a planted backup. Anything but `yes` stops it, with nothing written and no connection made.
+     - It also asks for the database password, unless `PGPASSWORD` is set.
+
+  The restore:
+  - runs as one transaction;
+  - refuses a database that already has profiles, attendance or audit rows, unless you pass `--force`, which replaces those rows;
+  - always replaces `status_codes` with the backup's;
+  - sets `profiles.user_id` to null, so everyone re-links on their next Google sign-in through `link_profile`;
+  - writes no audit rows;
+  - continues the id sequences after the restored rows;
+  - fails, changing nothing, if any count differs from `manifest.csv`;
+  - prints `Restore complete.` on success. On failure it prints what failed: a key or file problem, the database's message, or a connection error code.

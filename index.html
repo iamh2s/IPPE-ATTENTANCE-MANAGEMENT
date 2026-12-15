@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- shortcut: tslib and iceberg-js are supabase-js 2.120.0's CDN dependencies; re-check them in the browser on every supabase-js bump, or vendor supabase-js -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/ https://cdn.jsdelivr.net/npm/tslib@2.8.1/+esm https://cdn.jsdelivr.net/npm/iceberg-js@0.8.1/+esm; connect-src https://vthxvazuzshcetnjihxy.supabase.co; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/ https://cdn.jsdelivr.net/npm/tslib@2.8.1/+esm https://cdn.jsdelivr.net/npm/iceberg-js@0.8.1/+esm https://challenges.cloudflare.com/turnstile/v0/api.js; connect-src 'self' https://vthxvazuzshcetnjihxy.supabase.co; frame-src https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>IPPE Attendance</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d7347'/%3E%3Cpath d='M8 17l5 5 11-11' fill='none' stroke='%23fff' stroke-width='3.5'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="./css/style.css">
@@ -81,7 +81,9 @@
     <span class="logo big" aria-hidden="true"></span>
     <h2 id="h-login">Sign in</h2>
     <p class="muted">Use the Google account HR registered for you.</p>
-    <button id="btn-login" type="button" class="btn primary block">Sign in with Google</button>
+    <div id="turnstile" class="gate" role="group" aria-label="Security check"></div>
+    <p id="gate-msg" class="note" role="status"></p>
+    <button id="btn-login" type="button" class="btn primary block" aria-disabled="true" aria-describedby="gate-msg">Sign in with Google</button>
   </section>
 
   <!-- Dashboard: every role; HR sees everyone, a supervisor their team, an employee only themselves -->
@@ -309,5 +311,17 @@
 </div>
 </div>
 </div>
+
+<!-- Session warning: opened with showModal() by js/session.js -->
+<dialog id="session-dialog" class="modal" role="alertdialog" aria-labelledby="sd-title" aria-describedby="sd-text sd-note">
+  <h2 id="sd-title"></h2>
+  <p id="sd-text"><span id="sd-lead"></span> <strong id="sd-count"></strong></p>
+  <p id="sd-note" class="note"></p>
+  <p id="sd-live" class="sr-only" role="status"></p>
+  <div class="actions">
+    <button id="sd-out" type="button" class="btn">Sign out now</button>
+    <button id="sd-stay" type="button" class="btn primary" autofocus>Stay signed in</button>
+  </div>
+</dialog>
 </body>
 </html>

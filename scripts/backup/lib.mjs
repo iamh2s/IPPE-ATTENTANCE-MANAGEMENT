@@ -1,0 +1,172 @@
+// Nightly backup v1 (docs/CONTRACT.md section 13): every statement export.mjs and restore.mjs run, in one place.
+// They go through a transport { exec(sql), copyOut(sql, file), copyIn(sql, file) } over a Map of file name -> text:
+// postgres.js streams in production (pgTransport below), PGlite in tests/db/backup.test.js. Nothing touches the disk.
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import postgres from 'postgres';
+
+const TABLES = [['profiles', 'id'], ['status_codes', 'code'], ['attendance', 'id'], ['attendance_audit', 'id']];
+const CSV_OUT = 'with (format csv, header)';
+const CSV_IN = 'with (format csv, header match)'; // a file whose columns differ from the table's fails before anything changes
+
+// A role still under row level security would get a silently partial backup: stop instead.
+const RLS_GUARD = `do $$
+begin
+  if row_security_active('public.profiles') or row_security_active('public.status_codes')
+     or row_security_active('public.attendance') or row_security_active('public.attendance_audit') then
+    raise exception 'export: role % is subject to row level security, so the backup would miss rows (it needs BYPASSRLS)', current_user;
+  end if;
+end $$`;
+
+const MANIFEST = `copy (select 'profiles' as "table", count(*) as row_count from public.profiles
+  union all select 'status_codes', count(*) from public.status_codes
+  union all select 'attendance', count(*) from public.attendance
+  union all select 'attendance_audit', count(*) from public.attendance_audit) to stdout ${CSV_OUT}`;
+
+// Runs after the staging tables are loaded. Refuses a target with data unless restore.force is '1'.
+const LOAD = `do $$
+declare v_bad text;
+begin
+  if current_setting('restore.force') <> '1'
+     and (exists (select 1 from public.profiles) or exists (select 1 from public.attendance)
+          or exists (select 1 from public.attendance_audit)) then
+    raise exception 'restore: the database already has data; re-run with --force to replace it with the backup';
+  end if;
+  alter table public.attendance disable trigger audit_changes;  -- restored history is not a new edit
+  delete from public.attendance_audit;
+  delete from public.attendance;
+  delete from public.profiles;
+  delete from public.status_codes;  -- schema.sql's seed; the backup holds the live codes
+  insert into public.status_codes select * from r_status_codes;
+  update r_profiles set user_id = null;  -- Auth users are not in the backup: people re-link through link_profile
+  insert into public.profiles select * from r_profiles;  -- one statement, so supervisor_id may point to a later row
+  insert into public.attendance overriding system value select * from r_attendance;
+  insert into public.attendance_audit overriding system value select * from r_attendance_audit;
+  perform setval(pg_get_serial_sequence('public.attendance', 'id'), coalesce(max(id), 0) + 1, false) from public.attendance;
+  perform setval(pg_get_serial_sequence('public.attendance_audit', 'id'), coalesce(max(id), 0) + 1, false) from public.attendance_audit;
+  alter table public.attendance enable trigger audit_changes;
+  select string_agg(format('%s: manifest %s, restored %s', coalesce(m."table", a.t), m.row_count, a.n), '; ')
+    into v_bad
+    from r_manifest m
+    full join (values ('profiles', (select count(*) from public.profiles)), ('status_codes', (select count(*) from public.status_codes)),
+                      ('attendance', (select count(*) from public.attendance)), ('attendance_audit', (select count(*) from public.attendance_audit))) a(t, n)
+      on a.t = m."table"
+   where m.row_count is distinct from a.n;
+  if v_bad is not null then raise exception 'restore: row counts do not match manifest.csv (%)', v_bad; end if;
+end $$`;
+
+/** Runs named steps in order; on failure rolls back an open transaction and tags the error with the step's name. */
+async function steps(t, list) {
+  let open = false;
+  for (const [name, run] of list) {
+    try {
+      await run();
+      if (name === 'begin') open = true;
+    } catch (e) {
+      if (open) await t.exec('rollback').catch(() => {});
+      if (e && typeof e === 'object') e.step ??= name;
+      throw e;
+    }
+  }
+}
+
+/** Writes profiles.csv, status_codes.csv, attendance.csv, attendance_audit.csv and manifest.csv from one snapshot. */
+export const runExport = (t) => steps(t, [
+  ['connect', () => t.exec(`set client_encoding = 'UTF8'`)],
+  ['begin', () => t.exec('begin isolation level repeatable read read only')],
+  ['rls check', () => t.exec(RLS_GUARD)],
+  ...TABLES.map(([table, key]) => [`${table}.csv`,
+    () => t.copyOut(`copy (select * from public.${table} order by ${key}) to stdout ${CSV_OUT}`, `${table}.csv`)]),
+  ['manifest.csv', () => t.copyOut(MANIFEST, 'manifest.csv')],
+  ['commit', () => t.exec('commit')],
+]);
+
+/** Loads a backup in one transaction. A target that already has data is refused unless force is true. */
+export const runRestore = (t, { force = false } = {}) => steps(t, [
+  ['connect', () => t.exec(`set client_encoding = 'UTF8'`)],
+  ['begin', () => t.exec('begin')],
+  ['staging tables', async () => {
+    await t.exec(`set local restore.force = '${force ? 1 : 0}'`);
+    for (const [table] of TABLES) await t.exec(`create temp table r_${table} (like public.${table}) on commit drop`);
+    await t.exec(`create temp table r_manifest ("table" text, row_count bigint) on commit drop`);
+  }],
+  ...[...TABLES.map(([table]) => table), 'manifest'].map((name) => [`${name}.csv`,
+    () => t.copyIn(`copy r_${name} from stdin ${CSV_IN}`, `${name}.csv`)]),
+  ['load', () => t.exec(LOAD)],
+  ['commit', () => t.exec('commit')],
+]);
+
+/** Rows of a CSV as COPY writes it: quoted fields may hold commas, doubled quotes and newlines. */
+function parseCsv(text = '') {
+  const rows = [];
+  let row = [], field = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c !== '"') field += c;
+      else if (text[i + 1] === '"') { field += '"'; i++; } else quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+    else if (c !== '\r') field += c;
+  }
+  if (field || row.length) { row.push(field); rows.push(row); }
+  return rows;
+}
+
+// A planted file could carry terminal escapes or bidi marks to redraw the summary: show them as \uXXXX.
+const visible = (s) => s.replace(/[\p{Cc}\p{Cf}]/gu, (c) => `\\u${c.codePointAt(0).toString(16).padStart(4, '0')}`);
+
+/** What the owner checks before a restore: when the backup was made, its rows per table and its HR emails. */
+export function summarize(files) {
+  const made = /^created_utc (.+)$/m.exec(files.get('VERSION.txt') ?? '')?.[1] ?? 'unknown';
+  const [, ...counts] = parseCsv(files.get('manifest.csv'));
+  const [head = [], ...people] = parseCsv(files.get('profiles.csv'));
+  const email = head.indexOf('email'), role = head.indexOf('role');
+  const hr = people.filter((p) => p[role] === 'hr').map((p) => `  ${p[email]}`);
+  return [`Backup made: ${made}`, ...counts.map(([table, n]) => `  ${table}: ${n} rows`), `HR profiles (${hr.length}):`, ...hr]
+    .map(visible).join('\n');
+}
+
+/** Shows the summary and restores only if the answer is "yes". open() connects; nothing calls it otherwise. */
+export async function restoreFile(files, { ask, print, open, force = false }) {
+  print(summarize(files));
+  if ((await ask('Type yes to restore this backup, anything else to stop: ')).trim() !== 'yes') return false;
+  await runRestore(await open(), { force });
+  return true;
+}
+
+const OPTIONS = {
+  // shortcut: 'require' encrypts but does not verify the server certificate; switch to verify-full with Supabase's CA after the first real run.
+  ssl: 'require', // an explicit option wins over any sslmode in a URL
+  max: 1, // one connection, so begin ... commit hold
+  onnotice: () => {},
+};
+
+/** The export's connection: backup_reader's session-pooler URL (BACKUP_DB_URL). */
+export const connectUrl = (url) => postgres(url, OPTIONS);
+
+/** The restore's connection, from the PG* environment variables. */
+export const connect = (pass = process.env.PGPASSWORD) => postgres({
+  host: process.env.PGHOST, port: process.env.PGPORT, database: process.env.PGDATABASE, user: process.env.PGUSER, pass, ...OPTIONS,
+});
+
+/** The production transport: COPY data streamed between the server and the in-memory files. */
+export const pgTransport = (sql, files) => ({
+  exec: (q) => sql.unsafe(q),
+  async copyOut(q, file) {
+    const chunks = [];
+    for await (const chunk of await sql.unsafe(q).readable()) chunks.push(Buffer.from(chunk));
+    files.set(file, Buffer.concat(chunks).toString('utf8'));
+  },
+  async copyIn(q, file) {
+    if (!files.has(file)) throw new Error(`the backup has no ${file}`);
+    await pipeline(Readable.from([Buffer.from(files.get(file), 'utf8')]), await sql.unsafe(q).writable());
+  },
+});
+
+/** "<what> failed at <step> (<code>)": the step and an error code only, never a message (it can name the host or user). */
+export function failLine(what, e) {
+  const code = typeof e?.code === 'string' && /^[A-Z0-9_]{2,40}$/.test(e.code) ? e.code : 'ERROR';
+  return `${what} failed at ${e?.step ?? 'start'} (${code})`;
+}

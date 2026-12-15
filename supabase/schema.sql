@@ -11,6 +11,7 @@ create schema if not exists private;  -- not in the API's exposed schemas
 -- ===========================================================================
 create or replace function private.write_limit() returns int language sql immutable set search_path = '' as 'select 30';   -- calls per user per minute, all write RPCs together
 create or replace function private.read_limit()  returns int language sql immutable set search_path = '' as 'select 60';   -- calls per user per minute, all read RPCs together
+create or replace function private.link_limit()  returns int language sql immutable set search_path = '' as 'select 10';   -- link_profile calls per user per minute (every page load signs in)
 create or replace function private.max_rows()    returns int language sql immutable set search_path = '' as 'select 500';  -- rows per save_day call
 create or replace function private.max_days()    returns int language sql immutable set search_path = '' as 'select 366';  -- longest read range; how far HR's save_day may be from today
 create or replace function private.sup_days()    returns int language sql immutable set search_path = '' as 'select 7';    -- supervisors save only today - 7 .. today
@@ -82,7 +83,7 @@ create table if not exists public.attendance_audit (
 
 create table if not exists private.rate_log (
   user_id   uuid not null,
-  rpc       text not null,  -- rate class: 'write' or 'read'
+  rpc       text not null,  -- rate class: 'write', 'read' or 'link'
   called_at timestamptz not null default now()
 );
 create index if not exists rate_log_idx on private.rate_log (user_id, rpc, called_at);
@@ -143,7 +144,7 @@ language sql stable security definer set search_path = '' as $$
   )
 $$;
 
--- Sliding one-minute window per user and class ('write' or 'read').
+-- Sliding one-minute window per user and class ('write', 'read' or 'link').
 -- The per-user lock makes parallel calls wait, so they cannot all read the same count.
 -- shortcut: a failing call rolls back its own log row, so only successful calls count; fine while failed calls change nothing.
 create or replace function private.check_rate(p_class text, p_max int) returns void
@@ -197,6 +198,8 @@ begin
   if auth.uid() is null or coalesce(auth.jwt() -> 'app_metadata' ->> 'provider', '') <> 'google' then
     raise exception 'not_registered';
   end if;
+  -- After the uid check (check_rate needs a uid), before any profile read. A failed call rolls back its own count.
+  perform private.check_rate('link', private.link_limit());
   select * into r from public.profiles where user_id = auth.uid();
   if not found then
     select lower(i.identity_data ->> 'email') into v_email
@@ -491,5 +494,20 @@ grant execute on function public.ping() to anon;
 -- The two read policies call these as the signed-in user. PostgREST does not expose this schema.
 grant usage on schema private to authenticated;
 grant execute on function private.can_see(uuid), private.my_id() to authenticated;
+
+-- ===========================================================================
+-- Daily backup (scripts/backup/export.mjs, docs/CONTRACT.md section 13)
+-- ===========================================================================
+-- backup_reader reads every row of the four data tables and nothing else. BYPASSRLS rather than USING (true)
+-- policies: what it can reach is exactly its grants below. Created NOLOGIN; the owner enables it once in the
+-- SQL editor with: alter role backup_reader login password '...';  A re-run never touches LOGIN or the password.
+do $$
+begin
+  if not exists (select 1 from pg_roles where rolname = 'backup_reader') then
+    create role backup_reader nologin bypassrls;
+  end if;
+end $$;
+grant usage on schema public to backup_reader;
+grant select on public.profiles, public.status_codes, public.attendance, public.attendance_audit to backup_reader;
 
 commit;

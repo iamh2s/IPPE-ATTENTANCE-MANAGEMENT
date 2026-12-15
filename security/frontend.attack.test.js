@@ -111,23 +111,36 @@ test('F-07 CSP meta: locked defaults, no inline/eval script, no plugins, no base
 
 // The @supabase/ prefix plus the two exact files supabase-js 2.120.0 imports. Anything else on the CDN (the bare host,
 // another package, an unpinned version) would let an HTML injection load a script gadget. Bumping supabase-js may need this list updated.
+// Turnstile (js/gate.js) adds one exact file: Cloudflare's loader. The host alone would also allow every other script
+// Cloudflare serves there. CSP ignores the query string, so ?render=explicit&onload=... still matches.
 const SCRIPT_SRC = ["'self'", 'https://cdn.jsdelivr.net/npm/@supabase/',
-  'https://cdn.jsdelivr.net/npm/tslib@2.8.1/+esm', 'https://cdn.jsdelivr.net/npm/iceberg-js@0.8.1/+esm'];
+  'https://cdn.jsdelivr.net/npm/tslib@2.8.1/+esm', 'https://cdn.jsdelivr.net/npm/iceberg-js@0.8.1/+esm',
+  'https://challenges.cloudflare.com/turnstile/v0/api.js'];
+const FRAME_SRC = ['https://challenges.cloudflare.com']; // the Turnstile widget's iframe; its paths change, so the host is pinned
 
-test('F-07b script-src is exactly self, the @supabase/ path and two pinned files on jsDelivr (P2B-02)', () => {
+test('F-07b script-src is exactly self, the @supabase/ path, two pinned jsDelivr files and the Turnstile loader (P2B-02)', () => {
   assert.deepEqual([...(csp['script-src'] ?? [])].sort(), [...SCRIPT_SRC].sort());
 });
 
-test('F-07b2 the F-07b allowlist rejects the bare CDN host and unpinned or other packages (self-check)', () => {
+test('F-07b2 the F-07b allowlist rejects bare hosts, wildcards and unpinned or other files (self-check)', () => {
   const ok = (src) => SCRIPT_SRC.includes(src);
   for (const bad of ['https://cdn.jsdelivr.net', 'https://cdn.jsdelivr.net/', 'https://cdn.jsdelivr.net/npm/',
     'https://cdn.jsdelivr.net/npm/tslib/+esm', 'https://cdn.jsdelivr.net/npm/tslib@2/+esm', 'https://cdn.jsdelivr.net/npm/tslib@latest/+esm',
     'https://cdn.jsdelivr.net/npm/iceberg-js@0.8/+esm', 'https://cdn.jsdelivr.net/npm/tslib@2.8.1/', 'https://cdn.jsdelivr.net/gh/',
-    'https://cdn.jsdelivr.net/npm/angular@1.8.3/angular.min.js', 'https:', '*']) assert.ok(!ok(bad), bad);
+    'https://cdn.jsdelivr.net/npm/angular@1.8.3/angular.min.js', 'https:', '*',
+    'https://challenges.cloudflare.com', 'https://challenges.cloudflare.com/', 'https://challenges.cloudflare.com/turnstile/',
+    'https://challenges.cloudflare.com/turnstile/v0/', 'https://*.cloudflare.com', 'http://challenges.cloudflare.com/turnstile/v0/api.js',
+  ]) assert.ok(!ok(bad), bad);
+});
+
+test('F-07g frame-src is exactly the Turnstile host; nothing else may be framed into the page', () => {
+  assert.deepEqual(csp['frame-src'], FRAME_SRC);
+  assert.equal(csp['child-src'], undefined, 'child-src would widen frames and workers');
 });
 
 // Both CSPs (meta and _headers) must name exactly the host of SUPABASE_URL, so the CSP and js/config.js cannot drift apart.
-test('F-07c connect-src in both CSPs is the SUPABASE_URL host, never a wildcard (P2B-04)', async () => {
+// 'self' is for POST /api/verify (Turnstile). It allows every same-origin URL, so CI-13 keeps functions/ to that one route.
+test('F-07c connect-src in both CSPs is exactly self and the SUPABASE_URL host, never a wildcard (P2B-04)', async () => {
   const { SUPABASE_URL } = await import(pathToFileURL(join(ROOT, 'js/config.js')).href);
   assert.match(SUPABASE_URL, /^https:\/\/[a-z0-9]+\.supabase\.co\/?$/, 'js/config.js SUPABASE_URL is not a real project URL yet');
   const host = new URL(SUPABASE_URL).host;
@@ -136,7 +149,8 @@ test('F-07c connect-src in both CSPs is the SUPABASE_URL host, never a wildcard 
   for (const [where, policy] of Object.entries(policies)) {
     const srcs = (policy ?? '').split(';').map((d) => d.trim().split(/\s+/)).find(([k]) => k === 'connect-src')?.slice(1) ?? [];
     assert.ok(srcs.length, `${where}: no connect-src`);
-    for (const s of srcs) {
+    assert.equal(srcs.filter((s) => s === "'self'").length, 1, `${where}: connect-src needs 'self' once, for /api/verify`);
+    for (const s of srcs.filter((x) => x !== "'self'")) {
       assert.doesNotMatch(s, /\*/, `${where}: wildcard ${s}`);
       assert.match(s, /^(https|wss):\/\//, `${where}: ${s} is not an https or wss URL`);
       assert.equal(new URL(s).host, host, `${where}: ${s} is not ${host}`);
@@ -284,4 +298,33 @@ test('RG-03 every rpc() call in js/*.js sends exactly the parameter names of its
   assert.ok(rpcCalls.length >= 10, `found only ${rpcCalls.length} rpc() calls: the scanner is broken`);
   assert.deepEqual(fnParams.get_audit?.map((p) => `${p.name}${p.optional ? '?' : ''}`), ['p_from', 'p_to', 'p_employee?', 'p_limit?', 'p_offset?']);
   assert.deepEqual(rpcMismatches, []);
+});
+
+// Cloudflare's dummy site keys (1x.. pass, 2x.. block, 3x.. force a challenge) make the gate meaningless or lock everyone out.
+const TURNSTILE_TEST_KEY = /^[123]x0{20}[A-F]{2}$/;
+const siteKeyOk = (k) => k === '' || (/^0x[\w-]{20,}$/.test(k) && !TURNSTILE_TEST_KEY.test(k));
+test('F-10 TURNSTILE_SITE_KEY is empty (gate off) or a real site key, never a Cloudflare dummy test key', async () => {
+  const { TURNSTILE_SITE_KEY } = await import(pathToFileURL(join(ROOT, 'js/config.js')).href);
+  assert.ok(siteKeyOk(TURNSTILE_SITE_KEY), `js/config.js TURNSTILE_SITE_KEY ${TURNSTILE_SITE_KEY} is a dummy or malformed key`);
+});
+
+test('F-10b the F-10 rule refuses every Cloudflare dummy site key and accepts empty or a real-shaped key (self-check)', () => {
+  for (const k of ['1x00000000000000000000AA', '2x00000000000000000000AB', '1x00000000000000000000BB', '2x00000000000000000000BB', '3x00000000000000000000FF']) {
+    assert.ok(TURNSTILE_TEST_KEY.test(k) && !siteKeyOk(k), k);
+  }
+  const realShaped = '0x4' + 'A'.repeat(7) + 'x'.repeat(14); // built, so CI-01 does not read it as a real key
+  assert.ok(!TURNSTILE_TEST_KEY.test(realShaped) && siteKeyOk(realShaped) && siteKeyOk(''));
+  for (const bad of [' ', '0x', 'YOUR_SITE_KEY', '1x00000000000000000000AA ']) assert.ok(!siteKeyOk(bad), bad);
+});
+
+// S-07: the idle and 8 h limits run in the browser only (server-side limits are a Supabase Pro feature). What the client
+// can do it must do: a timeout ends the Supabase session (signOut revokes this session's refresh token, best effort),
+// then reloads so no copy of the data stays in memory. Timer values are pinned by tests/session.test.js S-01.
+test('F-11 a session timeout calls supabase signOut and then reloads, even if signOut fails', () => {
+  const app = read('js/app.js'), ses = read('js/session.js');
+  const end = app.match(/async function endSession\(\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
+  assert.match(end, /try \{\s*await sb\.auth\.signOut\(\{ scope: '(local|global)' \}\);\s*\} finally \{\s*location\.reload\(\);\s*\}/, 'endSession: signOut, then reload in finally');
+  assert.match(app, /session\.start\(\{ onEnd: endSession\b/, 'the timer is wired to endSession');
+  assert.match(ses, /if \(reason !== 'manual'\) \{[^}]*onEnd\(reason\);/, 'every non-manual end (idle, max, another tab) calls onEnd');
+  assert.doesNotMatch(ses, /innerHTML|\.style\b|setAttribute\(\s*'style'/, 'panel text and look stay CSP-clean');
 });
