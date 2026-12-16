@@ -9,4 +9,4 @@ export const SUPABASE_ANON_KEY = 'sb_publishable_RZKi4nI91lmf9_labtDCZw_JOQOVEJR
 // '' switches the check off. Keep it '' until go-live, then put the real site key here. '' is also the emergency off switch
 // (and the right value on a host without functions/api/verify, such as GitHub Pages). For local runs only, Cloudflare's dummy
 // always-pass key is 1x00000000000000000000AA: never commit it.
-export const TURNSTILE_SITE_KEY = '';
+export const TURNSTILE_SITE_KEY = '0x4AAAAAAGwvE7JfQYJbrqDZ';
