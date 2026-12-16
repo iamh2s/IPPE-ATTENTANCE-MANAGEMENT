@@ -41,6 +41,8 @@
   --blue-bg: #dbeafe; --blue-fg: #1e3a8a; --blue-line: #93b4ec;    /* CO */
   --gray-bg: #e5e7eb; --gray-fg: #1f2937; --gray-line: #b6bcc6;    /* HOL and unknown codes */
   /* gauge segments */
+  /* check-in switch: pill and its text 4.5:1, pill on the card 3:1 */
+  --sw-on: #b83c0a; --sw-on-ink: #fff; --sw-off: #5b645e; --sw-off-ink: #fff; --sw-thumb: #fff;
   --seg-present: var(--accent); --seg-leave: #d9a21b; --seg-absent: #c0392b;
   /* 8px scale (with one 4px half step), corners, depth, motion */
   --sp-1: .25rem; --sp-2: .5rem; --sp-3: 1rem; --sp-4: 1.5rem; --sp-5: 2rem; --sp-6: 3rem;
@@ -88,6 +90,7 @@
   --blue-bg: #14284f; --blue-fg: #bcd3ff; --blue-line: #3a5a99;
   --gray-bg: #2a2f36; --gray-fg: #dfe3e8; --gray-line: #4c5460;
   --seg-leave: #e0b13c; --seg-absent: #e5675a;
+  --sw-on: #f08a3c; --sw-on-ink: #1a0d02; --sw-off: #8a958e; --sw-off-ink: #0d120f; --sw-thumb: #0d120f;
   --shadow-1: 0 1px 2px rgba(0, 0, 0, .3);
   --shadow-2: 0 6px 20px rgba(0, 0, 0, .5);
   color-scheme: dark;
@@ -385,6 +388,27 @@ select[data-fam] { background-color: var(--f-bg); color: var(--f-fg); box-shadow
   .c-side { display: grid; gap: var(--gap); align-content: start; }
 }
 @media (min-width: 90rem) { :root { --side-w: 252px; } }
+
+/* Check-in card: full width at the top of the dashboard; one row from 48rem, stacked on phones */
+.ci { display: grid; gap: var(--sp-2) var(--sp-3); align-items: center; }
+.ci h3, .ci p { margin: 0; }
+.ci-info { display: grid; gap: var(--sp-1); }
+.sw { position: relative; display: flex; align-items: center; width: 7.5rem; min-height: 3rem; padding: 0 .75rem 0 2.75rem; border: 2px solid transparent; border-radius: var(--r-pill); background: var(--sw-off); color: var(--sw-off-ink); font-weight: 700; cursor: pointer; }
+.sw[aria-checked="true"] { padding: 0 2.75rem 0 .75rem; background: var(--sw-on); color: var(--sw-on-ink); }
+.sw-t { flex: 1; text-align: center; }
+.sw-thumb { position: absolute; top: .25rem; left: .25rem; width: 2.25rem; height: 2.25rem; border-radius: 50%; background: var(--sw-thumb); transition: left var(--t); }
+.sw[aria-checked="true"] .sw-thumb { left: calc(100% - 2.5rem); }
+.sw[aria-disabled="true"] { opacity: .6; cursor: not-allowed; }
+.sw[aria-busy="true"] { opacity: .7; cursor: progress; }
+@media (min-width: 48rem) {
+  .ci { grid-template-columns: auto auto 1fr auto; }
+}
+@media (forced-colors: active) {
+  .sw { border-color: ButtonText; background: ButtonFace; color: ButtonText; }
+  .sw[aria-checked="true"] { background: Highlight; color: HighlightText; border-color: Highlight; }
+  .sw-thumb { background: ButtonText; }
+  .sw[aria-checked="true"] .sw-thumb { background: HighlightText; }
+}
 
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 .stat, .dash > *, .dash-head { animation: rise 240ms ease-out both; }

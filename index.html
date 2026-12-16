@@ -97,6 +97,16 @@
       </div>
       <button id="dash-refresh" type="button" class="btn small no-print">Refresh</button>
     </div>
+    <section id="ci-card" class="card ci" aria-labelledby="h-ci">
+      <h3 id="h-ci" tabindex="-1">Check-in today</h3>
+      <button id="ci-sw" type="button" class="sw" role="switch" aria-checked="false" aria-labelledby="h-ci" aria-describedby="ci-text"><span id="ci-sw-t" class="sw-t" aria-hidden="true">OFF</span><span class="sw-thumb" aria-hidden="true"></span></button>
+      <div class="ci-info">
+        <p id="ci-text"></p>
+        <p id="ci-note" class="note"></p>
+        <p id="ci-loc" class="note" role="status"></p>
+      </div>
+      <button id="ci-lunch" type="button" class="btn" hidden></button>
+    </section>
     <p id="dash-live" class="sr-only" role="status"></p>
     <dl id="dash-stats" class="stats">
       <div class="stat hero" data-fam="green"><dt><span class="key" aria-hidden="true"></span>Present today</dt><dd class="big" data-k="present"></dd><dd class="sub" data-s="present"></dd></div>
@@ -128,14 +138,6 @@
         <p id="team-empty" class="note" hidden></p>
       </section>
       <div class="c-side">
-        <section id="ci-card" class="card" aria-labelledby="h-ci">
-          <h3 id="h-ci" tabindex="-1">Check-in today</h3>
-          <p id="ci-text"></p>
-          <p id="ci-note" class="note"></p>
-          <p id="ci-loc" class="note" role="status"></p>
-          <button id="ci-a" type="button" class="btn primary" hidden></button>
-          <button id="ci-b" type="button" class="btn" hidden></button>
-        </section>
         <section class="card hl" aria-labelledby="h-co">
           <h3 id="h-co">Your comp-off balance</h3>
           <p id="co-big" class="big"></p>

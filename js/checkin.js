@@ -1,4 +1,4 @@
-// Dashboard card: check in, lunch, check out for myself. Times come from the server; this only shows them.
+// Dashboard card: an ON/OFF switch (ON = checked in) for check in and check out, and a lunch button, for myself. Times come from the server; this only shows them.
 // Check-in sends the device position (if any) and the server decides whether it is inside a zone. While checked in, a ping every 2 minutes
 // (page visible, not on lunch) lets the server check the person out when they leave the zone. Honest limit: a fake-location app can fool this.
 import { rpc, state } from './api.js';
@@ -16,25 +16,27 @@ let lastPing = null;
 let pinging = false;
 let pingedOnLoad = false;
 let acting = false; // one action at a time
-let locked = false; // the buttons stay off for a moment after an action: a second tap on the new button is nearly always a double tap
+let busyText = ''; // "Checking in…" while a switch action runs
+let locked = false; // the controls stay off for a moment after an action: a second tap on the new button is nearly always a double tap
 let onChange = () => {};
 const LOCK_MS = 1500;
 const OUTSIDE = 'You are outside the zone. Go back or you will be checked out.';
 const hm = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
 
-// next buttons per stage: [primary RPC, label], [secondary RPC, label]
-const NEXT = {
-  in: [['check_in', 'Check in']],
-  working: [['start_lunch', 'Start lunch'], ['check_out', 'Check out']],
-  lunch: [['end_lunch', 'End lunch']],
-  out: [['check_out', 'Check out']],
-  done: [],
-};
+// the lunch button per stage: [RPC, label]; the switch is ON from check-in until check-out
+const LUNCH = { working: ['start_lunch', 'Start lunch'], lunch: ['end_lunch', 'End lunch'] };
+const ON = new Set(['working', 'lunch', 'out']);
 
 // cb runs after every successful action, so the dashboard can re-read its numbers.
 export function init(cb) {
   if (cb) onChange = cb;
-  for (const id of ['#ci-a', '#ci-b']) on($(id), () => act($(id).dataset.rpc, $(id)));
+  on($('#ci-sw'), () => {
+    if (acting) return; // a tap while a request runs: don't ask again
+    const out = $('#ci-sw').getAttribute('aria-checked') === 'true';
+    if (out && !confirm("Check out now? You can't check in again today.")) return;
+    act(out ? 'check_out' : 'check_in', $('#ci-sw'));
+  });
+  on($('#ci-lunch'), () => act($('#ci-lunch').dataset.rpc, $('#ci-lunch')));
   setInterval(() => ping(false), 15000);
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible') return;
@@ -95,9 +97,12 @@ async function act(name, btn) {
   if (acting) return;
   acting = true;
   locNote = '';
+  busyText = { check_in: 'Checking in…', check_out: 'Checking out…' }[name] ?? '';
+  if (busyText) render();
   try {
     const res = await run(() => (name === 'check_in' ? checkIn() : rpc(name)), btn); // the pressed button shows busy
     if (!res) return await quiet(); // refused (for example already checked in): catch up with the server, keep the message
+    busyText = '';
     row = res;
     zoneName = res.zone_name ?? '';
     outside = res.inside === false;
@@ -108,11 +113,15 @@ async function act(name, btn) {
       render();
     }, LOCK_MS);
     render(); // clears the old lock state, then sets the new one
-    if (btn.hidden) $('#h-ci').focus(); // the pressed button went away: do not drop focus on the page
+    if (btn.hidden) $('#ci-sw').focus(); // the pressed button went away: do not drop focus on the page
     onChange(); // first: the dashboard's re-read clears the message line when it starts, so the result is said after it
     say(actionText(name, res));
   } finally {
     acting = false;
+    if (busyText) {
+      busyText = ''; // refused: the switch stays as it was
+      render();
+    }
   }
 }
 
@@ -136,9 +145,9 @@ async function ping(force) {
     locNote = errorText(e);
   } finally {
     pinging = false;
-    const held = document.activeElement; // an auto check-out hides the buttons: do not drop focus on the page
+    const held = document.activeElement; // an auto check-out hides the lunch button: do not drop focus on the page
     render();
-    if (held?.hidden && [$('#ci-a'), $('#ci-b')].includes(held)) $('#h-ci').focus();
+    if (held?.hidden && held === $('#ci-lunch')) $('#ci-sw').focus();
   }
 }
 
@@ -150,25 +159,29 @@ function render() {
     working: `Checked in at ${row && fmtTime(row.check_in)}${row && isLate(row.check_in) ? ' (late)' : ''}.${outside ? ` ${OUTSIDE}` : zoneName ? ` Inside ${zoneName}.` : ''}`,
     lunch: `On lunch since ${row?.lunch_start && fmtTime(row.lunch_start)}.`,
     out: `Back from lunch after ${fmtHours(lunchMinutes(row))}. Checked in at ${row && fmtTime(row.check_in)}${row && isLate(row.check_in) ? ' (late)' : ''}.${outside ? ` ${OUTSIDE}` : ''}`,
-    done: net === null ? '' : `Checked out at ${fmtTime(row.check_out)}. Worked ${fmtHours(net)}.`,
+    done: net === null ? 'Done for today.' : `Done for today. Checked out at ${fmtTime(row.check_out)}. Worked ${fmtHours(net)}.`,
   }[s];
   const notes = [];
+  if (s === 'lunch') notes.push('End your lunch first.');
   if (s === 'done') {
     notes.push(...dayNotes(row, today()).map((n) => `${n}.`));
   } else if (s === 'in') notes.push(`Work is ${hm(RULES.startMin)} to ${hm(RULES.startMin + RULES.fullMin + RULES.lunchMin)}. Late after ${hm(RULES.startMin + RULES.graceMin)}. Check-in uses your location, so allow it when your browser asks.`);
   if (new Date(`${today()}T00:00:00Z`).getUTCDay() === 0) notes.push('Sunday: your check-in is recorded. Sunday work is marked by HR or your supervisor.');
   if (missed) notes.push('You missed a check-out yesterday. It counts no hours until a fix request is approved.');
-  $('#ci-text').textContent = text;
+  $('#ci-text').textContent = busyText || text;
   $('#ci-note').textContent = notes.join(' ');
   $('#ci-loc').textContent = row?.auto_out && row.check_out ? `You left the zone at ${fmtTime(row.check_out)} and were checked out.` : locNote;
-  [['#ci-a', 0], ['#ci-b', 1]].forEach(([id, i]) => {
-    const b = $(id);
-    const next = NEXT[s][i];
-    b.hidden = !next;
-    off(b, locked);
-    if (next) {
-      b.dataset.rpc = next[0];
-      b.textContent = next[1];
-    }
-  });
+  const sw = $('#ci-sw');
+  const checked = ON.has(s);
+  sw.setAttribute('aria-checked', checked);
+  $('#ci-sw-t').textContent = checked ? 'ON' : 'OFF';
+  off(sw, locked || s === 'lunch' || s === 'done'); // lunch: end it first; done: no second check-in today
+  const l = $('#ci-lunch');
+  const next = LUNCH[s];
+  l.hidden = !next;
+  off(l, locked);
+  if (next) {
+    l.dataset.rpc = next[0];
+    l.textContent = next[1];
+  }
 }
