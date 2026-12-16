@@ -198,6 +198,7 @@ const SHA = 'a'.repeat(40);
 const TEMPLATE = 'scripts/backup/backup-repo-workflow.yml';
 const tokens = (cmd) => [...cmd.matchAll(/"(?:\\.|[^"\\])*"|'[^']*'|[^\s"']+/g)].map((m) => m[0].replace(/^["']|["']$/g, ''));
 const segments = (run) => run.replace(/\\\n\s*/g, ' ').split(/\n|;|&&|\|\||\bthen\b|\bdo\b|\belse\b/).map((s) => s.trim()).filter(Boolean);
+const PRUNE_PATTERNS = ['^daily-[0-9]{4}-[0-9]{2}-[0-9]{2}$', '^monthly-[0-9]{4}-[0-9]{2}$'];
 const backupTemplateProblems = (raw) => {
   const p = [];
   const text = raw.replace(/^\s*#[^\n]*\n/gm, '').replace(/\s+#[^\n'"]*$/gm, ''); // YAML comments (not ${#arr[@]} or quoted #)
@@ -244,6 +245,7 @@ const backupTemplateProblems = (raw) => {
     for (const [, sub] of run.matchAll(/\bgh\s+(\S+(?:\s+\S+)?)/g)) {
       if (!/^(release (create|upload|delete|list|view)|api)\b/.test(sub)) p.push(`gh may only manage releases: gh ${sub}`);
     }
+    const ownTags = [], deleteVars = [];
     for (const seg of segments(run)) {
       if (/\bgh api\b/.test(seg) && (/\s(-X|--method|-f|-F|--field|--raw-field|--input)\b/.test(seg) || !/"?repos\/\$\{?\w+\}?\/releases"?(\s|$)/.test(seg))) p.push(`gh api may only GET the release list: ${seg}`);
       const at = seg.search(/\bgh release (create|upload|delete)\b/);
@@ -260,6 +262,13 @@ const backupTemplateProblems = (raw) => {
       const guarded = tv && new RegExp(`\\[\\[\\s*"?\\$\\{?${tv}\\}?"?\\s*=~\\s*\\^\\(?(daily|monthly)`).test(run);
       if (!/^(daily|monthly)-/.test(tag ?? '') && !guarded) p.push(`gh release ${verb} only on daily-/monthly- tags: ${tag}`);
       if (verb === 'delete' && files.length) p.push(`gh release delete takes one tag: ${args}`);
+      if (verb === 'create') ownTags.push(tag ?? '');
+      if (verb === 'delete') {
+        // Prune only full daily-YYYY-MM-DD / monthly-YYYY-MM tags, and never this run's own releases.
+        const pats = tv ? [...run.matchAll(new RegExp(`"\\$\\{?${tv}\\}?"\\s*=~\\s*(\\S+)`, 'g'))].map((m) => m[1]) : [];
+        if (!pats.length || pats.some((x) => !PRUNE_PATTERNS.includes(x))) p.push(`prune deletes only exact daily-YYYY-MM-DD or monthly-YYYY-MM tags: ${pats.join(' ') || tag}`);
+        if (tv) deleteVars.push(tv);
+      }
       // Replacing an asset (--clobber) is only for a same-day re-run: never on a monthly- release.
       const dailyGuard = tv && new RegExp(`\\[\\[\\s*"?\\$\\{?${tv}\\}?"?\\s*=~\\s*\\^daily-`).test(run);
       if ((verb === 'upload' || /--clobber/.test(seg)) && !/^daily-/.test(tag ?? '') && !dailyGuard) p.push(`gh release upload/--clobber only on daily- tags: ${tag}`);
@@ -267,7 +276,13 @@ const backupTemplateProblems = (raw) => {
         p.push(`only .bin files may be stored: ${files.join(' ') || '(none)'}`);
       }
     }
+    for (const tv of deleteVars) {
+      const skip = run.split('\n').find((l) => /\bcontinue\b/.test(l) && ownTags.every((t) => l.includes(`"$${tv}" == "${t}"`)));
+      if (!ownTags.length || !skip) p.push(`prune must skip this run's own releases (${ownTags.join(', ') || 'none created'})`);
+    }
   }
+  // Every backup release points at the same setup commit, so created_at/published_at would age them all together (D-10).
+  if (/created_?at|published_?at/i.test(text)) p.push('releases are aged by the date in their tag, never by created_at or published_at');
   if (!/npm ci --omit=dev --ignore-scripts/.test(text) || /npm (install|i)\b|\bnpx\b/.test(text)) p.push('install with `npm ci --omit=dev --ignore-scripts` only');
   if (/set -x|set -o xtrace|bash -x|\bprintenv\b|^\s*env\s*$|ACTIONS_STEP_DEBUG|ACTIONS_RUNNER_DEBUG/m.test(text)) p.push('tracing or an env dump');
   if (/\b(echo|printf)\b[^\n]*\$\{?\w*(DB_URL|PASSPHRASE|TOKEN|PASSWORD|SECRET)/.test(text)) p.push('prints a secret');
@@ -330,16 +345,16 @@ jobs:
           if ! gh release view "monthly-$month" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "monthly-$month" "\${files[0]}" --repo "$GITHUB_REPOSITORY" --notes "" > /dev/null
           fi
-      - name: Prune old releases
-        env:
-          GH_TOKEN: \${{ github.token }}
-        run: |
-          set -euo pipefail
-          cutoff=$(date -u -d '30 days ago' +%F)
-          for t in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName'); do
-            [[ "$t" =~ ^daily-([0-9-]+)$ ]] || continue
-            if [[ "\${BASH_REMATCH[1]}" < "$cutoff" ]]; then gh release delete "$t" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag; fi
-          done
+          keep_daily=$(date -u -d '30 days ago' +%F)
+          keep_monthly=$(date -u -d '365 days ago' +%Y-%m)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > "$RUNNER_TEMP/tags.txt"
+          while read -r tag; do
+            if [[ "$tag" == "daily-$day" || "$tag" == "monthly-$month" ]]; then continue; fi
+            if { [[ "$tag" =~ ^daily-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [[ "\${tag#daily-}" < "$keep_daily" ]]; } \\
+              || { [[ "$tag" =~ ^monthly-[0-9]{4}-[0-9]{2}$ ]] && [[ "\${tag#monthly-}" < "$keep_monthly" ]]; }; then
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+            fi
+          done < "$RUNNER_TEMP/tags.txt"
 `;
 
 test('CI-14 the private-repo backup template keeps its contract (contents: write only, pinned code, split secrets, .bin releases)', (t) => {
@@ -369,7 +384,7 @@ test('CI-14b the template check accepts the reference job and catches every way 
     'DB URL in a gh step': r('          GH_TOKEN: ${{ github.token }}\n        run: |\n          set -euo pipefail\n          files', '          GH_TOKEN: ${{ github.token }}\n          BACKUP_DB_URL: ${{ secrets.SUPABASE_BACKUP_DB_URL }}\n        run: |\n          set -euo pipefail\n          files'),
     'export step runs more': r('node "$GITHUB_WORKSPACE/code/scripts/backup/export.mjs"', 'node "$GITHUB_WORKSPACE/code/scripts/backup/export.mjs"\n          ls -la'),
     'a PAT': r('GH_TOKEN: ${{ github.token }}\n        run: |\n          set -euo pipefail\n          files', 'GH_TOKEN: ${{ secrets.BACKUP_PAT }}\n        run: |\n          set -euo pipefail\n          files'),
-    'node in a token step': r('          cutoff=$(date', '          node code/scripts/x.mjs\n          cutoff=$(date'),
+    'node in a token step': r('          keep_daily=$(date', '          node code/scripts/x.mjs\n          keep_daily=$(date'),
     'plaintext asset': r('files=("$RUNNER_TEMP/backup"/*.bin)', 'files=("$RUNNER_TEMP/backup"/*.csv)'),
     'literal CSV asset': r('"daily-$day" "${files[0]}"', '"daily-$day" "attendance.csv"'),
     'clobber on a monthly release': r('gh release create "monthly-$month" "${files[0]}" --repo "$GITHUB_REPOSITORY" --notes "" > /dev/null', 'gh release upload "monthly-$month" "${files[0]}" --repo "$GITHUB_REPOSITORY" --clobber'),
@@ -377,20 +392,26 @@ test('CI-14b the template check accepts the reference job and catches every way 
     'upload of an extra file': r('"daily-$day" "${files[0]}" --repo "$GITHUB_REPOSITORY" --clobber', '"daily-$day" "${files[0]}" notes.txt --repo "$GITHUB_REPOSITORY" --clobber'),
     'upload to another tag': r('gh release upload "daily-$day"', 'gh release upload "v1.0"'),
     'other tag': r('gh release create "daily-$day"', 'gh release create "public-$day"'),
-    'unguarded delete': r('            [[ "$t" =~ ^daily-([0-9-]+)$ ]] || continue\n', ''),
-    'delete any tag': r('gh release delete "$t"', 'gh release delete "v1.0"'),
-    'gh api delete': r('          cutoff=$(date', '          gh api -X DELETE repos/x/y\n          cutoff=$(date'),
-    'gh api on another path': r('          cutoff=$(date', '          gh api repos/x/y/contents/a\n          cutoff=$(date'),
+    'unguarded delete': r('[[ "$tag" =~ ^daily-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && ', '').replace('[[ "$tag" =~ ^monthly-[0-9]{4}-[0-9]{2}$ ]] && ', () => ''),
+    'delete any tag': r('gh release delete "$tag"', 'gh release delete "v1.0"'),
+    'loose daily pattern': r('^daily-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]', '^daily- ]]'),
+    'loose monthly pattern': r('^monthly-[0-9]{4}-[0-9]{2}$ ]]', '^monthly-.* ]]'),
+    'aged by created_at': r("--jq '.[].tag_name'", "--jq '.[] | [.tag_name, .created_at] | @tsv'"),
+    "deletes this run's daily": r('"$tag" == "daily-$day" || ', ''),
+    "deletes this run's monthly": r(' || "$tag" == "monthly-$month"', ''),
+    'no skip of own releases': r('            if [[ "$tag" == "daily-$day" || "$tag" == "monthly-$month" ]]; then continue; fi\n', ''),
+    'gh api delete': r('          keep_daily=$(date', '          gh api -X DELETE repos/x/y\n          keep_daily=$(date'),
+    'gh api on another path': r('          keep_daily=$(date', '          gh api repos/x/y/contents/a\n          keep_daily=$(date'),
     'npm in the DB step': r('          mkdir -p "$RUNNER_TEMP/backup"', '          (cd code && npm ci --omit=dev --ignore-scripts)\n          mkdir -p "$RUNNER_TEMP/backup"'),
     'ref from an unchecked env var': r(`ref: ${'b'.repeat(40)}`, 'ref: ${{ env.CODE_REF }}').replace('    timeout-minutes: 15\n', () => '    timeout-minutes: 15\n    env:\n      CODE_REF: main\n'),
-    'gh repo': r('          cutoff=$(date', '          gh repo delete x --yes\n          cutoff=$(date'),
+    'gh repo': r('          keep_daily=$(date', '          gh repo delete x --yes\n          keep_daily=$(date'),
     'notes from a file': r('--title "daily-$day" --notes ""', '--title "daily-$day" --notes-file "$RUNNER_TEMP/backup/manifest.csv"'),
-    'runs after failure': r('      - name: Prune old releases\n', '      - name: Prune old releases\n        if: always()\n'),
+    'runs after failure': r('      - name: Store as a release\n', '      - name: Store as a release\n        if: always()\n'),
     'install scripts run': r(' --ignore-scripts', ''),
     'dev deps installed': r('npm ci --omit=dev', 'npm ci'),
     'tracing': r('          set -euo pipefail\n          mkdir', '          set -x\n          mkdir'),
     'cat of data': r('          day=$(date', '          cat "$RUNNER_TEMP"/backup/*\n          day=$(date'),
-    'artifact': r('      - name: Prune old releases', `      - uses: actions/upload-artifact@${SHA}\n      - name: Prune old releases`),
+    'artifact': r('      - name: Store as a release', `      - uses: actions/upload-artifact@${SHA}\n      - name: Store as a release`),
     'npm cache': r("node-version: '22'", "node-version: '22'\n          cache: npm"),
     'GITHUB_PATH write': r('          day=$(date', '          echo x >> "$GITHUB_PATH"\n          day=$(date'),
     'second job': G + '  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n',
@@ -424,7 +445,7 @@ const backupMjsProblems = (files) => {
     if (/ssl:\s*(false|'(disable|allow|prefer)')|rejectUnauthorized:\s*false|sslmode=(disable|allow|prefer)/.test(src)) p.push(`${f}: TLS is optional or unverified-by-choice`);
     if (/\bpostgres\(/.test(src) && !/ssl:\s*('require'|'verify-full'|\{[^}]*\bca\b)/.test(src)) p.push(`${f}: postgres() without ssl: 'require' (or verify-full / a ca)`);
     if (/process\.(argv|env)[^\n]*passphrase|passphrase\w*\s*=\s*process\.(argv|env)/i.test(src)) p.push(`${f}: the key passphrase from argv or env (shell history, process list, CI)`);
-    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(raw)) p.push(`${f}: holds a private key`);
+    if (PRIVATE_PEM.test(raw)) p.push(`${f}: holds a private key`); // a whole key, not code that names the header
     const writes = [...src.matchAll(/\b(writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|openSync|copyFileSync|cpSync|mkdtempSync|mkdtemp|tmpdir)\s*\(([^\n]*)/g)];
     for (const [, fn, args] of writes) {
       if (f === 'restore.mjs') p.push(`restore.mjs: writes a file (${fn}): restore in memory`);
@@ -526,8 +547,10 @@ test('CI-15b the backup script check accepts the reference scripts and catches e
     'lib writes a CSV': { ...GOOD_MJS, 'lib.mjs': "export const save = (d) => createWriteStream(join(d, 'attendance.csv'));\n" },
     'restore writes plaintext': m('restore.mjs', 'd.setAuthTag(tag);', "d.setAuthTag(tag);\nwriteFileSync('people.csv', d.update(x));"),
     'no tag check': m('restore.mjs', 'd.setAuthTag(tag);\n', ''),
-    'private key committed': m('keygen.mjs', 'console.log', '// -----BEGIN ENCRYPTED PRIVATE KEY-----\nconsole.log'),
+    'private key committed': m('keygen.mjs', 'console.log', `const K = \`${['-----BEGIN ENCRYPTED', 'PRIVATE KEY-----'].join(' ')}\n${'MIIJrTBXBgkqhkiG9w0BBQ0wSjApBgkqhkiG9w0BBQwwHAQI'.repeat(2)}\n${['-----END ENCRYPTED', 'PRIVATE KEY-----'].join(' ')}\`;\nconsole.log`),
   };
+  // keygen --check refuses an unencrypted key by looking for the header: naming it is not holding a key.
+  assert.deepEqual(backupMjsProblems({ ...GOOD_MJS, 'seal.mjs': (GOOD_MJS['seal.mjs'] ?? '') + "const ENC = pem.includes('-----BEGIN ENCRYPTED PRIVATE KEY-----');\n" }), []);
   for (const [what, files] of Object.entries(bad)) {
     assert.notDeepEqual(files, GOOD_MJS, `mutation "${what}" did not apply`);
     assert.ok(backupMjsProblems(files).length > 0, what);

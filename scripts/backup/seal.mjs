@@ -14,7 +14,7 @@
 // add a signature if write access to the backup repo is ever held by someone who should not be able to plant a backup.
 import { constants, createCipheriv, createDecipheriv, createPrivateKey, createPublicKey, generateKeyPairSync,
   privateDecrypt, publicEncrypt, randomBytes } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
@@ -53,6 +53,34 @@ export function loadPrivateKey(pem, passphrase) {
   try { return createPrivateKey({ key: pem, format: 'pem', passphrase }); } catch {
     return fail('cannot open the private key: wrong passphrase, or not a key file');
   }
+}
+
+/** keygen --check: true only if the passphrase opens this encrypted RSA-4096 key and every part of the key agrees. */
+export function opensKey(pem, passphrase) {
+  if (!String(pem).includes('-----BEGIN ENCRYPTED PRIVATE KEY-----')) return false; // a plain key "opens" with any passphrase
+  try {
+    const key = createPrivateKey({ key: pem, format: 'pem', passphrase });
+    if (key.asymmetricKeyType !== 'rsa' || key.asymmetricKeyDetails.modulusLength < 4096) return false;
+    // OpenSSL loads a key with a damaged modulus, and quietly works around a damaged d, p, q or CRT value: check them all.
+    const jwk = key.export({ format: 'jwk' });
+    const [n, e, d, p, q, dp, dq, qi] = ['n', 'e', 'd', 'p', 'q', 'dp', 'dq', 'qi']
+      .map((k) => BigInt(`0x${Buffer.from(jwk[k], 'base64url').toString('hex')}`));
+    const one = (a, m) => a % m === 1n;
+    return p * q === n && one(e * d, p - 1n) && one(e * d, q - 1n) && one(e * dp, p - 1n) && one(e * dq, q - 1n) && one(qi * q, p);
+  } catch {
+    return false;
+  }
+}
+
+/** keygen --check on a file: reads it (and nothing else), asks once, and says OK or NO. The passphrase is never returned. */
+export async function checkKeyFile(path, ask) {
+  let pem;
+  try { pem = readFileSync(path, 'utf8'); } catch (e) {
+    throw new Error(e?.code === 'ENOENT' ? `No key file at ${path}` : `Cannot read ${path} (${e?.code ?? 'ERROR'})`);
+  }
+  return opensKey(pem, await ask('Type the passphrase from paper: '))
+    ? { ok: true, line: 'OK: this passphrase opens the private key.' }
+    : { ok: false, line: 'NO: this passphrase does not open the private key.' };
 }
 
 /** Encrypts bytes into the file layout above. */

@@ -962,3 +962,44 @@ R2 is dropped, and this replaces the R2 version of S-08. The job lives in the pr
 
   Spot-checked: a connect added before the summary, or a direct `runRestore`, is caught.
 - `node --test security/`: exit 0, 84 tests, 84 pass, 0 todo.
+
+## Order S-11 (2026-12-15): release-2 backup fixes
+### Verdicts
+- **CI-15 `seal.mjs: holds a private key`: false positive, fixed in my check.**
+  - B-08's `opensKey` holds the string `'-----BEGIN ENCRYPTED PRIVATE KEY-----'` so it can refuse an unencrypted key. That names the header but is not a key.
+  - CI-15 now uses CI-01's whole-key pattern: header, base64 body, footer. The mutation now plants a whole key.
+  - A new assertion in CI-15b shows that code naming only the header passes.
+- **D-10 prune: correct, and the bug it fixes was critical.**
+  - Releases are now aged by the date in the tag (`${tag#daily-}` against a 30-day cutoff, `${tag#monthly-}` against a 365-day cutoff).
+  - Only exact `^daily-YYYY-MM-DD$` and `^monthly-YYYY-MM$` tags can be deleted.
+  - This run's `daily-$date` and `monthly-$month` are skipped.
+  - The template no longer mentions `created_at`.
+  - The old CI-14 missed this because it checked which tags could be deleted, not when. CI-14 now also checks when.
+- **B-08 `keygen --check`: sound.** It reads the key file and nothing else, asks for the passphrase without echo, and prints only fixed text: `OK: …` or `NO: …`. A missing or unreadable file names the path and an error code, never the passphrase. It exits 0 or 1. An unencrypted key gets NO, and so does a damaged one: `opensKey` checks p·q = n and the CRT values, because OpenSSL loads a damaged key without complaint.
+- **B-09: sound, with two small route items.**
+  - The snapshot check before commit catches a silent reconnect.
+  - The column check before each COPY uses table names from the fixed `TABLES` list only, so nothing untrusted reaches SQL.
+  - The summary shows the code commit, escaped.
+  - keygen now compares realpaths, so a junction or link can't lead into the synced repo.
+  - The COPY-refusal fix patches `query.reject`, an internal of postgres.js 3.4.11. That is fine under the exact pin, and `tests/db/backup.test.js` catches an upgrade that changes it.
+- **F-08: sound.** All tabs share one Supabase session in `localStorage`, so "this tab's session is gone" means the person really signed out, and the tab then wipes its rendered data with a reload. One fail-open edge is routed below.
+
+### To route
+1. **Backend (nit), `lib.mjs` `copyIn`:** add `refused.catch(() => {})` after the `Promise.race`. If the stream fails first and `query.reject` fires later, that rejection has no handler and crashes the process with Node's default trace. Nothing leaks, because the restore is already failing and the transaction rolls back, but the failure output gets messy.
+2. **Backend (nit), `restore.mjs`:** `COLUMNS_DIFFER` comes out as `restore failed at <table>.csv (COLUMNS_DIFFER)`, because `failLine` drops the message. Print `e.message` for that code; it holds no host or user. The helpful hint ("use schema.sql from the commit the summary shows") is lost today.
+3. **Frontend, `js/session.js` `signedOut`:** fail closed. Use `if (await hasSession().catch(() => null)) return false;`. Today a throw in `getSession` leaves this tab showing data after a sign-out. RLS still blocks any new reads.
+
+### Threat model
+- **Section 8, accepted risk:** the code GitHub account has no 2FA, by the owner's decision.
+  - A takeover can push to `main`, which deploys the app and schema, and can replace secrets.
+  - For the backups it is limited: `CODE_REF` pins what the job runs (T-66), and the backups sit in the HR account (T-67).
+  - T-67 now says the HR account must still have 2FA.
+
+### Test changes
+- **CI-15:** whole-key pattern. **CI-15b:** the planted-key mutation is now a whole key, plus a header-only case that must pass.
+- **CI-14:**
+  - no `created_at` or `published_at`;
+  - every `gh release delete` variable is matched only by the two exact patterns;
+  - the prune must `continue` past every tag this run creates.
+- **CI-14b:** the reference job now has D-10's prune. 6 new mutations bring it to **48**: aged by `created_at`, deletes this run's daily, deletes this run's monthly, no skip of own releases, a loose daily pattern, and a loose monthly pattern. I checked that each trips the intended rule.
+- `node --test security/`: exit 0, 84 tests, 84 pass, 0 todo.

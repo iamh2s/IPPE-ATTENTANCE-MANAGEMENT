@@ -267,15 +267,19 @@ The only dependency is the npm package `postgres` (postgres.js, no dependencies 
   - It writes an RSA-4096 pair. The private key `ippe-backup-private-key.pem` (encrypted PKCS#8) goes to the folder, by default the home folder; `.gitignore` lists that name. The public key goes to `scripts/backup/backup-public-key.pem`, which is committed.
   - It refuses a folder inside the repo, which sits in a synced folder, and never overwrites a key file. It prints only the paths it wrote.
   - Keep the private key and its passphrase offline, in two places. Never put them in git, GitHub or a synced folder. Without both, no backup can be read.
+- **Passphrase check:** `node scripts/backup/keygen.mjs --check [key file]`, by default `<home>/ippe-backup-private-key.pem`. Run it right after keygen, typing the passphrase from paper, and once a year.
+  - It asks once, without echo, and prints `OK: this passphrase opens the private key.` (exit 0) or `NO: this passphrase does not open the private key.` (exit 1). A missing file gets one line naming the path, and exit 1.
+  - It only reads, so the folder rule does not apply. It never prints the passphrase or any key content.
+  - OK also needs an encrypted RSA-4096 key whose parts all agree. A damaged file says NO, even where OpenSSL would still load it.
 - **Where it runs:** the workflow lives in the private backup repo, not here, and only that repo holds the secret. Each day it:
   1. checks this repo out into `code/` at a pinned commit, which is changed only on purpose;
-  2. runs `npm ci --omit=dev` there (`postgres` is a production dependency);
+  2. runs `npm ci --omit=dev --ignore-scripts` there (`postgres` is a production dependency);
   3. runs `node code/scripts/backup/export.mjs` with an empty `$RUNNER_TEMP/out` as the current directory;
-  4. stores the one `.bin` as a release tagged `daily-YYYY-MM-DD`, and also `monthly-YYYY-MM` on the 1st. It deletes daily releases after 30 days and monthly ones after 365. Release titles and notes hold only the date.
+  4. stores the one `.bin` as a release tagged `daily-YYYY-MM-DD`, and also `monthly-YYYY-MM` when it is the month's first successful run. It deletes daily releases after 30 days and monthly ones after 365. Release titles and notes hold only the date.
 - **Export** (`node scripts/backup/export.mjs`):
   - **Connection:** it reads one variable, `BACKUP_DB_URL`: `backup_reader`'s session-pooler URL, from the backup repo's secret. TLS is always on, whatever the URL says.
   - **Key:** it loads `backup-public-key.pem` from its own folder, never from the current directory, and checks it before it connects.
-  - **Snapshot:** it reads the four tables and `manifest.csv` (`table,row_count`) from one repeatable-read snapshot into memory, and adds `VERSION.txt` (format, UTC time, and `CODE_REF`: the pinned commit of this repo that ran, not the backup repo's own `GITHUB_SHA`). It stops if its role is still subject to RLS, because a partial backup would look complete.
+  - **Snapshot:** it reads the four tables and `manifest.csv` (`table,row_count`) from one repeatable-read snapshot into memory, and adds `VERSION.txt` (format, UTC time, and `CODE_REF`: the pinned commit of this repo that ran, not the backup repo's own `GITHUB_SHA`). It stops if its role is still subject to RLS, because a partial backup would look complete. Before commit it checks that the transaction is still repeatable read and read only; a silent reconnect would otherwise mix files from different moments.
   - **Output:** it writes exactly one file, `ippe-attendance-YYYY-MM-DD.bin` (UTC date). No plaintext ever touches the disk, and it never overwrites a file.
   - **Exit:** on success it prints nothing and exits 0. On failure it exits 1, writes no file, and prints one line to stderr, for example `export failed at connect (ECONNREFUSED)`. That line has the step and an error code only, never the URL, host, user, password or data.
 - **The file (`seal.mjs`):**
@@ -289,15 +293,17 @@ The only dependency is the npm package `postgres` (postgres.js, no dependencies 
   3. Download the `.bin` file from a release in the backup repo.
   4. In the repo folder, after `npm ci --ignore-scripts`, set `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE` for the new project's `postgres` user. Then run `node scripts/backup/restore.mjs <file.bin> --key <ippe-backup-private-key.pem> [--force]`.
      - It asks for the key's passphrase, then decrypts and checks the file in memory before it connects.
-     - It shows the backup's date, the row count per table and the emails of the HR profiles, then asks you to type `yes`. Check them against what you expect: an unknown HR email or odd counts mean a planted backup. Anything but `yes` stops it, with nothing written and no connection made.
+     - It shows the backup's date, the code commit (`git_commit` in `VERSION.txt`), the row count per table and the emails of the HR profiles, then asks you to type `yes`. Check them against what you expect: an unknown HR email or odd counts mean a planted backup. Anything but `yes` stops it, with nothing written and no connection made.
      - It also asks for the database password, unless `PGPASSWORD` is set.
 
   The restore:
   - runs as one transaction;
+  - before each table's COPY, checks that the CSV header names the table's columns in order, and otherwise stops with `the backup's columns for <table> don't match this database; use schema.sql from the commit the summary shows`;
+  - fails with the database's message when the server refuses the COPY data, instead of waiting;
   - refuses a database that already has profiles, attendance or audit rows, unless you pass `--force`, which replaces those rows;
   - always replaces `status_codes` with the backup's;
   - sets `profiles.user_id` to null, so everyone re-links on their next Google sign-in through `link_profile`;
   - writes no audit rows;
   - continues the id sequences after the restored rows;
   - fails, changing nothing, if any count differs from `manifest.csv`;
-  - prints `Restore complete.` on success. On failure it prints what failed: a key or file problem, the database's message, or a connection error code.
+  - prints `Restore complete.` on success. On failure it prints what failed: a key or file problem, the column mismatch, the database's message, or a connection error code.

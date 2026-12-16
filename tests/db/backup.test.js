@@ -3,7 +3,9 @@
 // PGlite here. The only difference is where COPY data goes: STDOUT/STDIN there, PGlite's /dev/blob (files in a Map) here.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync, readdirSync, rmSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, readdirSync, rmSync, existsSync, symlinkSync, unlinkSync } from 'node:fs';
+import { Duplex } from 'node:stream';
+import postgres from 'postgres';
 import { generateKeyPairSync } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
@@ -12,8 +14,8 @@ import { createServer } from 'node:net';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { world, createDb, denied, SKIP, row } from './harness.js';
-import { runExport, runRestore, connect, connectUrl, restoreFile, summarize } from '../../scripts/backup/lib.mjs';
-import { makeKeyPair, loadPrivateKey, seal, pack, unpack, writeBackup, versionText } from '../../scripts/backup/seal.mjs';
+import { runExport, runRestore, connect, connectUrl, restoreFile, summarize, pgTransport, restoreFailLine } from '../../scripts/backup/lib.mjs';
+import { makeKeyPair, loadPrivateKey, seal, pack, unpack, writeBackup, versionText, opensKey, checkKeyFile } from '../../scripts/backup/seal.mjs';
 
 const EXPORT_SCRIPT = fileURLToPath(new URL('../../scripts/backup/export.mjs', import.meta.url));
 const KEYGEN_SCRIPT = fileURLToPath(new URL('../../scripts/backup/keygen.mjs', import.meta.url));
@@ -23,7 +25,8 @@ const BACKUP_FILES = ['attendance.csv', 'attendance_audit.csv', 'manifest.csv', 
 /** The PGlite transport: the same statements, with COPY's STDOUT/STDIN swapped for /dev/blob and a Map as the folder. */
 function pglite(db, files) {
   return {
-    exec: (q) => db.pg.exec(q),
+    exec: async (q) => (await db.pg.exec(q)).at(-1)?.rows ?? [],
+    text: (file) => files.get(file),
     async copyOut(q, file) {
       assert.match(q, /\bto stdout\b/i);
       files.set(file, await (await db.pg.query(q.replace(/\bto stdout\b/i, `to '/dev/blob'`))).blob.text());
@@ -334,8 +337,12 @@ describe('the encrypted backup file (seal.mjs)', () => {
     assert.equal(writeBackup(dir, exported, keys.publicKey, now), 'ippe-attendance-2026-12-15.bin');
     assert.deepEqual(readdirSync(dir), ['ippe-attendance-2026-12-15.bin']);
     const bytes = readFileSync(join(dir, 'ippe-attendance-2026-12-15.bin'));
-    const plain = ['table,row_count', 'hana.hr@example.com', 'zed.sup@example.com', 'Training', 'line one', ...exported.get('profiles.csv').split('\n')[0].split(',')];
+    // Only strings of 8+ bytes: a shorter one turns up in random ciphertext by chance ("id" did in ~3% of runs at 2 KB).
+    const header = exported.get('profiles.csv').split('\n')[0];
+    const plain = ['table,row_count', 'hana.hr@example.com', 'zed.sup@example.com', 'Training', 'line one', header,
+      ...header.split(',').filter((field) => field.length >= 8)];
     for (const s of plain) assert.ok(!bytes.includes(Buffer.from(s)), `"${s}" is readable in the file`);
+    assert.deepEqual(unpack(bytes, key), exported, 'the file is the sealed backup, not plain or merely gzipped data');
     assert.throws(() => writeBackup(dir, exported, keys.publicKey, now), { code: 'EEXIST' });
     assert.ok(readFileSync(join(dir, 'ippe-attendance-2026-12-15.bin')).equals(bytes), 'the first file is untouched');
   });
@@ -532,5 +539,244 @@ describe('keygen.mjs prompt', () => {
     assert.equal(code, 1);
     assert.match(stderr, /Generate the passphrase in your password manager \(at least 16 characters\)/);
     assert.deepEqual(readdirSync(dir), []);
+  });
+});
+
+describe('keygen.mjs --check: does the passphrase on paper open the private key?', () => {
+  const PASS = 'paper passphrase 0123456789';
+  const OK = 'OK: this passphrase opens the private key.';
+  const NO = 'NO: this passphrase does not open the private key.';
+  let keys;
+  test.before(() => { keys = makeKeyPair(PASS); });
+
+  test('the right passphrase opens the key; a wrong, empty, padded or differently cased one does not', () => {
+    assert.equal(opensKey(keys.privateKey, PASS), true);
+    for (const wrong of ['paper passphrase 0123456788', '', `${PASS} `, PASS.toUpperCase(), undefined]) {
+      assert.equal(opensKey(keys.privateKey, wrong), false, String(wrong));
+    }
+  });
+
+  test('a damaged key file never passes, even where OpenSSL would still load or use it', () => {
+    const lines = keys.privateKey.split('\n'); // BEGIN line, base64 body, END line, ''
+    for (let i = 1; i < lines.length - 2; i++) {
+      const l = lines[i], at = l.length >> 1;
+      const bad = [...lines.slice(0, i), l.slice(0, at) + (l[at] === 'A' ? 'B' : 'A') + l.slice(at + 1), ...lines.slice(i + 1)].join('\n');
+      assert.equal(opensKey(bad, PASS), false, `one character changed in line ${i}`);
+    }
+    assert.equal(opensKey([...lines.slice(0, 20), ...lines.slice(-2)].join('\n'), PASS), false, 'cut short');
+  });
+
+  test('a file that is not this kind of key never passes', () => {
+    const plain = generateKeyPairSync('rsa', { modulusLength: 4096, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+    const small = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: PASS }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+    for (const [what, pem] of [['text', 'hello'], ['empty', ''], ['the public key', keys.publicKey], ['an unencrypted key, which any passphrase opens', plain.privateKey], ['an RSA-2048 key', small.privateKey]]) {
+      assert.equal(opensKey(pem, PASS), false, what);
+    }
+  });
+
+  test('checkKeyFile asks once and answers OK or NO, never echoing the passphrase', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'backup-key-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, 'ippe-backup-private-key.pem');
+    writeFileSync(file, keys.privateKey);
+    for (const [typed, want] of [[PASS, { ok: true, line: OK }], ['not the passphrase 123', { ok: false, line: NO }]]) {
+      let asked = 0;
+      const got = await checkKeyFile(file, async () => { asked++; return typed; });
+      assert.deepEqual(got, want);
+      assert.equal(asked, 1);
+      assert.ok(!JSON.stringify(got).includes(typed));
+    }
+    let asked = 0;
+    await assert.rejects(checkKeyFile(join(dir, 'missing.pem'), async () => { asked++; return PASS; }), { message: `No key file at ${join(dir, 'missing.pem')}` });
+    assert.equal(asked, 0, 'no question when there is no file');
+    assert.deepEqual(readdirSync(dir), ['ippe-backup-private-key.pem']);
+    assert.equal(readFileSync(file, 'utf8'), keys.privateKey);
+  });
+
+  test('the command reads only: no folder rule, nothing written, no key content in its output', async (t) => {
+    const repoFiles = () => readdirSync(fileURLToPath(new URL('../../scripts/backup/', import.meta.url))).sort();
+    const before = repoFiles();
+    const inRepo = fileURLToPath(new URL('./no-such-key.pem', import.meta.url));
+    let r = await runNode([KEYGEN_SCRIPT, '--check', inRepo]);
+    assert.deepEqual({ code: r.code, stdout: r.stdout, stderr: r.stderr.trim() }, { code: 1, stdout: '', stderr: `No key file at ${inRepo}` });
+
+    const home = mkdtempSync(join(tmpdir(), 'backup-home-'));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    r = await runNode([KEYGEN_SCRIPT, '--check'], { env: { ...process.env, HOME: home, USERPROFILE: home } });
+    assert.equal(r.stderr.trim(), `No key file at ${join(home, 'ippe-backup-private-key.pem')}`, 'defaults to the home folder');
+
+    const file = join(home, 'ippe-backup-private-key.pem');
+    writeFileSync(file, keys.privateKey);
+    r = await runNode([KEYGEN_SCRIPT, '--check', file]); // no terminal here, so it stops at the question
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /no terminal/);
+    for (const secret of [PASS, 'PRIVATE KEY', keys.privateKey.split('\n')[5]]) assert.ok(!(r.stdout + r.stderr).includes(secret));
+    assert.deepEqual(readdirSync(home), ['ippe-backup-private-key.pem']);
+    assert.equal(readFileSync(file, 'utf8'), keys.privateKey);
+    assert.deepEqual(repoFiles(), before, 'no file written into the repo');
+  });
+});
+
+/** A Postgres server in memory, plugged into postgres.js through its socket option (no network). It answers the startup,
+ *  then hands each client message to reply(type, body, msg), which returns the bytes to send back. */
+function fakeServer(reply) {
+  const msg = (type, body = '') => {
+    const b = Buffer.from(body);
+    const head = Buffer.alloc(5);
+    head.write(type);
+    head.writeInt32BE(b.length + 4, 1);
+    return Buffer.concat([head, b]);
+  };
+  let buf = Buffer.alloc(0), started = false;
+  const send = (bytes) => setImmediate(() => socket.push(bytes)); // a real server answers later, never inside write()
+  const socket = new Duplex({
+    read() {},
+    write(chunk, _encoding, done) {
+      buf = Buffer.concat([buf, chunk]);
+      for (;;) {
+        if (!started) { // StartupMessage: length, then body; answer AuthenticationOk and ReadyForQuery
+          if (buf.length < 4 || buf.length < buf.readInt32BE(0)) break;
+          buf = buf.subarray(buf.readInt32BE(0));
+          started = true;
+          send(Buffer.concat([msg('R', Buffer.alloc(4)), msg('Z', 'I')]));
+          continue;
+        }
+        if (buf.length < 5 || buf.length < 1 + buf.readInt32BE(1)) break;
+        const end = 1 + buf.readInt32BE(1);
+        const out = reply(String.fromCharCode(buf[0]), buf.subarray(5, end).toString(), msg);
+        buf = buf.subarray(end);
+        if (out) send(out);
+      }
+      setImmediate(done); // a real socket also confirms a write later, so the server can answer before that
+    },
+    final(done) { socket.readyState = 'closed'; done(); socket.destroy(); },
+  });
+  socket.readyState = 'open';
+  return socket;
+}
+
+describe('pgTransport (postgres.js) when the server refuses the COPY data', () => {
+  const COPY = 'copy r_x from stdin with (format csv, header match)';
+  const server = (copied, answer) => (type, body, msg) => {
+    if (type === 'Q') return msg('G', Buffer.from([0, 0, 0])); // CopyInResponse: text, no column formats
+    if (type === 'd') copied.push(body);
+    if (type === 'c') return answer(msg); // CopyDone: the server's verdict comes only now
+    return null;
+  };
+  const open = (t, reply) => {
+    const sql = postgres({ socket: () => fakeServer(reply), ssl: false, max: 1, fetch_types: false, onnotice: () => {} });
+    t.after(() => sql.end({ timeout: 0 }));
+    return sql;
+  };
+
+  test('fails with the server\'s own message instead of hanging after the last row', { timeout: 10_000 }, async (t) => {
+    const copied = [];
+    const sql = open(t, server(copied, (msg) => Buffer.concat([
+      msg('E', 'SERROR\0VERROR\0C22P04\0Mcolumn name mismatch in header line field 2: got "x", expected "y"\0\0'), msg('Z', 'E')])));
+    await assert.rejects(pgTransport(sql, new Map([['x.csv', 'id,x\n1,a\n']])).copyIn(COPY, 'x.csv'),
+      { code: '22P04', message: /column name mismatch in header line/ });
+    assert.equal(copied.join(''), 'id,x\n1,a\n', 'all the data went out before the refusal');
+  });
+
+  test('a refusal while the rows are still going out fails once, with no unhandled rejection', { timeout: 10_000 }, async (t) => {
+    const unhandled = [];
+    const spy = (e) => unhandled.push(e);
+    process.on('unhandledRejection', spy);
+    t.after(() => process.off('unhandledRejection', spy));
+    const sql = open(t, (type, _body, msg) => {
+      if (type === 'Q') return msg('G', Buffer.from([0, 0, 0]));
+      if (type === 'd') return Buffer.concat([msg('E', 'SERROR\0VERROR\0C22P02\0Minvalid input syntax for type date: "x"\0\0'), msg('Z', 'E')]);
+      return null;
+    });
+    await assert.rejects(pgTransport(sql, new Map([['x.csv', 'id,x\n1,x\n']])).copyIn(COPY, 'x.csv'),
+      { code: '22P02', message: /invalid input syntax/ });
+    await new Promise((resolve) => setTimeout(resolve, 100)); // time for the losing side to settle
+    assert.deepEqual(unhandled, []);
+  });
+
+  test('the same server accepting the data completes the COPY', { timeout: 10_000 }, async (t) => {
+    const copied = [];
+    const sql = open(t, server(copied, (msg) => Buffer.concat([msg('C', 'COPY 1\0'), msg('Z', 'T')])));
+    await pgTransport(sql, new Map([['x.csv', 'id,x\n1,a\n']])).copyIn(COPY, 'x.csv');
+    assert.equal(copied.join(''), 'id,x\n1,a\n');
+  });
+});
+
+describe('B-09 checks', () => {
+  test('a database whose columns differ from the backup\'s fails before that COPY, naming the table and the fix', { skip: SKIP }, async (t) => {
+    const w = await busyWorld(t);
+    const files = await exportAs(w.db);
+    const target = await createDb();
+    t.after(() => target.close());
+    await target.sql('alter table public.attendance add column extra text');
+    const before = await snapshot(target);
+    await assert.rejects(restore(target, files), {
+      step: 'attendance.csv', code: 'COLUMNS_DIFFER',
+      message: "the backup's columns for attendance don't match this database; use schema.sql from the commit the summary shows",
+    });
+    assert.deepEqual(await snapshot(target), before);
+  });
+
+  test('export fails at "snapshot check" when a dropped connection took the snapshot with it', { skip: SKIP }, async (t) => {
+    const w = await busyWorld(t);
+    await allowBlob(w.db, 'backup_reader');
+    await w.db.exec('set role backup_reader');
+    const files = new Map();
+    const base = pglite(w.db, files);
+    const dropped = { // what a silent reconnect leaves behind: the rest runs outside the transaction
+      ...base,
+      async copyOut(q, file) { if (file === 'attendance.csv') await w.db.pg.exec('rollback'); return base.copyOut(q, file); },
+    };
+    await assert.rejects(runExport(dropped), { step: 'snapshot check', message: /snapshot was lost/ });
+  });
+
+  test('the summary names the code commit, so the operator knows which schema.sql to set up', () => {
+    const base = [['manifest.csv', 'table,row_count\n'], ['profiles.csv', 'id,email,role\n']];
+    const sha = 'c'.repeat(40);
+    const version = `format ippe-backup-1\ncreated_utc 2026-12-15T13:00:05.000Z\ngit_commit ${sha}\n`;
+    assert.match(summarize(new Map([...base, ['VERSION.txt', version]])), new RegExp(`^Code commit: ${sha}$`, 'm'));
+    assert.match(summarize(new Map(base)), /^Code commit: unknown$/m);
+  });
+
+  test('keygen refuses a folder that leads into the repository through a junction or link', async (t) => {
+    const parent = mkdtempSync(join(tmpdir(), 'backup-link-'));
+    const link = join(parent, 'looks-outside');
+    const inside = fileURLToPath(new URL('.', import.meta.url));
+    symlinkSync(inside, link, 'junction');
+    t.after(() => { unlinkSync(link); rmSync(parent, { recursive: true, force: true }); }); // the link first, so nothing follows it
+    const before = readdirSync(inside).sort();
+    const { code, stderr } = await runNode([KEYGEN_SCRIPT, link]);
+    assert.equal(code, 1);
+    assert.match(stderr, /outside the repository/);
+    assert.deepEqual(readdirSync(inside).sort(), before);
+  });
+
+  test('keygen names a folder that does not exist', async (t) => {
+    const parent = mkdtempSync(join(tmpdir(), 'backup-key-'));
+    t.after(() => rmSync(parent, { recursive: true, force: true }));
+    const { code, stderr } = await runNode([KEYGEN_SCRIPT, join(parent, 'nope')]);
+    assert.deepEqual({ code, stderr: stderr.trim() }, { code: 1, stderr: `No folder at ${join(parent, 'nope')}` });
+  });
+});
+
+describe('restore.mjs error line', () => {
+  test('a column mismatch prints its whole hint, naming the table and which schema.sql to use', { skip: SKIP }, async (t) => {
+    const w = await busyWorld(t);
+    const files = await exportAs(w.db);
+    const target = await createDb();
+    t.after(() => target.close());
+    await target.sql('alter table public.attendance add column extra text');
+    const e = await restore(target, files).then(() => assert.fail('the restore went through'), (err) => err);
+    assert.equal(restoreFailLine(e),
+      "restore failed at attendance.csv: the backup's columns for attendance don't match this database; use schema.sql from the commit the summary shows");
+  });
+
+  test('a connection error still prints only the step and the code, never the host in its message', () => {
+    const e = Object.assign(new Error('connect ECONNREFUSED db.secret-host.example:5432'), { code: 'ECONNREFUSED', step: 'connect' });
+    assert.equal(restoreFailLine(e), 'restore failed at connect (ECONNREFUSED)');
+  });
+
+  test('a key or file problem, before any step, prints its message', () => {
+    assert.equal(restoreFailLine(new Error('the backup has no manifest.csv')), 'restore failed: the backup has no manifest.csv');
   });
 });

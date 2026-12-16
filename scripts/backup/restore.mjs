@@ -6,8 +6,7 @@
 // the password, not echoed, if PGPASSWORD is unset). One transaction: all or nothing.
 import { existsSync, readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import postgres from 'postgres';
-import { connect, pgTransport, restoreFile, failLine } from './lib.mjs';
+import { connect, pgTransport, restoreFile, restoreFailLine } from './lib.mjs';
 import { askHidden, askLine } from './prompt.mjs';
 import { loadPrivateKey, unpack } from './seal.mjs';
 
@@ -35,9 +34,7 @@ try {
   else { process.exitCode = 1; console.error('Restore cancelled: nothing was written.'); }
 } catch (e) {
   process.exitCode = 1;
-  // Key and file errors are plain messages; server errors say what to do; a connection error can name the host: code only.
-  console.error(e?.step === undefined ? `restore failed: ${e?.message}`
-    : e instanceof postgres.PostgresError ? `restore failed at ${e.step}: ${e.message}` : failLine('restore', e));
+  console.error(restoreFailLine(e));
 } finally {
   await sql?.end({ timeout: 5 }).catch(() => {});
 }

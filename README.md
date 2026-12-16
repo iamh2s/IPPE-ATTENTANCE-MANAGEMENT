@@ -227,8 +227,9 @@ Every evening at 18:30 (Indian time), a job in a **private** repo, `ippe-attenda
 1. **Create the private repo.** Signed in to the HR GitHub account, create a **private** repository named `ippe-attendance-backups`. Ticking **Add a README file** is optional.
 2. **Make the key pair.** On this PC, in the project folder, run `node scripts/backup/keygen.mjs`.
    - Generate the passphrase in your password manager, at least 16 characters. A passphrase you make up yourself is not enough.
-   - The private key file goes to your user folder. Copy it to a USB stick and to one other place that is not GitHub. Keep it out of both GitHub accounts.
+   - The private key file goes to your user folder. Copy it to a USB stick and to one other place: not GitHub and not the project folder. Keep it out of both GitHub accounts.
    - The public key lands in the project. The developer commits it.
+   - Then run `node scripts/backup/keygen.mjs --check` and type the passphrase from paper. It must say OK.
 3. **Apply the database role.** With your OK, the master agent uploads the code and applies the `backup_reader` database change. Then, in the Supabase SQL Editor, set its password to 32 or more letters and digits: `alter role backup_reader with login password 'CHOOSE-A-LONG-PASSWORD';`. Save the password in your password manager. Then delete that query from the SQL editor's saved snippets.
 4. **Add the secret.** In the private repo, open **Settings → Secrets and variables → Actions**, choose **New repository secret**, and name it `SUPABASE_BACKUP_DB_URL`. Its value is the **Session pooler** string from Supabase, with the user changed to `backup_reader.vthxvazuzshcetnjihxy` and the password from step 3.
 5. **Add the workflow.** Signed in to the HR GitHub account, open the backup repo, choose **Add file → Create new file**, name it `.github/workflows/backup.yml`, and paste in the file the developer gives you: the template with the code commit filled in. That commit must already contain the committed public key; the developer handles this. Commit to `main`. If the repo is still empty, that first commit creates `main`.
@@ -251,20 +252,22 @@ Use this only if the live data is lost. It restores into a new Supabase project.
    $env:PGDATABASE = "postgres"
    ```
 
-4. Run `node scripts/backup/restore.mjs file.bin --key ippe-backup-private-key.pem`, using the key file from your user folder or the USB copy. It asks for the key's passphrase and for the new project's postgres password. It then shows the backup date, the row counts and the HR emails, and asks you to type `yes` before it writes anything. (Backend is adding this confirmation in B-07.)
+4. Run `node scripts/backup/restore.mjs file.bin --key ippe-backup-private-key.pem`, using the key file from your user folder or the USB copy. It asks for the key's passphrase and for the new project's postgres password. It then shows the backup date, the code commit, the row counts and the HR emails, and asks you to type `yes` before it writes anything.
 5. Point the app at the new project. The developer does the file and push steps:
-   - In `js/config.js`, set `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the publishable key) to the new project's values.
+   - In `js/config.js`, set `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the publishable key) to the new project's values. The developer commits and pushes to `main`, and the deploy picks it up.
    - In `index.html` (the Content-Security-Policy meta tag) and in `_headers`, add the new project's host (`<project-ref>.supabase.co`) to `connect-src`, in both places.
    - In the new Supabase project, under **Authentication**, turn on the Google provider with your Google client ID and secret. Under **URL Configuration**, set the **Site URL** and **Redirect URLs** to the app's address.
    - In the GitHub repository's secrets, set `SUPABASE_DB_URL` (environment `production`, used by the database deploy) to the new project's string. The Cloudflare secrets do not change.
-   - In the private backup repo, set the `SUPABASE_BACKUP_DB_URL` secret to the new project's `backup_reader` string, and add the `backup_reader` role there too. The developer commits and pushes to `main`, and the deploy picks it up.
+   - In the new project, do the `backup_reader` password step (setup step 3). Then, in the private backup repo, set the `SUPABASE_BACKUP_DB_URL` secret to the new project's `backup_reader` string.
 6. Check the people, attendance and audit pages in the app, then sign in with your HR account.
+
+If the restore says the backup's columns don't match, or fails at a `.csv` step with a database message, set up the new project with `supabase/schema.sql` from the code commit the summary shows (`git show <commit>:supabase/schema.sql`).
 
 ### Extra copy: the monthly HR exports
 
 Still worth doing, as a second copy you can read without any tools. On the first working day of each month, sign in as HR, open **Reports**, choose last month and click **Export CSV**. Then open **Audit log**, choose last month, and click **Export CSV**. Save both in a folder your company backs up.
 
-Once a month, also download the newest `monthly-` file from the private repo's **Releases** to a USB stick or another offline folder.
+Once a month, also download the newest `monthly-` file from the private repo's **Releases** to a USB stick or another offline folder. Once a year, run the check to make sure the paper still matches.
 
 ---
 ## Sign-in bot check (Turnstile)

@@ -1,5 +1,5 @@
 // Nightly backup v1 (docs/CONTRACT.md section 13): every statement export.mjs and restore.mjs run, in one place.
-// They go through a transport { exec(sql), copyOut(sql, file), copyIn(sql, file) } over a Map of file name -> text:
+// They go through a transport { exec(sql) -> rows, copyOut(sql, file), copyIn(sql, file), text(file) } over a Map of file name -> text:
 // postgres.js streams in production (pgTransport below), PGlite in tests/db/backup.test.js. Nothing touches the disk.
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -55,6 +55,26 @@ begin
   if v_bad is not null then raise exception 'restore: row counts do not match manifest.csv (%)', v_bad; end if;
 end $$`;
 
+// postgres.js reconnects silently after a dropped connection; what follows would then run outside the snapshot.
+const SNAPSHOT_GUARD = `do $$
+begin
+  if current_setting('transaction_isolation') <> 'repeatable read' or current_setting('transaction_read_only') <> 'on' then
+    raise exception 'export: the snapshot was lost (did the connection drop?), so the files may not belong together';
+  end if;
+end $$`;
+
+/** The backup's CSV header must name the table's columns, in order: otherwise say so before COPY does, and what to do. */
+async function sameColumns(t, table) {
+  const [{ columns } = {}] = await t.exec(`select string_agg(column_name::text, ',' order by ordinal_position) as columns
+    from information_schema.columns where table_schema = 'public' and table_name = '${table}'`);
+  const text = t.text(`${table}.csv`) ?? '';
+  const header = (text.includes('\n') ? text.slice(0, text.indexOf('\n')) : text).replace(/\r$/, '');
+  if (header !== columns) {
+    throw Object.assign(new Error(`the backup's columns for ${table} don't match this database; use schema.sql from the commit the summary shows`),
+      { code: 'COLUMNS_DIFFER' });
+  }
+}
+
 /** Runs named steps in order; on failure rolls back an open transaction and tags the error with the step's name. */
 async function steps(t, list) {
   let open = false;
@@ -78,6 +98,7 @@ export const runExport = (t) => steps(t, [
   ...TABLES.map(([table, key]) => [`${table}.csv`,
     () => t.copyOut(`copy (select * from public.${table} order by ${key}) to stdout ${CSV_OUT}`, `${table}.csv`)]),
   ['manifest.csv', () => t.copyOut(MANIFEST, 'manifest.csv')],
+  ['snapshot check', () => t.exec(SNAPSHOT_GUARD)],
   ['commit', () => t.exec('commit')],
 ]);
 
@@ -90,8 +111,10 @@ export const runRestore = (t, { force = false } = {}) => steps(t, [
     for (const [table] of TABLES) await t.exec(`create temp table r_${table} (like public.${table}) on commit drop`);
     await t.exec(`create temp table r_manifest ("table" text, row_count bigint) on commit drop`);
   }],
-  ...[...TABLES.map(([table]) => table), 'manifest'].map((name) => [`${name}.csv`,
-    () => t.copyIn(`copy r_${name} from stdin ${CSV_IN}`, `${name}.csv`)]),
+  ...[...TABLES.map(([table]) => table), 'manifest'].map((name) => [`${name}.csv`, async () => {
+    if (name !== 'manifest') await sameColumns(t, name);
+    await t.copyIn(`copy r_${name} from stdin ${CSV_IN}`, `${name}.csv`);
+  }]),
   ['load', () => t.exec(LOAD)],
   ['commit', () => t.exec('commit')],
 ]);
@@ -120,11 +143,12 @@ const visible = (s) => s.replace(/[\p{Cc}\p{Cf}]/gu, (c) => `\\u${c.codePointAt(
 /** What the owner checks before a restore: when the backup was made, its rows per table and its HR emails. */
 export function summarize(files) {
   const made = /^created_utc (.+)$/m.exec(files.get('VERSION.txt') ?? '')?.[1] ?? 'unknown';
+  const commit = /^git_commit (.+)$/m.exec(files.get('VERSION.txt') ?? '')?.[1] ?? 'unknown';
   const [, ...counts] = parseCsv(files.get('manifest.csv'));
   const [head = [], ...people] = parseCsv(files.get('profiles.csv'));
   const email = head.indexOf('email'), role = head.indexOf('role');
   const hr = people.filter((p) => p[role] === 'hr').map((p) => `  ${p[email]}`);
-  return [`Backup made: ${made}`, ...counts.map(([table, n]) => `  ${table}: ${n} rows`), `HR profiles (${hr.length}):`, ...hr]
+  return [`Backup made: ${made}`, `Code commit: ${commit}`, ...counts.map(([table, n]) => `  ${table}: ${n} rows`), `HR profiles (${hr.length}):`, ...hr]
     .map(visible).join('\n');
 }
 
@@ -161,8 +185,15 @@ export const pgTransport = (sql, files) => ({
   },
   async copyIn(q, file) {
     if (!files.has(file)) throw new Error(`the backup has no ${file}`);
-    await pipeline(Readable.from([Buffer.from(files.get(file), 'utf8')]), await sql.unsafe(q).writable());
+    // postgres.js 3.4.11 settles the COPY query with the stream, and only CommandComplete ends that stream. When the server
+    // refuses the data after the last row, its error goes to query.reject (a no-op by then) and pipeline() waits forever.
+    // So catch it there. tests/db/backup.test.js ("refuses the COPY data") hangs, and fails, if an upgrade changes this.
+    const query = sql.unsafe(q);
+    const refused = new Promise((_, fail) => { const reject = query.reject; query.reject = (e) => (fail(e), reject(e)); });
+    const sent = query.writable().then((w) => pipeline(Readable.from([Buffer.from(files.get(file), 'utf8')]), w));
+    await Promise.race([sent, refused]);
   },
+  text: (file) => files.get(file),
 });
 
 /** "<what> failed at <step> (<code>)": the step and an error code only, never a message (it can name the host or user). */
@@ -170,3 +201,9 @@ export function failLine(what, e) {
   const code = typeof e?.code === 'string' && /^[A-Z0-9_]{2,40}$/.test(e.code) ? e.code : 'ERROR';
   return `${what} failed at ${e?.step ?? 'start'} (${code})`;
 }
+
+/** restore.mjs's error line. Key and file errors are plain messages; server errors and the column check say what to do;
+ *  a connection error can name the host: code only. */
+export const restoreFailLine = (e) => (e?.step === undefined ? `restore failed: ${e?.message}`
+  : e instanceof postgres.PostgresError || e?.code === 'COLUMNS_DIFFER' ? `restore failed at ${e.step}: ${e.message}`
+  : failLine('restore', e));
