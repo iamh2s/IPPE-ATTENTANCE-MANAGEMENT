@@ -2,6 +2,9 @@
 // Two reads per session (get_attendance for the week and month, get_comp_off for me), then cached; Refresh and a save on Mark re-read.
 import { rpc, state } from './api.js';
 import { $, el, family, initials, run, off, on, stamp, today, addDays, fmtDate, weekday } from './dom.js';
+import * as checkin from './checkin.js';
+import * as todayCard from './today.js';
+import { rosterOf } from './today-rules.js';
 
 const fresh = stamp();
 let cache = null; // { day, rows, co }
@@ -14,12 +17,7 @@ export const invalidate = () => {
 };
 
 // ---- who the numbers are about: HR everyone, a supervisor their team, an employee only themselves ----
-function roster() {
-  const { me, profiles } = state;
-  if (me.role === 'hr') return profiles.filter((p) => p.active);
-  if (me.role === 'supervisor') return profiles.filter((p) => p.active && p.supervisor_id === me.id && p.id !== me.id);
-  return [profiles.find((p) => p.id === me.id) ?? me];
-}
+const roster = () => rosterOf(state);
 
 // ---- counting: every status code falls in one bucket, by its colour family ----
 const BUCKET = { green: 'present', red: 'absent', amber: 'leave', violet: 'leave', blue: 'leave', gray: 'holiday' };
@@ -57,14 +55,24 @@ export function init() {
   bars.addEventListener('focusout', hide);
   bars.addEventListener('keydown', (e) => e.key === 'Escape' && hide());
   $('#dash-q').addEventListener('input', filter);
+  checkin.init(() => {
+    cache = null; // a check-in changes today's numbers
+    load(false);
+    todayCard.quiet();
+  });
+  todayCard.init();
   on($('#dash-refresh'), () => {
-    off($('#dash-refresh'), true); // 5 s pause: reads are limited to 60 a minute per user
-    setTimeout(() => off($('#dash-refresh'), false), 5000);
+    off($('#dash-refresh'), true); // 10 s pause: Refresh costs 5 reads (+2 a minute from the Today poll), so at most 6 x 5 + 2 = 32 of the 60 reads a minute
+    setTimeout(() => off($('#dash-refresh'), false), 10000);
+    checkin.show(); // Refresh re-reads the check-in card too
+    todayCard.refresh();
     load(true);
   });
 }
 
 export async function show() {
+  checkin.show();
+  todayCard.show();
   if (cache?.day === today()) render(false);
   else await load(false);
 }

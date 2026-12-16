@@ -221,6 +221,14 @@ Every evening at 18:30 (Indian time), a job in a **private** repo, `ippe-attenda
 - Daily releases older than 30 days, and monthly releases older than 365 days, are deleted.
 - The file is encrypted. Anyone with access to the repo can download it, but cannot open it without the private key and its passphrase.
 - The export code comes from this public repo at a pinned commit (`CODE_REF` in the workflow). The developer moves that pin when the export code changes. Before moving it, the developer reviews `git diff <old>..<new> -- scripts/backup package.json package-lock.json`, because a swapped public key would send future backups to someone else.
+- **When a release adds tables to the backup** (it changes `supabase/schema.sql`), do these in this order:
+  1. Let the normal nightly backup run green first. That is the fresh copy.
+  2. Apply `schema.sql`.
+  3. The same day, move `CODE_REF` in the private backup repo to this release's commit.
+  4. Run the backup by hand (**Actions → Daily backup → Run workflow**).
+  5. Check that the new manifest lists every table the backup saves (7 now).
+
+  Why: the old export code, still pinned, quietly backs up only the old tables. The new export code can't run until the schema is applied, so the pin has to move after it.
 
 ### One-time setup (owner, in this order)
 
@@ -241,7 +249,7 @@ Every evening at 18:30 (Indian time), a job in a **private** repo, `ippe-attenda
 
 Use this only if the live data is lost. It restores into a new Supabase project. Ask a developer to sit with you the first time.
 
-1. Download the `.bin` file (step 7 above). Create a new Supabase project, and in its SQL Editor run `supabase/schema.sql` from this repository.
+1. Download the `.bin` file (step 7 above) and create a new Supabase project. The restore uses the code of the commit the backup names, not today's. To see that commit, do steps 2 and 4 here and type anything but `yes` at the question; that writes nothing. The developer then checks that commit out in a separate folder (`git worktree add ../restore <commit>`). Run that folder's `supabase/schema.sql` in the new project's SQL Editor, and do steps 2 to 4 in that folder.
 2. In the project folder, run `npm ci --omit=dev --ignore-scripts` once.
 3. Before running the restore, set the new project's **Session pooler** details, using the four PowerShell lines below with your values in place of the placeholders. Without them the restore falls back to localhost.
 
@@ -252,7 +260,7 @@ Use this only if the live data is lost. It restores into a new Supabase project.
    $env:PGDATABASE = "postgres"
    ```
 
-4. Run `node scripts/backup/restore.mjs file.bin --key ippe-backup-private-key.pem`, using the key file from your user folder or the USB copy. It asks for the key's passphrase and for the new project's postgres password. It then shows the backup date, the code commit, the row counts and the HR emails, and asks you to type `yes` before it writes anything.
+4. Run `node scripts/backup/restore.mjs file.bin --key ippe-backup-private-key.pem`, using the key file from your user folder or the USB copy. It asks for the key's passphrase, then shows the backup date, the code commit, the row counts and the HR emails, and asks you to type `yes` before it writes anything. Only then does it ask for the new project's postgres password. When it prints `Restore complete.`, run today's `supabase/schema.sql` in the SQL Editor, to bring the database up to the current code.
 5. Point the app at the new project. The developer does the file and push steps:
    - In `js/config.js`, set `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the publishable key) to the new project's values. The developer commits and pushes to `main`, and the deploy picks it up.
    - In `index.html` (the Content-Security-Policy meta tag) and in `_headers`, add the new project's host (`<project-ref>.supabase.co`) to `connect-src`, in both places.
@@ -261,7 +269,21 @@ Use this only if the live data is lost. It restores into a new Supabase project.
    - In the new project, do the `backup_reader` password step (setup step 3). Then, in the private backup repo, set the `SUPABASE_BACKUP_DB_URL` secret to the new project's `backup_reader` string.
 6. Check the people, attendance and audit pages in the app, then sign in with your HR account.
 
-If the restore says the backup's columns don't match, or fails at a `.csv` step with a database message, set up the new project with `supabase/schema.sql` from the code commit the summary shows (`git show <commit>:supabase/schema.sql`).
+If the restore says the backup's columns don't match, or fails with a database message, it did not use the backup's code. Start again in a new project with `supabase/schema.sql` and the restore from the code commit the summary shows (step 1), then run today's `supabase/schema.sql`.
+
+### See what is inside a backup
+
+To look at a backup's data without restoring it, open the `.bin` file into CSV files that Excel reads. This needs only Node: no `npm ci`, no database and no internet. In the project folder, run this with your file's date:
+
+```powershell
+node scripts/backup/view.mjs "$env:USERPROFILE\Downloads\ippe-attendance-YYYY-MM-DD.bin" --key "$env:USERPROFILE\ippe-backup-private-key.pem" --out "$env:USERPROFILE\backup-view"
+```
+
+It asks for the key's passphrase, prints the rows per table, then writes one CSV per table and `VERSION.txt` into the `--out` folder. That folder must be new or empty, and outside the project folder and OneDrive. A cell that Excel would run as a formula gets a `'` in front. The files hold personal data in plain text: when you are done, delete the folder with the line it prints, for example:
+
+```powershell
+Remove-Item -Recurse -Force "$env:USERPROFILE\backup-view"
+```
 
 ### Extra copy: the monthly HR exports
 
@@ -279,6 +301,16 @@ The sign-in page runs a bot check (Cloudflare Turnstile) before Google sign-in. 
 3. In Cloudflare, open the Pages project, go to **Settings → Variables and Secrets**, choose **Production**, and add `TURNSTILE_SECRET` with type **Secret**. Never put this value in chat, on GitHub, or in any file. It takes effect from the next deployment.
 4. The developer puts the site key in `js/config.js` and pushes. That deployment picks up both settings.
 5. If the check cannot load, or our check or Cloudflare stops answering, sign-in still works, because the check fails open. If the widget itself shows an error on every try (for example, the hostname in step 1 is wrong), switch the check off as below and fix the widget. To switch the check off completely, set `TURNSTILE_SITE_KEY` to `''` in `js/config.js` and push.
+
+## Check-in and zones: limits
+
+Check-in only works inside a work zone (a circle set on the Zones page by a supervisor or HR). Know what this can and cannot do:
+
+- The zone check works only while the app is open on the person's phone or computer, with location turned on. The app checks the position every 2 minutes while the page is visible. A closed or hidden page sends nothing, so nobody is checked out from a pocket.
+- It trusts the position the device reports. A fake-location app can fool it. It is a guard against honest mistakes, not a security control.
+- GPS indoors is rough, often tens of metres off. That is why a zone is never smaller than 100 m (150 m is the default).
+- People who are allowed to work from home are exempt from the zone check.
+- If a person leaves the zone, the server checks them out automatically. That day shows "Auto" next to the Out time and counts no overtime.
 
 ## Keep-alive and the free-tier limits
 

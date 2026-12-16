@@ -1,0 +1,174 @@
+// Dashboard card: check in, lunch, check out for myself. Times come from the server; this only shows them.
+// Check-in sends the device position (if any) and the server decides whether it is inside a zone. While checked in, a ping every 2 minutes
+// (page visible, not on lunch) lets the server check the person out when they leave the zone. Honest limit: a fake-location app can fool this.
+import { rpc, state } from './api.js';
+import { $, run, say, on, off, today, addDays, stamp, errorText } from './dom.js';
+import { here, shouldPing, whereError } from './geo.js';
+import { RULES, fmtTime, fmtHours, isLate, netMinutes, lunchMinutes, isMissed, dayNotes, actionText, stage } from './hours.js';
+
+const fresh = stamp();
+let row = null; // today's checkins row, or null
+let missed = false; // yesterday was left open
+let zoneName = ''; // from the last check_in or ping_location answer
+let outside = false; // the last answer said inside === false (a missing value counts as not outside)
+let locNote = ''; // small location note (never a pop-up)
+let lastPing = null;
+let pinging = false;
+let pingedOnLoad = false;
+let acting = false; // one action at a time
+let locked = false; // the buttons stay off for a moment after an action: a second tap on the new button is nearly always a double tap
+let onChange = () => {};
+const LOCK_MS = 1500;
+const OUTSIDE = 'You are outside the zone. Go back or you will be checked out.';
+const hm = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+
+// next buttons per stage: [primary RPC, label], [secondary RPC, label]
+const NEXT = {
+  in: [['check_in', 'Check in']],
+  working: [['start_lunch', 'Start lunch'], ['check_out', 'Check out']],
+  lunch: [['end_lunch', 'End lunch']],
+  out: [['check_out', 'Check out']],
+  done: [],
+};
+
+// cb runs after every successful action, so the dashboard can re-read its numbers.
+export function init(cb) {
+  if (cb) onChange = cb;
+  for (const id of ['#ci-a', '#ci-b']) on($(id), () => act($(id).dataset.rpc, $(id)));
+  setInterval(() => ping(false), 15000);
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState !== 'visible') return;
+    if (!acting) await quiet(); // a check-in made on another device shows up
+    ping(true); // back on the page: one at once
+  });
+}
+
+// Yesterday..tomorrow, so a missed check-out is seen; only today's row drives the buttons.
+async function fetchToday() {
+  const t = today();
+  const res = await rpc('get_checkins', { p_from: addDays(t, -1), p_to: addDays(t, 1), p_employee: state.me.id });
+  return { row: res.find((r) => r.att_date === t) ?? null, missed: res.some((r) => isMissed(r, t)) };
+}
+
+// Re-read without run(): run() clears the message line, and a refusal must stay on screen.
+async function quiet() {
+  const ok = fresh();
+  try {
+    const r = await fetchToday();
+    if (!ok()) return;
+    ({ row, missed } = r);
+  } catch {
+    // keep what is shown; the next action or refresh will say what is wrong
+  }
+  render();
+}
+
+export async function show() {
+  const ok = fresh();
+  const res = await run(fetchToday, $('#ci-card'));
+  if (!res || !ok()) return;
+  ({ row, missed } = res);
+  render();
+  if (!pingedOnLoad) {
+    pingedOnLoad = true;
+    ping(true); // after a reload, one ping at once so "Inside <zone>" shows again (only when checked in and the page is visible)
+  }
+}
+
+// The position first (a few seconds), then check_in. No position (denied, off, timed out) still calls check_in with nulls: the server decides.
+async function checkIn() {
+  $('#ci-loc').textContent = 'Finding your location...';
+  const pos = await here();
+  render(); // puts the usual location note back
+  try {
+    return await rpc('check_in', { p_lat: pos.lat ?? null, p_lng: pos.lng ?? null, p_accuracy: pos.accuracy ?? null }); // no position: nulls, the server decides
+  } catch (e) {
+    if (e.code === 'location_unclear') {
+      locNote = pos.error ? whereError(pos.error) : 'Allow location for this site in your browser, and turn on precise location in your phone settings.';
+      render();
+    }
+    throw e;
+  }
+}
+
+async function act(name, btn) {
+  if (acting) return;
+  acting = true;
+  locNote = '';
+  try {
+    const res = await run(() => (name === 'check_in' ? checkIn() : rpc(name)), btn); // the pressed button shows busy
+    if (!res) return await quiet(); // refused (for example already checked in): catch up with the server, keep the message
+    row = res;
+    zoneName = res.zone_name ?? '';
+    outside = res.inside === false;
+    lastPing = Date.now();
+    locked = true;
+    setTimeout(() => {
+      locked = false;
+      render();
+    }, LOCK_MS);
+    render(); // clears the old lock state, then sets the new one
+    if (btn.hidden) $('#h-ci').focus(); // the pressed button went away: do not drop focus on the page
+    onChange(); // first: the dashboard's re-read clears the message line when it starts, so the result is said after it
+    say(actionText(name, res));
+  } finally {
+    acting = false;
+  }
+}
+
+// A location ping. Failures only change the small note under the card: no alert, nothing that interrupts the person.
+async function ping(force) {
+  if (pinging || !row || row.att_date !== today()) return;
+  if (!shouldPing({ stage: stage(row), visible: document.visibilityState === 'visible', last: lastPing, now: Date.now(), force })) return;
+  pinging = true;
+  lastPing = Date.now();
+  try {
+    const pos = await here();
+    if (pos.error) locNote = `${whereError(pos.error)} Your position was not checked.`;
+    else {
+      const res = await rpc('ping_location', { p_lat: pos.lat, p_lng: pos.lng, p_accuracy: pos.accuracy });
+      if (res?.att_date === today()) row = res;
+      zoneName = res?.zone_name ?? '';
+      outside = res?.inside === false;
+      locNote = '';
+    }
+  } catch (e) {
+    locNote = errorText(e);
+  } finally {
+    pinging = false;
+    const held = document.activeElement; // an auto check-out hides the buttons: do not drop focus on the page
+    render();
+    if (held?.hidden && [$('#ci-a'), $('#ci-b')].includes(held)) $('#h-ci').focus();
+  }
+}
+
+function render() {
+  const s = stage(row);
+  const net = netMinutes(row);
+  const text = {
+    in: 'You have not checked in today.',
+    working: `Checked in at ${row && fmtTime(row.check_in)}${row && isLate(row.check_in) ? ' (late)' : ''}.${outside ? ` ${OUTSIDE}` : zoneName ? ` Inside ${zoneName}.` : ''}`,
+    lunch: `On lunch since ${row?.lunch_start && fmtTime(row.lunch_start)}.`,
+    out: `Back from lunch after ${fmtHours(lunchMinutes(row))}. Checked in at ${row && fmtTime(row.check_in)}${row && isLate(row.check_in) ? ' (late)' : ''}.${outside ? ` ${OUTSIDE}` : ''}`,
+    done: net === null ? '' : `Checked out at ${fmtTime(row.check_out)}. Worked ${fmtHours(net)}.`,
+  }[s];
+  const notes = [];
+  if (s === 'done') {
+    notes.push(...dayNotes(row, today()).map((n) => `${n}.`));
+  } else if (s === 'in') notes.push(`Work is ${hm(RULES.startMin)} to ${hm(RULES.startMin + RULES.fullMin + RULES.lunchMin)}. Late after ${hm(RULES.startMin + RULES.graceMin)}. Check-in uses your location, so allow it when your browser asks.`);
+  if (new Date(`${today()}T00:00:00Z`).getUTCDay() === 0) notes.push('Sunday: your check-in is recorded. Sunday work is marked by HR or your supervisor.');
+  if (missed) notes.push('You missed a check-out yesterday. It counts no hours until a fix request is approved.');
+  $('#ci-text').textContent = text;
+  $('#ci-note').textContent = notes.join(' ');
+  $('#ci-loc').textContent = row?.auto_out && row.check_out ? `You left the zone at ${fmtTime(row.check_out)} and were checked out.` : locNote;
+  [['#ci-a', 0], ['#ci-b', 1]].forEach(([id, i]) => {
+    const b = $(id);
+    const next = NEXT[s][i];
+    b.hidden = !next;
+    off(b, locked);
+    if (next) {
+      b.dataset.rpc = next[0];
+      b.textContent = next[1];
+    }
+  });
+}

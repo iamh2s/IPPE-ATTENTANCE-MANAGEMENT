@@ -1,4 +1,5 @@
 // DOM helpers shared by every section. Untrusted text only enters through text nodes and textContent, never innerHTML.
+import { indiaDate } from './hours.js';
 export const $ = (sel, root = document) => root.querySelector(sel);
 
 // el('td', { class: 'x', onclick: fn }, 'text', otherNode). Properties are set when the element has them, else attributes.
@@ -28,8 +29,17 @@ const ERRORS = {
   unknown_code: 'Unknown status code.',
   duplicate: 'Email or employee code already exists.',
   invalid_input: 'Invalid input.',
+  already_decided: 'Someone has already decided this request.',
   date_locked: 'Supervisors can only mark the last 7 days. Ask HR for older dates.',
+  already_checked_in: 'You have already checked in today.',
+  not_checked_in: 'Check in first.',
+  already_checked_out: 'You have already checked out today.',
+  lunch_taken: 'You have already taken your lunch today.',
+  not_on_lunch: 'Your lunch has not started.',
+  lunch_running: 'End your lunch first.',
   captcha_failed: 'The security check was not accepted. Please try again.',
+  out_of_zone: 'You are not at a place where check-in is allowed.',
+  location_unclear: 'Your location is not clear. Turn on location, go outside or near a window, and try again.',
 };
 export const errorText = (e) =>
   typeof e === 'string' ? e : (ERRORS[e?.code] ?? 'Something went wrong. Check your connection, reload the page and try again.');
@@ -84,15 +94,17 @@ export function onExport(btn, fn) {
   });
 }
 
-// CSV download with a UTF-8 BOM so Excel reads accents correctly.
-export function download(name, csv) {
-  const url = URL.createObjectURL(new Blob(['﻿', csv], { type: 'text/csv;charset=utf-8' }));
+// The only file builder. CSV gets a UTF-8 BOM so Excel reads accents correctly; the .xlsx bytes come from xlsx.js.
+function save(name, parts, type) {
+  const url = URL.createObjectURL(new Blob(parts, { type }));
   const a = el('a', { href: url, download: name });
   document.body.append(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+export const download = (name, csv) => save(name, ['\uFEFF', csv], 'text/csv;charset=utf-8');
+export const downloadXlsx = (name, bytes) => save(name, [bytes], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 
 // Each call to stamp() starts a request; the returned check says whether it is still the newest (drops stale responses).
 export const stamp = () => {
@@ -127,7 +139,7 @@ export const emptyRow = (cols, text) => el('tr', { class: 'empty' }, el('td', { 
 
 // ---- dates: always 'YYYY-MM-DD' strings, parsed as UTC so the viewer's zone never shifts a day ----
 const utc = (d) => new Date(`${d}T00:00:00Z`);
-export const today = () => new Date().toLocaleDateString('en-CA');
+export const today = () => indiaDate(); // the India date, so a phone set to another zone still shows the working day
 export const isMonth = (s) => /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
 export const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(utc(s).getTime());
 export const addDays = (d, n) => new Date(utc(d).getTime() + n * 864e5).toISOString().slice(0, 10);

@@ -2,6 +2,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { buildGrid } from '../js/grid.js';
 import { isSunday, summarizeMonth, compOffBalance, toCsv } from '../js/report.js';
 
 const REPORT_URL = new URL('../js/report.js', import.meta.url).href;
@@ -364,5 +366,21 @@ describe('toCsv', () => {
     assert.deepEqual(parsed[0], cols);
     assert.equal(parsed.length, rows.length + 1);
     rows.forEach((r, i) => assert.deepEqual(parsed[i + 1], [guarded(r.a), guarded(r.b)], JSON.stringify(r)));
+  });
+});
+
+describe('Reports screen and export keep the Hours worked and Late days columns', () => {
+  const src = readFileSync(new URL('../js/reports.js', import.meta.url), 'utf8');
+
+  test('the on-screen table has both headers and both cells', () => {
+    assert.match(src, /th\('Hours worked', 'num'\), th\('Late days', 'num'\)/);
+    assert.match(src, /String\(w\.hours\)/);
+    assert.match(src, /String\(w\.late\)/);
+  });
+
+  test('the export passes each person\'s check-ins to buildGrid, which adds both columns', () => {
+    assert.match(src, /checkins: data\.checks\.get\(p\.id\)/);
+    const g = buildGrid({ ym: '2026-11', codes: [], people: [{ id: 'x', full_name: 'X', records: [], checkins: [] }] });
+    assert.deepEqual(g.head.map((h) => h.v).slice(-2), ['Hours worked', 'Late days']);
   });
 });

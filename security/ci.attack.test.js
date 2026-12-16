@@ -10,7 +10,7 @@ import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { request } from 'node:http';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { connect } from 'node:net';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -105,9 +105,13 @@ test('CI-01e no private-key file in the repo, and .gitignore covers the file key
   const keyFiles = [...walk(ROOT)].map((p) => relative(ROOT, p).replaceAll('\\', '/'))
     .filter((rel) => /\.(pem|key|p12|pfx)$/i.test(rel) && rel !== 'scripts/backup/backup-public-key.pem');
   assert.deepEqual(keyFiles, []);
-  if (existsSync(join(ROOT, 'scripts/backup/backup-public-key.pem'))) {
-    assert.match(read('scripts/backup/backup-public-key.pem'), /^-----BEGIN PUBLIC KEY-----/, 'the public key file holds something else');
-  }
+  // Pinned: a swapped public key would send every future backup to someone else. A new key means a new hash here, in review.
+  const pubFile = join(ROOT, 'scripts/backup/backup-public-key.pem');
+  assert.ok(existsSync(pubFile), 'scripts/backup/backup-public-key.pem is missing');
+  assert.match(read('scripts/backup/backup-public-key.pem'), /^-----BEGIN PUBLIC KEY-----/, 'the public key file holds something else');
+  assert.doesNotMatch(read('scripts/backup/backup-public-key.pem'), /PRIVATE/, 'the public key file holds a private key');
+  assert.equal(createHash('sha256').update(readFileSync(pubFile)).digest('hex'),
+    'eb57308a6ebf736bb6e88d27f75df80d1b1375674e966a7a63587f588091aed5', 'the backup public key is not the pinned one');
   if (!existsSync(join(ROOT, 'scripts/backup/keygen.mjs'))) return t.todo('keygen.mjs not landed');
   const name = read('scripts/backup/keygen.mjs').match(/['"`]([\w.-]*private-key[\w.-]*\.pem)['"`]/)?.[1];
   assert.ok(name, 'keygen.mjs names no private-key file');
@@ -632,15 +636,33 @@ test('CI-07b psql error output must not echo SQL or row data into the public log
   assert.match(psqlLine, /VERBOSITY=terse/);
 });
 
-test('CI-08 schema.sql has no destructive statement outside function bodies (deploy guard)', () => {
-  // Function bodies ($$...$$ or $tag$...$tag$) and comments are stripped: their DELETEs act on single rows at run time.
-  const top = read('supabase/schema.sql')
-    .replace(/\$(\w*)\$[\s\S]*?\$\1\$/g, '')
+// What runs at deploy time: everything except function bodies (their DELETEs act on single rows at run time).
+// DO blocks run at deploy time, so they are scanned too; there `drop constraint if exists <name>` is the one allowed drop.
+function deployProblems(sql) {
+  const top = sql
     .replace(/--[^\n]*/g, '')
-    .replace(/\/\*[\s\S]*?\*\//g, '');
-  const bad = [...top.matchAll(/\b(drop\s+(?!(?:policy|function|trigger|view)\s+if\s+exists)\w+(?:\s+\w+)?|truncate\b|delete\s+from|alter\s+table\s+[\w.]+\s+(?:drop|alter\s+column\s+\w+\s+type)|update\s+[\w.]+\s+set)/gi)]
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\bcreate\s+(?:or\s+replace\s+)?function\b[\s\S]*?\bas\s+\$(\w*)\$[\s\S]*?\$\1\$/gi, '')
+    .replace(/\bdo\s+\$(\w*)\$[\s\S]*?\$\1\$/gi, (doBlock) => doBlock.replace(/\bdrop\s+constraint\s+if\s+exists\s+\w+/gi, ''));
+  return [...top.matchAll(/\b(drop\s+(?!(?:policy|function|trigger|view)\s+if\s+exists)\w+(?:\s+\w+)?|truncate\b|delete\s+from|alter\s+table\s+[\w.]+\s+(?:drop|alter\s+column\s+\w+\s+type)|update\s+[\w.]+\s+set)/gi)]
     .map((m) => m[0].replace(/\s+/g, ' '));
-  assert.deepEqual(bad, [], 'a destructive change needs a reviewed migration, not a silent deploy');
+}
+
+test('CI-08 schema.sql has no destructive statement outside function bodies (deploy guard)', () => {
+  assert.deepEqual(deployProblems(read('supabase/schema.sql')), [], 'a destructive change needs a reviewed migration, not a silent deploy');
+});
+
+test('CI-08b the guard also reads DO blocks, and still lets function bodies delete rows', () => {
+  const real = read('supabase/schema.sql');
+  const doBlock = (body) => `${real}\ndo $$\nbegin\n  ${body}\nend $$;\n`;
+  assert.deepEqual(deployProblems(doBlock('delete from public.attendance;')), ['delete from']);
+  assert.deepEqual(deployProblems(doBlock('truncate public.attendance;')), ['truncate']);
+  assert.deepEqual(deployProblems(doBlock("update public.profiles set role = 'hr';")), ['update public.profiles set']);
+  assert.deepEqual(deployProblems(doBlock('alter table public.attendance drop constraint if exists some_check;')), []);
+  assert.equal(deployProblems(doBlock('alter table public.attendance drop column status;')).length, 1);
+  assert.equal(deployProblems(real + '\nalter table public.attendance drop constraint if exists some_check;').length, 1, 'outside a DO block it is still refused');
+  const fn = real + '\ncreate or replace function public.x() returns void language plpgsql as $f$ begin delete from public.attendance; end $f$;';
+  assert.deepEqual(deployProblems(fn), []);
 });
 
 test('CI-09 the DB deploy runs only from main, after tests, behind the production environment', () => {

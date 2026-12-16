@@ -40,6 +40,17 @@ Sections shown: **My attendance** only.
 - [ ] **CSV** download opens in Excel with the names and accents correct (UTF-8 BOM) and contains only your rows.
 - [ ] **PDF** (print dialog, Save as PDF) shows only the My attendance section, no menu, buttons or other sections.
 - [ ] Export buttons are disabled for about 10 seconds after a click.
+
+### Check-in card, My attendance times (every role)
+
+- [ ] Dashboard "Check-in today": **Check in** with location allowed. The card says "Checked in at HH:MM", and "Inside <zone>" when a zone matches. The Dashboard's "Present today" shows the new mark without pressing Refresh.
+- [ ] **Double tap** Check in quickly: only a check-in happens (lunch is NOT started). Double tap **End lunch**: no check-out happens. The buttons are inert for about 1.5 seconds after each action, then work.
+- [ ] **Check out**: the status line says "Checked out at HH:MM. Worked X h YY min." and keyboard focus moves to the "Check-in today" heading (not lost).
+- [ ] Block location (browser site settings) and press Check in: the server decides. Outside a zone you get "You are not at a place where check-in is allowed"; with an unclear fix you get the "turn on precise location" message and a hint. No pop-up appears for location problems after check-in, only a small note.
+- [ ] Leave the page open and move outside the zone (or use a location spoof extension in your test project): within about 2 minutes the card says "You left the zone at HH:MM and were checked out." and My attendance shows "Auto" beside the Out time and no overtime.
+- [ ] Check in on a second device or tab, then return to the first one: the card catches up without pressing Refresh. Press a button that the server refuses (for example Check in twice): the error stays on screen and the card shows the real state.
+- [ ] My attendance: columns In, Lunch out, Lunch in, Out, Hours. Under Hours, notes read exactly as on the card: "Short by …", "Overtime …", "No lunch taken", "Lunch … over", "Auto check-out, no overtime", "Missed check-out". A check-in at 09:15 shows no "(late)"; 09:16 does.
+- [ ] Download Excel and CSV from My attendance: the file has **Hours worked** and **Late days** columns.
 - [ ] Tamper check (your own test project only): in the **Network** tab right click the `get_attendance` request, choose Copy as fetch, paste it in the Console and change `p_employee` to another person's id (ask HR for one). Expect `forbidden` (400 with message `forbidden`), never data.
 - [ ] Same copy as fetch, but call `rpc/save_day`: expect `forbidden`. Call `/rest/v1/attendance` directly: expect a permission error (401/403), never rows.
 
@@ -57,6 +68,7 @@ Sections shown: **My attendance** and **Mark attendance**. Not Reports, People, 
 - [ ] Try a note over 500 characters: you get a clear error and nothing is saved.
 - [ ] Try the same Copy as fetch trick with `save_day` for someone outside the team: `forbidden`. With status `WFH`: `forbidden`. With your own id: `forbidden`.
 - [ ] My attendance for SUP works like section 3 and shows SUP's own rows (marked by HR).
+- [ ] **Zones** (under More on a phone): add a zone with "Use my current location" (a fix worse than 150 m is refused with a reason), radius 100 to 2000 m. A supervisor sees the "everyone" zones read-only and edits only their own. Deactivate a zone: check-in there is refused.
 - [ ] Double click **Save** quickly: no duplicate rows, no error (the save is safe to repeat).
 
 ## 5. HR: marking attendance
@@ -120,9 +132,15 @@ Do these on the live URL.
 - [ ] **Screen reader or accessibility tree** (DevTools, Accessibility): every input has a name, tables have headers, the save and error messages are announced (live region), headings go h1, h2, h3 without skipping.
 - [ ] **Contrast**: text meets 4.5:1 (Lighthouse accessibility audit scores 90 or more).
 - [ ] **Lighthouse** (mobile): performance 90 or more, no console errors listed.
-- [ ] **Timezone**: set the computer clock zone to something far from India (for example Pacific/Pago_Pago) and open Mark attendance for "today": today's date matches your local calendar date and a Sunday is shown as a Sunday. Repeat with your normal zone.
+- [ ] **Timezone**: set the computer clock zone to something far from India (for example Pacific/Pago_Pago). "Today" is always the India date: Mark attendance, My attendance and the check-in card all show the India date, and a Sunday in India is shown as a Sunday. Check-in times show in India time. Repeat with your normal zone.
 - [ ] **Slow or offline**: DevTools Network throttling "Slow 3G" while saving: the button shows progress, a failed save shows an error and does not look saved. Go offline and save: clear error, nothing marked as saved.
 - [ ] **Expired session**: in two tabs, sign out in one, click Save in the other: you are sent to sign-in with a message, not a silent failure.
+
+- [ ] **Today card** (dashboard, as SUP or HR): it lists who has not checked in today (India date). Check someone in on another device and reload: they leave the list.
+- [ ] **Fix my times** (My attendance, as EMP): pick a day in the last 31 days, a time and a reason (the field stops at 300 characters). Send: "Request sent." and the request shows as Waiting. Send the same day and time again: "You already asked to fix this time on this day. Wait for the decision." A reason with a line break or hidden character is refused with the plain-text message. The Fix button on a day fills the day.
+- [ ] **Requests** (as SUP, then HR): the Waiting list shows the request with Approve and Reject. Approve a forgotten check-in: it leaves the list, the message names the person, and the Dashboard numbers refresh. Press Approve twice quickly: it decides once. Change the filter twice quickly (Waiting, Approved, Rejected): the list always matches the filter shown. As SUP, a request older than 7 days shows "HR decides this one" and has no buttons.
+- [ ] **HR report, Hours worked and Late days**: in Reports and in the Excel file both columns are there. Hours worked is the sum of check-in to check-out less lunch (8 h = 8). Late days counts only check-ins at 09:16 or later on working days: a late check-in on a Sunday, or on a day marked HL or PERM, is not counted. Confirm this rule with HR.
+- [ ] **Permissions-Policy header**: in DevTools, Network, the page response has `Permissions-Policy: geolocation=(self)`. The check-in card can still ask for the location on the live site.
 
 ## 12. Deploy and keep-alive
 

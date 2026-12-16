@@ -134,6 +134,13 @@ export async function createDb() {
       const profile = await db.addProfile({ ...p, email, user_id: who.sub });
       return { ...who, id: profile.id, profile };
     },
+    /** Insert a zone as the SQL editor does. `by` is the creator (a person from the cast). */
+    async addZone({ by, name = 'Office', lat = 13.0827, lng = 80.2707, radius_m = 150, scope = 'everyone', active = true } = {}) {
+      return (await db.sql(
+        `insert into public.zones (name, lat, lng, radius_m, scope, active, created_by) values ($1,$2,$3,$4,$5,$6,$7) returning *`,
+        [name, lat, lng, radius_m, scope, active, by.id],
+      ))[0];
+    },
     /** The schema's own "today" (private.today(), Asia/Kolkata) as 'YYYY-MM-DD', so tests and schema cannot drift. */
     async today() {
       return (await db.sql(`select private.today()::text as d`))[0].d;
@@ -212,6 +219,17 @@ export async function denied(promise) {
 
 /** One save_day row. `status` null means delete. */
 export const row = (who, status, note = null) => ({ employee_id: who.id, status, note });
+
+// ---- places ----------------------------------------------------------------------------------------------
+
+/** A made-up office. Offsets below are exact on the haversine sphere (R = 6371008.8 m) the schema uses. */
+export const HQ = { lat: 13.0827, lng: 80.2707 };
+const R = 6371008.8;
+const deg = (rad) => (rad * 180) / Math.PI;
+/** The point m metres north of p. */
+export const north = (p, m) => ({ lat: p.lat + deg(m / R), lng: p.lng });
+/** The point m metres east of p (exact enough: the error at 2 km is far below a millimetre). */
+export const east = (p, m) => ({ lat: p.lat, lng: p.lng + deg(m / (R * Math.cos((p.lat * Math.PI) / 180))) });
 
 // ---- dates ------------------------------------------------------------------------------------------------
 

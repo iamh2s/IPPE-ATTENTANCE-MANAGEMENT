@@ -32,7 +32,7 @@ Rules for every agent:
 - Supabase JS pinned: `import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm'`
 - `js/config.js` exports `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the anon or publishable key, public by design).
 - Tests: Node 26 built-in runner, `npm test` = `node --test`. `package.json` has `"type": "module"`.
-- Dates are always `'YYYY-MM-DD'` strings. "Today" in the UI = local date: `new Date().toLocaleDateString('en-CA')`. "Today" in the database = `(now() at time zone 'Asia/Kolkata')::date`, one constant at the top of `schema.sql` (Supabase runs in UTC).
+- Dates are always `'YYYY-MM-DD'` strings. "Today" in the UI = the India date (`today()` in `js/dom.js`, `indiaDate` in `js/hours.js`), not the device date. "Today" in the database = `(now() at time zone 'Asia/Kolkata')::date`, one constant at the top of `schema.sql` (Supabase runs in UTC).
 - Naming: snake_case for all DB columns, RPC names, RPC args and JSON fields.
 
 ## 3. Roles
@@ -58,6 +58,8 @@ profiles
   role           text not null default 'employee' check (role in ('hr','supervisor','employee'))
   supervisor_id  uuid null references profiles(id)
   wfh_eligible   boolean not null default false
+  doj            date null                 -- date of joining, 1950-01-01 .. today + 365 days
+  phone          text null                 -- 5..20 chars of digits and + ( ) - space, 5..15 digits in all
   active         boolean not null default true
   created_at     timestamptz not null default now()
 
@@ -79,11 +81,54 @@ attendance
   updated_at     timestamptz not null default now()
   unique (employee_id, att_date)
 
+checkins                  -- written only by the check-in RPCs, with the server clock
+  id             bigint generated always as identity pk
+  employee_id    uuid not null references profiles(id)
+  att_date       date not null             -- India date (private.today()) of the check-in
+  check_in       timestamptz not null default now()
+  lunch_start    timestamptz null          -- >= check_in
+  lunch_end      timestamptz null          -- >= lunch_start; needs lunch_start
+  check_out      timestamptz null          -- >= check_in and >= lunch_end; needs a finished lunch if one started
+  unique (employee_id, att_date)
+  -- step B (zones), as the screens use them; supabase/schema.sql is the source if it differs:
+  in_zone_id     bigint null references zones(id)   -- the zone the person checked in from (nearest one they were inside)
+  auto_out       boolean not null default false   -- check_out was set by the server because the person left the zone: no overtime
+  last_inside_at timestamptz null   -- last time a position was inside an applicable zone (check_in, ping_location)
+  -- Positions (lat, lng, accuracy) are compared and thrown away: no table, log or audit row ever holds one.
+  first_out_at   timestamptz null   -- first position outside since the last one inside; null when inside
+
+zones                     -- written only by upsert_zone; read through get_zones. No direct access.
+  id             bigint generated always as identity pk
+  name           text not null             -- trimmed, 1..60 characters
+  lat            double precision not null -- -90..90
+  lng            double precision not null -- -180..180
+  radius_m       int not null default 150  -- 100..2000
+  scope          text not null             -- 'everyone' (made by HR) | 'team' (made by a supervisor)
+  active         boolean not null default true
+  created_by     uuid not null references profiles(id)
+  created_at     timestamptz not null default now()
+  -- A zone applies to a person when it is active and scope = 'everyone', or scope = 'team' and created_by is that person's
+  -- supervisor_id (the supervisor must still be an active supervisor). So a supervisor's own zones never apply to the supervisor.
+  -- Distance = haversine, R = 6371008.8 m. Inside = distance <= radius_m.
+
+correction_requests         -- "fix my times"; written only by the correction RPCs. No direct access.
+  id             bigint generated always as identity pk
+  employee_id    uuid not null references profiles(id)
+  att_date       date not null
+  field          text not null             -- 'check_in' | 'lunch_start' | 'lunch_end' | 'check_out'
+  new_time       timestamptz not null      -- the requested time (the person types India time; stored as an instant)
+  reason         text not null             -- trimmed, 1..300 characters
+  status         text not null default 'pending'   -- 'pending' | 'approved' | 'rejected'
+  decided_by     uuid null references profiles(id) -- null until decided
+  decided_at     timestamptz null
+  created_at     timestamptz not null default now()
+  -- At most one pending request per (employee_id, att_date, field).
+
 attendance_audit          -- append-only, written only by triggers and RPCs
   id             bigint generated always as identity pk
   changed_at     timestamptz not null default now()
   changed_by     uuid null references profiles(id)   -- null = SQL editor / service role
-  action         text not null check (action in ('insert','update','delete','role_change','team_change','profile_change','active_change','code_change','link'))
+  action         text not null check (action in ('insert','update','delete','role_change','team_change','profile_change','active_change','code_change','link','zone_change','checkin_change'))
   employee_id    uuid null references profiles(id)
   att_date       date null
   old_value      text null                 -- e.g. 'P' or 'P: note text'
@@ -114,7 +159,7 @@ Private schema `private` (not exposed by the API): rate-limit log and helper fun
 |---|---|
 | `profiles` | Visibility rule (section 3). Column `user_id` may be hidden. |
 | `status_codes` | Any active, linked user. |
-| `attendance`, `attendance_audit` | **No direct access.** Use the RPCs below. |
+| `attendance`, `attendance_audit`, `checkins`, `zones`, `correction_requests` | **No direct access.** Use the RPCs below. |
 
 All direct INSERT/UPDATE/DELETE from `anon` and `authenticated` are revoked on every table. RLS is enabled on every table as a second lock.
 
@@ -128,8 +173,17 @@ All RPCs: `SECURITY DEFINER`, `set search_path = ''`, fully qualified names, `EX
 | `link_profile` | none | profile JSON (section 7) | signed-in | Only Google users (`auth.jwt()->'app_metadata'->>'provider' = 'google'`). If a profile has `user_id = auth.uid()`: return it (`inactive` if not active). Else link the active profile whose `email` equals the lowercased email of the caller's **Google identity** (`auth.identities`, provider `google`, `identity_data.email_verified` true; never the JWT `email` claim) and `user_id is null`; audit `link` with the email and the Auth user id; return it. Else `not_registered`. Call on every app load. Limit: 10 calls per user per minute (section 9). |
 | `get_attendance` | `p_from date, p_to date, p_employee uuid default null` | JSON array of attendance rows, ordered by `att_date, employee_id` | all roles | Visibility rule. `p_employee` filters (must be visible, else `forbidden`). `p_to >= p_from`, span ≤ 366 days, else `range_too_large`. |
 | `get_comp_off` | `p_employee uuid default null` | JSON array `[{employee_id, earned, used, balance}]` | all roles | All-time, visibility rule. Earned = Sundays with `present_value > 0`. Used = rows whose code `is_comp_off`. Same rule as `compOffBalance` in JS. |
+| `check_in` | `p_lat double precision default null, p_lng double precision default null, p_accuracy double precision default null` (metres) | today's row `{employee_id, att_date, check_in, lunch_start, lunch_end, check_out, in_zone_id, auto_out, last_inside_at, first_out_at, zone_name}` | all roles, for themselves | Server clock, India day. `already_checked_in` if the day has a row. **If a zone applies** to the caller (see `zones`): position missing, outside the globe or `p_accuracy` null, negative or over 150 → `location_unclear`; not inside any applicable zone → `out_of_zone` and **nothing is written**; inside → the nearest such zone is stored in `in_zone_id`, `last_inside_at = now()`. People with `wfh_eligible` are never refused: inside an applicable zone they get `P`, outside or with no usable position `WFH`. **If no zone applies**: allowed with `P`, no position needed (a call with no arguments works). `P` (or `WFH`) is marked unless the day already has a mark or it is a Sunday (times only). "Sunday" is the India date of the check-in (a check-in at 00:01 India time on Sunday is a Sunday even though it is still Saturday in UTC), never the UTC date. Counts as a write. |
+| `ping_location` | `p_lat, p_lng, p_accuracy` (as above, all default null) | today's row, as `check_in` returns it, plus `zone_name` and `inside` (true or false only when THIS ping was judged against the zones and the check-in was inside a zone, so an automatic check-out is possible; `null` for `wfh_eligible` people, when no zone applies, during lunch, after check-out and for a check-in made outside any zone) | all roles, for themselves | The app calls it now and then while the day is open. `not_checked_in` without a row today. Returned unchanged when already checked out, while lunch runs, for `wfh_eligible` people, or when no zone applies. Bad position → `location_unclear`, nothing changed. Inside → `last_inside_at = now()`, `first_out_at = null`. Outside the first time → `first_out_at = now()`; outside again 60 s or more later → `check_out = greatest(coalesce(last_inside_at, check_in), coalesce(lunch_end, check_in))`, `auto_out = true` (never later than the last time they were seen inside). The automatic check-out only happens for a check-in made inside a zone (`in_zone_id` set): a check-in when no zone applied, or a work-from-home one, is never checked out this way. Counts as a write. |
+| `get_zones` | none | JSON array of zones (section 7), ordered by `id` | hr, supervisor | HR: every zone. Supervisor: the 'everyone' zones plus their own. Employee: `forbidden`. Counts as a read. |
+| `upsert_zone` | `p jsonb` | the zone (section 7) | hr, supervisor | Fields: `id` (omit to create), `name`, `lat`, `lng`, `radius_m`, `active`. Keys left out keep their value (a new zone needs name, lat, lng). The scope comes from the role and never changes: HR creates 'everyone' zones and may edit any zone, a supervisor creates 'team' zones and may edit only their own team zones, and so does anyone who made an 'everyone' zone and is no longer HR (`forbidden` otherwise, also when `scope` is sent and differs). Employees: `forbidden`. Bad input or unknown id → `invalid_input`. Audit `zone_change` (new value: `{id, name, changed}`, old value: the changed fields before; nothing for a no-op). |
+| `request_correction` | `p jsonb` = `{att_date 'YYYY-MM-DD', field, time 'HH:MM', reason}` | the request (section 7), `status` 'pending' | all roles, for themselves | Always for the caller's own day, from today back to 31 days ago (older, future, or a time that has not happened yet → `invalid_input`). `field` is `check_in`, `lunch_start`, `lunch_end` or `check_out`; `time` is India time on that date. A day with no check-in row is allowed (a forgotten check-in). `reason` 1..300 characters after trimming. A second pending request for the same day and field → `duplicate`. Counts as a write. |
+| `get_corrections` | `p_status text default 'pending'` (`pending`, `approved`, `rejected` or `all`), `p_mine boolean default false` (true: only the caller's own requests, filtered by `p_status` as usual; one function, calls with only `p_status` still work) | JSON array of requests (section 7), newest first, at most 1000 | all roles | Employees: their own. Supervisors: their team's and their own. HR: all. `can_decide` is false for a supervisor on a request older than today − 7 (HR's to decide), for HR on one older than today − 31, and for a supervisor on a person who is now HR. Other `p_status` → `invalid_input`. Counts as a read. |
+| `decide_correction` | `p_id bigint, p_approve boolean` | the request, now decided | hr, supervisor | A supervisor decides, approves or rejects, only requests of their team **whose `att_date` is today − 7 to today** (the window `save_day` gives them; older → `date_locked`, nothing changes); HR decides requests only within today − 31 to today (older → `date_locked`); a person who is HR is never on a supervisor's team; approving for a deactivated person is `invalid_input` (rejecting works); nobody decides their own request (`forbidden`). The order of checks is `forbidden`, then `date_locked`, then `already_decided`. Not pending any more → `already_decided`. **Approve** writes `new_time` into that day's `checkins` row (`check_in` on a day with no row creates it; any other field needs the row). The result must keep the table's time order (`lunch_start >= check_in`, `lunch_end >= lunch_start`, `check_out >= lunch_end`, no check-out while lunch runs), else `invalid_input` and nothing changes. An approved `check_out` sets `auto_out = false`. An approved `check_in` also marks `P` for that person and day (`marked_by` = the decider, audited as an ordinary mark) unless the day already has a mark (it stays) or the India date is a Sunday (nothing is marked, as in `check_in`); other fields and rejections mark nothing. Audit `checkin_change` (old value `{field, time}`, new value `{field, time, request}`, times in UTC). **Reject** changes no time. Counts as a write. |
+| `start_lunch`, `end_lunch`, `check_out` | none | today's row | all roles, for themselves | Server clock. `not_checked_in` before check-in; `already_checked_out` after check-out (`start_lunch`, `check_out`); `end_lunch` after check-out is `not_on_lunch`, not `already_checked_out`; **after 00:00 India time** there is no row for the new day yet, so `start_lunch`, `end_lunch` and `check_out` all give `not_checked_in` and the old day stays open ("Missed check-out"); `start_lunch` once a day (`lunch_taken`); `start_lunch` and `end_lunch` also clear `first_out_at`, so the 60 s wait of `ping_location` starts again after lunch; `end_lunch` needs a running lunch (`not_on_lunch`); `check_out` while lunch runs: `lunch_running`. Write budget. |
+| `get_checkins` | `p_from date, p_to date, p_employee uuid default null` | JSON array of `{employee_id, att_date, check_in, lunch_start, lunch_end, check_out, auto_out}`, ordered by `att_date, employee_id` | all roles | Same visibility, range and read budget as `get_attendance`. Zone ids and position timing are not included. |
 | `save_day` | `p_date date, p_rows jsonb` | `{"saved": n, "deleted": m}` | hr, supervisor | `p_rows = [{employee_id, status, note}]`, 1..500 rows (`too_many_rows`). Upsert on `(employee_id, att_date)`, so retries are safe (idempotent). `status: null` = delete (HR only). Code must exist and be active (`unknown_code`). WFH only if employee `wfh_eligible` (`wfh_not_allowed`); supervisors may never set WFH (`forbidden`). Supervisor: only own team, never self (`forbidden`). Target employee must be active (`invalid_input`). `p_date` within today ± 366 days (`invalid_input`); supervisors only today − 7 to today (`date_locked`). Sets `marked_by`, `updated_at`. Audit via trigger. |
-| `upsert_employee` | `p jsonb` | profile JSON | hr | Fields: `id` (omit to create), `email`, `full_name`, `emp_code`, `department`, `wfh_eligible`. Never touches `role`, `supervisor_id`, `active`, `user_id`. Email change on a linked profile resets `user_id` to null. Validation → `invalid_input`, duplicate email/code → `duplicate`. Audit `profile_change`. |
+| `upsert_employee` | `p jsonb` | profile JSON | hr | Fields: `id` (omit to create), `email`, `full_name`, `emp_code`, `department`, `wfh_eligible`, `doj` (ISO `yyyy-mm-dd` only), `phone`. For `doj` and `phone`, `''` clears the value and leaving the key out keeps it. Never touches `role`, `supervisor_id`, `active`, `user_id`. Email change on a linked profile resets `user_id` to null. Validation → `invalid_input`, duplicate email/code → `duplicate`. Audit `profile_change`. |
 | `set_active` | `p_profile uuid, p_active boolean` | void | hr | Soft delete/restore. `last_hr` if it would leave zero active HR. Audit `active_change`. |
 | `set_role` | `p_profile uuid, p_role text` | void | hr | `last_hr` guard. Audit `role_change` (old/new role). Team links stay but only count while the role is `supervisor`. |
 | `set_supervisor` | `p_employee uuid, p_supervisor uuid` (null clears) | void | hr | `p_supervisor` must be an active `supervisor` and not the employee; the employee must not be `hr`; two supervisors may not be on each other's team (`invalid_input`). Audit `team_change`. |
@@ -143,11 +197,26 @@ JSON is returned as one `jsonb` value (not `setof`), so the API's 1000-row cap n
 ```jsonc
 // profile
 { "id": "uuid", "email": "a@gmail.com", "full_name": "A", "emp_code": "E001", "department": "Site A",
-  "role": "employee", "supervisor_id": null, "wfh_eligible": false, "active": true }
+  "role": "employee", "supervisor_id": null, "wfh_eligible": false, "active": true,
+  "doj": "2024-08-01", "phone": "+91 98765 43210" }   // doj and phone may be null
+// A supervisor sees doj and phone of their own team, an employee only their own, HR everyone (same rule as the rest of the profile).
 
 // attendance row
 { "employee_id": "uuid", "att_date": "2026-12-14", "status": "P", "note": null,
   "marked_by": "uuid", "updated_at": "2026-12-14T10:00:00+00:00" }
+
+// zone (get_zones, upsert_zone)
+{ "id": 1, "name": "Head office", "lat": 13.0827, "lng": 80.2707, "radius_m": 150, "scope": "everyone",
+  "active": true, "created_by": "uuid", "created_by_name": "Hana HR", "can_edit": true }
+
+// check-in row (check_in, ping_location, start_lunch, end_lunch, check_out; zone_name is only in check_in and ping_location)
+{ "employee_id": "uuid", "att_date": "2026-12-16", "check_in": "2026-12-16T04:00:00+00:00", "lunch_start": null, "lunch_end": null,
+  "check_out": null, "in_zone_id": 1, "auto_out": false, "last_inside_at": "2026-12-16T04:00:00+00:00", "first_out_at": null, "zone_name": "Head office" }
+
+// correction request (request_correction, get_corrections, decide_correction)
+{ "id": 7, "employee_id": "uuid", "full_name": "Eve One", "att_date": "2026-12-16", "field": "check_in",
+  "new_time": "2026-12-16T03:30:00+00:00", "reason": "Phone died", "status": "pending", "decided_by_name": null,
+  "decided_at": null, "created_at": "...", "can_decide": true }   // can_decide: pending, not the caller's own, and the caller is HR or the person's supervisor
 
 // audit row
 { "id": 1, "changed_at": "...", "changed_by": "uuid", "action": "update", "employee_id": "uuid",
@@ -170,12 +239,22 @@ RPCs fail with `raise exception '<code>'`. The frontend reads `error.message` an
 | `last_hr` | Would leave zero active HR | "At least one HR must stay active." |
 | `unknown_code` | Status code missing or inactive | "Unknown status code." |
 | `duplicate` | Email or employee code already used | "Email or employee code already exists." |
-| `date_locked` | Supervisor marking outside today − 7 to today | "Supervisors can only mark the last 7 days. Ask HR for older dates." |
-| `invalid_input` | Anything else failing validation | "Invalid input." |
+| `date_locked` | Supervisor marking outside today − 7 to today (`save_day`), or deciding a correction request for a day outside it (`decide_correction`; for HR the window is today − 31 to today) | "Supervisors can only mark the last 7 days. Ask HR for older dates." |
+| `out_of_zone` | `check_in` from outside every zone that applies to the caller | "You are not at a place where check-in is allowed." |
+| `location_unclear` | A zone applies but the position is missing or its accuracy is worse than 150 m | "Your location is not clear. Turn on location, go outside or near a window, and try again." |
+| `captcha_failed` | The sign-in human check (Turnstile) was not accepted | "The security check was not accepted. Please try again." |
+| `already_decided` | `decide_correction` on a request that is no longer pending | "Someone has already decided this request." |
+| `already_checked_in` | `check_in` twice on one India day | "You have already checked in today." |
+| `not_checked_in` | Lunch or check-out with no row for today's India day: before check-in, or after 00:00 India time while yesterday's day is still open (it stays "Missed check-out") | "Check in first." |
+| `already_checked_out` | `check_out` or `start_lunch` after check-out (`end_lunch` after check-out is `not_on_lunch`) | "You have already checked out today." |
+| `lunch_taken` | A second `start_lunch` | "You have already taken your lunch today." |
+| `not_on_lunch` | `end_lunch` without a running lunch | "Your lunch has not started." |
+| `lunch_running` | `check_out` while lunch is running | "End your lunch first." |
+| `invalid_input` | Anything else failing validation. **Free text is plain text**: the `save_day` note, the `request_correction` reason and the `upsert_zone` name are refused if they contain a control character (U+0001–U+001F, U+007F–U+009F, so no newline or tab) or an invisible or direction character (U+061C, U+200B, U+200E–U+200F, U+2028–U+202E, U+2060–U+2064, U+2066–U+206F, U+FEFF, U+FFF9–U+FFFB, U+E0000–U+E007F); nothing is written. ZWNJ and ZWJ (U+200C, U+200D) are allowed because Hindi and Malayalam keyboards insert them. `save_day` checks a note only when it differs from the stored note for that person and day. Tamil, Hindi and other ordinary text is allowed. | "Invalid input." |
 
 ## 9. Rate limits
 
-- All write RPCs together: 30 calls per user per minute. All read RPCs together (`get_attendance`, `get_comp_off`, `get_audit`): 60 per user per minute. `link_profile` (sign-in, on every app load): 10 per user per minute, a budget of its own, so reloading the page never uses up the read or write budget. Counted per user and class under a per-user advisory lock, so parallel calls cannot slip past. Over the limit: `rate_limited`.
+- All write RPCs together (including `check_in`, `ping_location`, `upsert_zone`, `request_correction`, `decide_correction`): 30 calls per user per minute. All read RPCs together (`get_attendance`, `get_comp_off`, `get_checkins`, `get_zones`, `get_corrections`, `get_audit`): 60 per user per minute. `link_profile` (sign-in, on every app load): 10 per user per minute, a budget of its own, so reloading the page never uses up the read or write budget. Counted per user and class under a per-user advisory lock, so parallel calls cannot slip past. Over the limit: `rate_limited`.
 - `link_profile` checks its limit before it looks up any profile, so a blocked caller learns nothing else. A call that fails (`not_registered`, `inactive`) is not counted, because its count rolls back with the error. That is harmless: a caller can only ever ask about their own verified Google address, and Supabase Auth limits sign-ins.
 - Login attempts: Supabase Auth built-in limits.
 - UI: each export button is disabled for 10 s after use.
@@ -198,14 +277,24 @@ The download adds a UTF-8 BOM (`﻿`) so Excel shows names correctly; `toCsv` it
 
 | Section | employee | supervisor | hr |
 |---|---|---|---|
-| My attendance: month picker, own rows, `summarizeMonth`, month comp-off, all-time balance from `get_comp_off`, CSV + PDF | yes | yes | yes |
+| My attendance: month picker, own rows, `summarizeMonth`, month comp-off, all-time balance from `get_comp_off`, Excel + CSV + PDF. Columns: Date, Day, Status, In, Lunch out, Lunch in, Out, Hours, Note. Times show in India time. Late = the India clock minute is after 09:15 (09:16:00 or later). Hours = (check-out − check-in − lunch), rounded down once. Under Hours, notes from `dayNotes` (js/hours.js), the same wording as the dashboard card: "Short by …", "Overtime …", "No lunch taken", "Lunch … over", "Auto check-out, no overtime", "Missed check-out". Excel and CSV add Hours worked and Late days from `get_checkins` | yes | yes | yes |
+| Dashboard check-in card: Check in, Start lunch, End lunch, Check out for myself. Shows the times (India time), Late at 09:16 or later (the minute shown decides), net hours (check-in to check-out minus the lunch taken), Short under 8 h, Overtime over 8 h. Display only (`js/hours.js`): nothing changes a status. | yes | yes | yes |
+| Today card (dashboard, below the check-in card): who has not checked in today, for my team (supervisor) or everyone (HR). Counts (`.key-list`), then one `<details>` per state, shown in this order: In, On lunch, Out, Auto-out (left the zone), On leave, Permission (part day), On duty, WFH, Holiday, Marked present, Marked absent, then any other code as "Marked: CODE", then Not checked in; only Not checked in is open by default; empty states are not shown. A check-in row decides first (auto-out, out, on lunch, in), then the day's mark, then Holiday on a Sunday, else Not checked in. Refreshes every 60 s while the page is visible and the dashboard is on screen; stops when the page is hidden and loads once when it is visible again. The dashboard Refresh button and a check-in refresh it. Two reads per refresh (`get_attendance`, `get_checkins` for today), none for an employee. A timer, check-in or tab-return refresh never changes the message line: on failure the card keeps the last numbers and shows a note inside the card. A refresh that overlaps a running one is dropped. | no | yes | yes |
 | Mark attendance: date picker, grid of employees (supervisor: own team, no WFH option; HR: all active, filter by department and search). Blank Sunday rows prefill HOL. "Mark all P" fills blanks only. Save sends changed rows only. | no | yes | yes |
-| Reports: month + employee/department filter, per-employee counts, present total, comp-off balance, CSV + PDF | no | no | yes |
-| People: add/edit, activate/deactivate, role, supervisor, WFH flag, CSV | no | no | yes |
+| Reports: month + employee/department filter, per-employee counts, present total, Hours worked and Late days (from `get_checkins`, on screen and in Excel + CSV), comp-off balance, Excel + CSV + PDF | no | no | yes |
+| People: add/edit (incl. date of joining and phone), activate/deactivate, role, supervisor, WFH flag, CSV | no | no | yes |
 | Status codes: add/edit/deactivate | no | no | yes |
+| Fix my times (in My attendance): a form (day in the last 31 days, which time, the correct time as HH:MM India time and not later than now, reason as a one-line text input of 1 to 300 characters, plain text: refuses U+0001–U+001F, U+007F–U+009F, U+061C, U+200B, U+200E–U+200F, U+2028–U+202E, U+2060–U+2064, U+2066–U+206F, U+FEFF, U+FFF9–U+FFFB and U+E0000–U+E007F, exactly as the server does (U+200C and U+200D pass); Tamil and emoji pass; with a "no medical details" hint next to it) and a list of my own requests with their status (Waiting, Approved, Rejected). A "Fix" button on each of those days fills the day. RPCs `request_correction({p: {att_date, field, time, reason}})`, `get_corrections({p_status: 'all'})` (the page keeps its own rows). `duplicate` and `invalid_input` have their own texts on this form ("Use plain text, 1 to 300 characters" among them). A request changes nothing until it is approved | yes | yes | yes |
+| Requests: Waiting / Approved / Rejected list (Person, Day, Change, Reason, Asked on, Status) with Approve and Reject on rows where `can_decide` is true. RPCs `get_corrections({p_status})`, `decide_correction({p_id, p_approve})`. Times show in India time. After a decision the list reloads (also after `already_decided`, which keeps its message); approving a check-in also marks the Dashboard's numbers stale. `invalid_input` on Approve means the time does not fit the day's other times | no | yes (own team) | yes |
+| Zones: list (Name, Radius, Applies to, Status, Made by) and an add/edit form (name, latitude, longitude, radius 100 to 2000 m, active). "Use my current location" fills the position from the device and refuses a fix worse than 150 m. Rows with `can_edit = false` are read-only. RPCs `get_zones`, `upsert_zone` (one argument `p`) | no | yes (the "everyone" zones and own) | yes (all) |
 | Audit log: date range + employee filter, newest first, paginated, CSV | no | no | yes |
 
+- "Today" everywhere in the page is the India date (`indiaDate` in js/hours.js, `today()` in js/dom.js), whatever zone the device is set to.
+- Check-in card: after each successful action both buttons are inert for 1.5 s (a double tap must not run the next step), the status line states the result ("Checked out at 17:30. Worked 7 h 30 min."), the Dashboard re-reads its numbers, and focus moves to the card heading when the pressed button hides. A refused action or a return to the page re-reads today's row without clearing the message.
+- Check-in card and zones: Check in first gets the position (`getCurrentPosition`, high accuracy, 15 s, no cached fix) and sends `check_in({p_lat, p_lng, p_accuracy})`; with no position the three values are null and the server decides. The card shows "Inside <zone_name>" when the answer has one. While checked in, not on lunch and with the page visible, `ping_location` goes out every 2 minutes (at once when the page first shows after a load, and again at once when the page becomes visible again). Pings pause while lunch runs. An answer with `auto_out = true` shows "You left the zone at HH:MM and were checked out." An auto check-out counts no overtime and shows "Auto" next to the Out time in My attendance. Location problems during pings only change a small note. Errors `out_of_zone` and `location_unclear` have their own texts. The page sends `Permissions-Policy: geolocation=(self)` (`_headers`).
 - PDF = `window.print()` with `@media print` showing only the active section.
+- Excel (`js/grid.js` + `js/xlsx.js`, no library): one sheet in the "Book1" layout. A merged title row, then S.No, Employee Code, Employee Name, Department, DOJ (`dd.mm.yyyy`), Phone No, one column per day (Sundays shaded), one column per status code (zero-use codes kept), Present days, Days marked, Hours worked, Late days, Comp-off balance, and for My attendance a Notes column. Hours worked is the sum of each day's net minutes (`netMinutes` in `js/hours.js`: check-in to check-out less the lunch taken), as a decimal number of hours to 2 places; a day with no check-out counts no hours. Late days counts check-ins at 09:16 or later India time (`isLate`; the minute shown decides, so 09:15:59 is on time), including days with no check-out, but only on working days: a late check-in on a Sunday, or on a day marked HL or PERM, is not counted (`lateDays` in `js/hours.js`; a default HR confirms). Overtime is not in these totals. Both come from one `get_checkins` call for the month. HR's report passes those rows to `buildGrid`. My attendance adds the two columns only once `js/my.js` passes its own check-in rows to `buildGrid` as `checkins` (done). Cells are coloured by the code's family (`family()` in `js/dom.js`), a legend of codes follows the people, and no cell is ever a formula. Phone is stored as text. File names `report-YYYY-MM.xlsx` (HR) and `attendance-YYYY-MM.xlsx` (My attendance).
+- CSV keeps the same order (including Hours worked and Late days) but has no Phone No and ends with a `Month` column. It still goes through `toCsv` (formula guard, UTF-8 BOM) and `download()` in `js/dom.js`.
 - Untrusted text (names, notes, emails, audit values) is rendered with `textContent` only. Never `innerHTML` with data.
 - Mobile-first: supervisors mark attendance on phones at the site.
 - Accessible: labels on every control, keyboard navigable, visible focus, `aria-live` for save/error messages, table headers.
@@ -260,7 +349,7 @@ Owners:
 The only dependency is the npm package `postgres` (postgres.js, no dependencies of its own), pinned in `package.json`. The encryption uses `node:crypto` and `node:zlib` only.
 
 - **Role `backup_reader`** (created by `schema.sql`):
-  - NOLOGIN and BYPASSRLS, with USAGE on `public` and SELECT on exactly the four data tables. It has no other right: no writes, no RPCs, no `private`, no `auth`.
+  - NOLOGIN and BYPASSRLS, with USAGE on `public` and SELECT on exactly the seven tables in `TABLES` in `scripts/backup/lib.mjs` (`profiles`, `status_codes`, `attendance`, `zones`, `checkins`, `correction_requests`, `attendance_audit`). It has no other right: no writes, no RPCs, no `private`, no `auth`.
   - The owner enables it once in the SQL editor with `alter role backup_reader login password '…'`. The password is never in git, and re-running `schema.sql` keeps it.
 - **Keys, made once by the owner:** `node scripts/backup/keygen.mjs [folder]`. It needs only Node, not `npm ci`.
   - It asks twice, without echo, for a passphrase of at least 16 characters. Generate it in a password manager; a passphrase you make up yourself is not enough, because the key file's own encryption is cheap to attack.
@@ -279,28 +368,31 @@ The only dependency is the npm package `postgres` (postgres.js, no dependencies 
 - **Export** (`node scripts/backup/export.mjs`):
   - **Connection:** it reads one variable, `BACKUP_DB_URL`: `backup_reader`'s session-pooler URL, from the backup repo's secret. TLS is always on, whatever the URL says.
   - **Key:** it loads `backup-public-key.pem` from its own folder, never from the current directory, and checks it before it connects.
-  - **Snapshot:** it reads the four tables and `manifest.csv` (`table,row_count`) from one repeatable-read snapshot into memory, and adds `VERSION.txt` (format, UTC time, and `CODE_REF`: the pinned commit of this repo that ran, not the backup repo's own `GITHUB_SHA`). It stops if its role is still subject to RLS, because a partial backup would look complete. Before commit it checks that the transaction is still repeatable read and read only; a silent reconnect would otherwise mix files from different moments.
+  - **Snapshot:** it reads every table in `TABLES` in `scripts/backup/lib.mjs` (today `profiles`, `status_codes`, `attendance`, `zones`, `checkins`, `correction_requests` and `attendance_audit`) and `manifest.csv` (`table,row_count`) from one repeatable-read snapshot into memory, and adds `VERSION.txt` (format, UTC time, and `CODE_REF`: the pinned commit of this repo that ran, not the backup repo's own `GITHUB_SHA`). It stops if its role is still subject to RLS, because a partial backup would look complete. It also stops if `public` has a base table it does not save, read from `pg_catalog` (which also lists tables `backup_reader` can't read), so pinned code never quietly leaves out a table a later release added. Before commit it checks that the transaction is still repeatable read and read only; a silent reconnect would otherwise mix files from different moments.
   - **Output:** it writes exactly one file, `ippe-attendance-YYYY-MM-DD.bin` (UTC date). No plaintext ever touches the disk, and it never overwrites a file.
-  - **Exit:** on success it prints nothing and exits 0. On failure it exits 1, writes no file, and prints one line to stderr, for example `export failed at connect (ECONNREFUSED)`. That line has the step and an error code only, never the URL, host, user, password or data.
+  - **Exit:** on success it prints nothing and exits 0. On failure it exits 1, writes no file, and prints one line to stderr, for example `export failed at connect (ECONNREFUSED)`. That line has the step and an error code only, never the URL, host, user, password or data. The one exception names tables: `export failed at table check: The database has tables this backup does not save: <names>. Update CODE_REF to a release that backs them up.`
+  - **Release step when tables are added:** (1) let the nightly backup run green before the schema is applied, which is the fresh copy; (2) apply `schema.sql`; (3) the same day, move `CODE_REF` in the private backup repo to this release's commit; (4) run the workflow by hand; (5) check that the new manifest lists every table in `TABLES` (7 now). The export code at the old pin silently backs up only the old tables, and the new export code can't run before the schema is applied.
 - **The file (`seal.mjs`):**
   - The contents are `gzip(JSON {format: 'ippe-backup-1', files: {name: utf8 text}})`, encrypted with AES-256-GCM under a random 32-byte key and a random 12-byte IV.
   - The key is wrapped with RSA-OAEP (SHA-256) for the public key.
   - Layout: magic `IPPEBKUP`, version byte 1, wrapped-key length (2 bytes), wrapped key, IV, 16-byte tag, ciphertext. The GCM additional data is every byte before the tag.
   - Any changed byte makes the restore fail. That catches damage, not forgery: anyone with the public key who can write to the backup repo's releases can make a valid file. The restore confirmation below is the check against that.
+- **Viewer:** `node scripts/backup/view.mjs <file.bin> --key <key.pem> --out <new folder>` (Node built-ins, `seal.mjs` and `prompt.mjs` only; no database, no network) asks for the passphrase, decrypts and checks every file, and only then writes each CSV with a UTF-8 BOM and a `'` before any cell that starts with `=`, `+`, `-`, `@`, a tab or a CR (or the full-width `＝＋－＠`), plus `VERSION.txt`, into a new or empty folder outside the repo and OneDrive. It prints the rows it actually wrote per table, with a warning for any table whose count differs from `manifest.csv`, and the lines to delete the folder: `Remove-Item` for PowerShell (every quote character doubled, curly ones too) and `rmdir /s /q` for Command Prompt, or a note instead when the path holds a character cmd reads specially.
 - **Restore:**
   1. Create a new Supabase project.
-  2. Paste `supabase/schema.sql` into its SQL editor and run it. Don't run `first_hr.sql`: the backup holds the HR profiles.
+  2. Paste `supabase/schema.sql` as it was at the code commit the backup names (`git_commit` in `VERSION.txt`; the restore summary shows it) into its SQL editor and run it. Run the restore (step 4) from a checkout of that same commit too: today's restore expects today's tables and columns exactly, and an older backup may lack some. Don't run `first_hr.sql`: the backup holds the HR profiles.
   3. Download the `.bin` file from a release in the backup repo.
   4. In the repo folder, after `npm ci --ignore-scripts`, set `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE` for the new project's `postgres` user. Then run `node scripts/backup/restore.mjs <file.bin> --key <ippe-backup-private-key.pem> [--force]`.
      - It asks for the key's passphrase, then decrypts and checks the file in memory before it connects.
      - It shows the backup's date, the code commit (`git_commit` in `VERSION.txt`), the row count per table and the emails of the HR profiles, then asks you to type `yes`. Check them against what you expect: an unknown HR email or odd counts mean a planted backup. Anything but `yes` stops it, with nothing written and no connection made.
      - It also asks for the database password, unless `PGPASSWORD` is set.
+  5. Run today's `supabase/schema.sql` (additive and safe to re-run) to bring the restored database up to the current code.
 
   The restore:
   - runs as one transaction;
-  - before each table's COPY, checks that the CSV header names the table's columns in order, and otherwise stops with `the backup's columns for <table> don't match this database; use schema.sql from the commit the summary shows`;
+  - before each table's COPY, checks that the CSV header names the table's columns in order, and otherwise stops with `the backup's columns for <table> don't match this database; use schema.sql and restore.mjs from the commit the summary shows, then run today's schema.sql`;
   - fails with the database's message when the server refuses the COPY data, instead of waiting;
-  - refuses a database that already has profiles, attendance or audit rows, unless you pass `--force`, which replaces those rows;
+  - refuses a database that already has profiles, attendance, check-in or audit rows, unless you pass `--force`, which replaces those rows;
   - always replaces `status_codes` with the backup's;
   - sets `profiles.user_id` to null, so everyone re-links on their next Google sign-in through `link_profile`;
   - writes no audit rows;

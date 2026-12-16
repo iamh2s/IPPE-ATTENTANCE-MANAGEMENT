@@ -28,7 +28,7 @@ export async function loadCodes() {
 
 export async function loadProfiles() {
   state.profiles = unwrap(
-    await sb.from('profiles').select('id,email,full_name,emp_code,department,role,supervisor_id,wfh_eligible,active').order('full_name'),
+    await sb.from('profiles').select('id,email,full_name,emp_code,department,doj,phone,role,supervisor_id,wfh_eligible,active').order('full_name'),
   );
   state.byId = new Map(state.profiles.map((p) => [p.id, p]));
 }

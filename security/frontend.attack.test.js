@@ -163,6 +163,8 @@ test('F-07d framing is blocked: _headers sends frame-ancestors none (F-09 from p
   const h = read('_headers');
   assert.match(h, /frame-ancestors 'none'/);
   assert.match(h, /X-Content-Type-Options:\s*nosniff/i);
+  // Location only for this site (the check-in zone check); camera, microphone and payment stay off.
+  assert.match(h, /^\s*Permissions-Policy: geolocation=\(self\), camera=\(\), microphone=\(\), payment=\(\)\s*$/m);
   assert.match(read('.github/workflows/ci-deploy.yml'), /cp [^\n]*_headers[^\n]*_site/);
 });
 

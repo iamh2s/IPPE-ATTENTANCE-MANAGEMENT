@@ -6,8 +6,11 @@ import { world, rejectsWith, denied, SKIP, row } from './harness.js';
 const RPCS = [
   'ping', 'link_profile', 'get_attendance', 'get_comp_off', 'save_day', 'upsert_employee',
   'set_active', 'set_role', 'set_supervisor', 'upsert_status_code', 'get_audit',
+  'check_in', 'start_lunch', 'end_lunch', 'check_out', 'get_checkins',
+  'get_zones', 'upsert_zone', 'ping_location',
+  'request_correction', 'get_corrections', 'decide_correction',
 ];
-const TABLES = ['profiles', 'status_codes', 'attendance', 'attendance_audit'];
+const TABLES = ['profiles', 'status_codes', 'attendance', 'attendance_audit', 'checkins', 'zones', 'correction_requests'];
 
 describe('privileges and structure', { skip: SKIP }, () => {
   test('row level security is enabled on every table in public and private', async (t) => {
@@ -60,6 +63,17 @@ describe('privileges and structure', { skip: SKIP }, () => {
       set_supervisor: { p_employee: w.e1.id, p_supervisor: null },
       upsert_status_code: { p: { code: 'ZZ', label: 'Zed' } },
       get_audit: { p_from: '2026-12-01', p_to: '2026-12-31' },
+      get_zones: {},
+      upsert_zone: { p: { name: 'X', lat: 1, lng: 1 } },
+      ping_location: { p_lat: 1, p_lng: 1, p_accuracy: 1 },
+      check_in: { p_lat: 1, p_lng: 1, p_accuracy: 1 },
+      start_lunch: {},
+      end_lunch: {},
+      check_out: {},
+      get_checkins: { p_from: '2026-12-01', p_to: '2026-12-31' },
+      request_correction: { p: { att_date: '2026-12-14', field: 'check_in', time: '09:00', reason: 'x' } },
+      get_corrections: {},
+      decide_correction: { p_id: 1, p_approve: true },
     };
     for (const [name, args] of Object.entries(calls)) await denied(w.db.rpc('anon', name, args));
     for (const t of TABLES) await denied(w.db.query('anon', `select * from public.${t}`));
@@ -128,6 +142,21 @@ describe('direct table writes are refused for every role', { skip: SKIP }, () =>
       update: [`update public.attendance_audit set action = 'link', new_value = 'tampered' returning *`],
       delete: [`delete from public.attendance_audit returning *`],
     },
+    zones: {
+      insert: [`insert into public.zones (name, lat, lng, scope, created_by) values ('Evil', 1, 1, 'everyone', $1) returning *`, [w.hr.id]],
+      update: [`update public.zones set radius_m = 2000, active = false returning *`],
+      delete: [`delete from public.zones returning *`],
+    },
+    correction_requests: {
+      insert: [`insert into public.correction_requests (employee_id, att_date, field, new_time, reason) values ($1, '2026-12-01', 'check_in', now(), 'Evil') returning *`, [w.e1.id]],
+      update: [`update public.correction_requests set status = 'approved', decided_by = employee_id, decided_at = now() returning *`],
+      delete: [`delete from public.correction_requests returning *`],
+    },
+    checkins: {
+      insert: [`insert into public.checkins (employee_id, att_date) values ($1, '2026-12-01') returning *`, [w.e1.id]],
+      update: [`update public.checkins set check_out = now() returning *`],
+      delete: [`delete from public.checkins returning *`],
+    },
   });
 
   for (const table of TABLES) {
@@ -135,6 +164,9 @@ describe('direct table writes are refused for every role', { skip: SKIP }, () =>
       test(`${verb} on ${table} as anon, employee, supervisor and HR changes nothing`, async (t) => {
         const w = await world(t);
         await w.db.seedAttendance(w.e1, '2026-12-02', 'A'); // gives attendance and audit something to attack
+        await w.db.addZone({ by: w.hr }).catch(() => {}); // and a zone, once the table exists
+        await w.db.sql(`insert into public.correction_requests (employee_id, att_date, field, new_time, reason) values ($1, '2026-12-01', 'check_in', now(), 'x')`, [w.e1.id]).catch(() => {}); // and a request
+        await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in) values ($1, '2026-12-02', '2026-12-02T04:00:00Z')`, [w.e1.id]); // and a check-in row, so update and delete have a target
         const [sql, params = []] = statements(w)[table][verb];
         const before = (await snapshot(w.db, table))[0];
         for (const who of ['anon', w.e1, w.sup, w.hr]) {
@@ -210,10 +242,10 @@ describe('what each role can read directly', { skip: SKIP }, () => {
     await denied(w.db.query('anon', `select code from public.status_codes`));
   });
 
-  test('attendance and attendance_audit cannot be read directly, even by HR (RPCs only)', async (t) => {
+  test('attendance, attendance_audit and checkins cannot be read directly, even by HR (RPCs only)', async (t) => {
     const w = await world(t);
     await w.db.seedAttendance(w.e1, '2026-12-02', 'P');
-    for (const table of ['attendance', 'attendance_audit']) {
+    for (const table of ['attendance', 'attendance_audit', 'checkins']) {
       for (const who of [w.e1, w.sup, w.hr]) await denied(w.db.query(who, `select * from public.${table}`));
     }
   });

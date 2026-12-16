@@ -2,4 +2,5 @@
   Content-Security-Policy: default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/ https://cdn.jsdelivr.net/npm/tslib@2.8.1/+esm https://cdn.jsdelivr.net/npm/iceberg-js@0.8.1/+esm https://challenges.cloudflare.com/turnstile/v0/api.js; connect-src 'self' https://vthxvazuzshcetnjihxy.supabase.co; frame-src https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
+  Permissions-Policy: geolocation=(self), camera=(), microphone=(), payment=()
   Strict-Transport-Security: max-age=31536000

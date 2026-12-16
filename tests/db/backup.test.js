@@ -14,13 +14,13 @@ import { createServer } from 'node:net';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { world, createDb, denied, SKIP, row } from './harness.js';
-import { runExport, runRestore, connect, connectUrl, restoreFile, summarize, pgTransport, restoreFailLine } from '../../scripts/backup/lib.mjs';
+import { runExport, runRestore, connect, connectUrl, restoreFile, summarize, pgTransport, restoreFailLine, exportFailLine } from '../../scripts/backup/lib.mjs';
 import { makeKeyPair, loadPrivateKey, seal, pack, unpack, writeBackup, versionText, opensKey, checkKeyFile } from '../../scripts/backup/seal.mjs';
 
 const EXPORT_SCRIPT = fileURLToPath(new URL('../../scripts/backup/export.mjs', import.meta.url));
 const KEYGEN_SCRIPT = fileURLToPath(new URL('../../scripts/backup/keygen.mjs', import.meta.url));
-const TABLES = { profiles: 'id', status_codes: 'code', attendance: 'id', attendance_audit: 'id' };
-const BACKUP_FILES = ['attendance.csv', 'attendance_audit.csv', 'manifest.csv', 'profiles.csv', 'status_codes.csv'];
+const TABLES = { profiles: 'id', status_codes: 'code', attendance: 'id', zones: 'id', checkins: 'id', correction_requests: 'id', attendance_audit: 'id' };
+const BACKUP_FILES = ['attendance.csv', 'attendance_audit.csv', 'checkins.csv', 'correction_requests.csv', 'manifest.csv', 'profiles.csv', 'status_codes.csv', 'zones.csv'];
 
 /** The PGlite transport: the same statements, with COPY's STDOUT/STDIN swapped for /dev/blob and a Map as the folder. */
 function pglite(db, files) {
@@ -92,6 +92,21 @@ async function busyWorld(t) {
                   values ('ffffffff-ffff-4fff-8fff-ffffffffffff', 'zed.sup@example.com', 'Zed Sup', 'S9', 'supervisor')`);
   await w.db.sql(`insert into public.profiles (id, email, full_name, emp_code, supervisor_id)
                   values ('00000000-0000-4000-8000-000000000001', 'abe.first@example.com', 'Abe First', 'E9', 'ffffffff-ffff-4fff-8fff-ffffffffffff')`);
+  // Two zones, then a full day checked in from one and a day still open; ids come from the identities, so the restore
+  // must keep them, load zones before the check-ins that point at them, and move both sequences on.
+  const [office] = await w.db.sql(`insert into public.zones (name, lat, lng, radius_m, scope, created_by)
+                  values ('Head office', 12.9716, 77.5946, 150, 'everyone', $1) returning id`, [w.hr.id]);
+  await w.db.sql(`insert into public.zones (name, lat, lng, radius_m, scope, active, created_by)
+                  values ('Site B, gate 2', -33.8688, 151.2093, 400, 'team', false, $1)`, [w.sup.id]);
+  await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, lunch_start, lunch_end, check_out, in_zone_id, last_inside_at)
+                  values ($1, '2026-11-02', '2026-11-02 03:31:00+00', '2026-11-02 07:30:00+00', '2026-11-02 08:01:00+00', '2026-11-02 12:45:10+00', $3, '2026-11-02 12:40:00+00'),
+                         ($2, '2026-11-03', '2026-11-03 04:02:00+00', null, null, null, null, null)`, [w.e1.id, w.e2.id, office.id]);
+  // One request still pending, one the supervisor approved: both point at profiles, so they load after them.
+  await w.db.sql(`insert into public.correction_requests (employee_id, att_date, field, new_time, reason, status, decided_by, decided_at, created_at)
+                  values ($1, '2026-11-03', 'check_out', '2026-11-03 12:30:00+00', 'Forgot to check out, left at 6 "sharp"', 'pending', null, null, '2026-11-04 03:00:00+00'),
+                         ($2, '2026-11-02', 'lunch_end', '2026-11-02 08:00:00+00', 'Phone died,
+back by 1:30', 'approved', $3, '2026-11-02 10:15:00+00', '2026-11-02 09:00:00+00')`,
+                 [w.e2.id, w.e1.id, w.sup.id]);
   return w;
 }
 
@@ -135,7 +150,7 @@ describe('role backup_reader', { skip: SKIP }, () => {
              or (c.relkind = 'S' and has_sequence_privilege('backup_reader', c.oid, 'USAGE,SELECT,UPDATE')))
       order by 1`);
     assert.deepEqual(rows.map((r) => [r.rel, r.table_privs]), [
-      ['attendance', ['SELECT']], ['attendance_audit', ['SELECT']], ['profiles', ['SELECT']], ['status_codes', ['SELECT']],
+      ['attendance', ['SELECT']], ['attendance_audit', ['SELECT']], ['checkins', ['SELECT']], ['correction_requests', ['SELECT']], ['profiles', ['SELECT']], ['status_codes', ['SELECT']], ['zones', ['SELECT']],
     ]);
   });
 
@@ -186,7 +201,7 @@ describe('export.mjs and restore.mjs', { skip: SKIP }, () => {
   test('export fails loudly, writing nothing, if its role is subject to RLS (an empty backup would look fine)', async (t) => {
     const w = await busyWorld(t);
     await w.db.exec(`create role rls_bound nologin; grant usage on schema public to rls_bound;
-                     grant select on public.profiles, public.status_codes, public.attendance, public.attendance_audit to rls_bound`);
+                     grant select on public.profiles, public.status_codes, public.attendance, public.attendance_audit, public.checkins, public.zones, public.correction_requests to rls_bound`);
     const files = new Map();
     await allowBlob(w.db, 'rls_bound');
     await w.db.exec('set role rls_bound');
@@ -216,7 +231,7 @@ describe('export.mjs and restore.mjs', { skip: SKIP }, () => {
     t.after(() => target.close());
     await restore(target, files);
 
-    for (const table of ['attendance', 'attendance_audit']) {
+    for (const table of ['attendance', 'zones', 'checkins', 'correction_requests', 'attendance_audit']) {
       const [r] = await target.sql(`select nextval(pg_get_serial_sequence('public.${table}', 'id')) > (select max(id) from public.${table}) as fresh`);
       assert.equal(r.fresh, true, `${table} ids continue after the restored ones`);
     }
@@ -712,7 +727,7 @@ describe('B-09 checks', () => {
     const before = await snapshot(target);
     await assert.rejects(restore(target, files), {
       step: 'attendance.csv', code: 'COLUMNS_DIFFER',
-      message: "the backup's columns for attendance don't match this database; use schema.sql from the commit the summary shows",
+      message: "the backup's columns for attendance don't match this database; use schema.sql and restore.mjs from the commit the summary shows, then run today's schema.sql",
     });
     assert.deepEqual(await snapshot(target), before);
   });
@@ -768,7 +783,7 @@ describe('restore.mjs error line', () => {
     await target.sql('alter table public.attendance add column extra text');
     const e = await restore(target, files).then(() => assert.fail('the restore went through'), (err) => err);
     assert.equal(restoreFailLine(e),
-      "restore failed at attendance.csv: the backup's columns for attendance don't match this database; use schema.sql from the commit the summary shows");
+      "restore failed at attendance.csv: the backup's columns for attendance don't match this database; use schema.sql and restore.mjs from the commit the summary shows, then run today's schema.sql");
   });
 
   test('a connection error still prints only the step and the code, never the host in its message', () => {
@@ -778,5 +793,28 @@ describe('restore.mjs error line', () => {
 
   test('a key or file problem, before any step, prints its message', () => {
     assert.equal(restoreFailLine(new Error('the backup has no manifest.csv')), 'restore failed: the backup has no manifest.csv');
+  });
+});
+
+describe('export stops when a table would be left out', () => {
+  test('a public table the backup does not save stops it at "table check", named in one line, before any file', { skip: SKIP }, async (t) => {
+    const w = await busyWorld(t);
+    // No grant to backup_reader: information_schema would hide these tables from it; pg_catalog does not.
+    await w.db.exec(`create table public.leave_balances (id bigint primary key, days numeric not null);
+      create table public.leave_requests (id bigint, starts date not null) partition by range (starts);
+      create table public.leave_requests_2026 partition of public.leave_requests for values from ('2026-01-01') to ('2027-01-01');`);
+    await allowBlob(w.db, 'backup_reader');
+    await w.db.exec('set role backup_reader');
+    const files = new Map();
+    const e = await runExport(pglite(w.db, files)).then(() => assert.fail('the export went through'), (err) => err)
+      .finally(() => w.db.exec('reset role'));
+    assert.equal(exportFailLine(e), 'export failed at table check: The database has tables this backup does not save: '
+      + 'leave_balances, leave_requests. Update CODE_REF to a release that backs them up.');
+    assert.equal(files.size, 0, 'nothing was read, so nothing can be written');
+  });
+
+  test("today's schema has no public table the backup leaves out", { skip: SKIP }, async (t) => {
+    const w = await busyWorld(t);
+    assert.deepEqual([...(await exportAs(w.db)).keys()].sort(), BACKUP_FILES);
   });
 });

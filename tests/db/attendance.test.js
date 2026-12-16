@@ -417,3 +417,20 @@ describe('get_attendance', { skip: SKIP }, () => {
     assert.ok(ids(await get(w, w.sup2, '2026-12-01', '2026-12-31')).has(w.e1.id));
   });
 });
+
+describe('save_day: only a changed note is checked for plain text', { skip: SKIP }, () => {
+  const DAY = '2026-12-16';
+  test('a stored note with a tab does not block changing only the status; changing it to a bad value is refused', async (t) => {
+    const w = await world(t);
+    await w.db.seedAttendance(w.e1, DAY, 'P', 'old\tnote');
+    assert.deepEqual(await save(w, w.hr, DAY, [row(w.e1, 'A', 'old\tnote')]), { saved: 1, deleted: 0 });
+    const m = (await w.db.attendanceOf(w.e1))[0];
+    assert.deepEqual([m.status, m.note], ['A', 'old\tnote']);
+    await rejectsWith(save(w, w.hr, DAY, [row(w.e1, 'A', 'new\tbad')]), 'invalid_input');
+    assert.equal((await w.db.attendanceOf(w.e1))[0].note, 'old\tnote');
+  });
+  test('a new row with a bad note is still refused', async (t) => {
+    const w = await world(t);
+    await rejectsWith(save(w, w.hr, DAY, [row(w.e1, 'P', 'a\tb')]), 'invalid_input');
+  });
+});

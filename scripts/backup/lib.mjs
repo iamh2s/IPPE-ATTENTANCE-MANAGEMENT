@@ -5,15 +5,23 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import postgres from 'postgres';
 
-const TABLES = [['profiles', 'id'], ['status_codes', 'code'], ['attendance', 'id'], ['attendance_audit', 'id']];
+const TABLES = [['profiles', 'id'], ['status_codes', 'code'], ['attendance', 'id'], ['zones', 'id'], ['checkins', 'id'], ['correction_requests', 'id'], ['attendance_audit', 'id']];
 const CSV_OUT = 'with (format csv, header)';
 const CSV_IN = 'with (format csv, header match)'; // a file whose columns differ from the table's fails before anything changes
+
+// Base tables of public that TABLES does not save. pg_catalog, not information_schema, which hides tables this role can't read.
+const UNSAVED = `select string_agg(c.relname::text, ', ' order by c.relname) as tables
+  from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+ where n.nspname = 'public' and c.relkind in ('r', 'p') and not c.relispartition
+   and c.relname not in (${TABLES.map(([table]) => `'${table}'`).join(', ')})`;
 
 // A role still under row level security would get a silently partial backup: stop instead.
 const RLS_GUARD = `do $$
 begin
   if row_security_active('public.profiles') or row_security_active('public.status_codes')
-     or row_security_active('public.attendance') or row_security_active('public.attendance_audit') then
+     or row_security_active('public.attendance') or row_security_active('public.attendance_audit')
+     or row_security_active('public.checkins') or row_security_active('public.zones')
+     or row_security_active('public.correction_requests') then
     raise exception 'export: role % is subject to row level security, so the backup would miss rows (it needs BYPASSRLS)', current_user;
   end if;
 end $$`;
@@ -21,7 +29,10 @@ end $$`;
 const MANIFEST = `copy (select 'profiles' as "table", count(*) as row_count from public.profiles
   union all select 'status_codes', count(*) from public.status_codes
   union all select 'attendance', count(*) from public.attendance
-  union all select 'attendance_audit', count(*) from public.attendance_audit) to stdout ${CSV_OUT}`;
+  union all select 'attendance_audit', count(*) from public.attendance_audit
+  union all select 'checkins', count(*) from public.checkins
+  union all select 'zones', count(*) from public.zones
+  union all select 'correction_requests', count(*) from public.correction_requests) to stdout ${CSV_OUT}`;
 
 // Runs after the staging tables are loaded. Refuses a target with data unless restore.force is '1'.
 const LOAD = `do $$
@@ -29,27 +40,38 @@ declare v_bad text;
 begin
   if current_setting('restore.force') <> '1'
      and (exists (select 1 from public.profiles) or exists (select 1 from public.attendance)
-          or exists (select 1 from public.attendance_audit)) then
+          or exists (select 1 from public.attendance_audit) or exists (select 1 from public.checkins)) then
     raise exception 'restore: the database already has data; re-run with --force to replace it with the backup';
   end if;
   alter table public.attendance disable trigger audit_changes;  -- restored history is not a new edit
   delete from public.attendance_audit;
   delete from public.attendance;
+  delete from public.checkins;
+  delete from public.zones;
+  delete from public.correction_requests;
   delete from public.profiles;
   delete from public.status_codes;  -- schema.sql's seed; the backup holds the live codes
   insert into public.status_codes select * from r_status_codes;
   update r_profiles set user_id = null;  -- Auth users are not in the backup: people re-link through link_profile
   insert into public.profiles select * from r_profiles;  -- one statement, so supervisor_id may point to a later row
+  insert into public.zones overriding system value select * from r_zones;  -- before the check-ins that point at them
+  insert into public.checkins overriding system value select * from r_checkins;
+  insert into public.correction_requests overriding system value select * from r_correction_requests;
   insert into public.attendance overriding system value select * from r_attendance;
   insert into public.attendance_audit overriding system value select * from r_attendance_audit;
   perform setval(pg_get_serial_sequence('public.attendance', 'id'), coalesce(max(id), 0) + 1, false) from public.attendance;
   perform setval(pg_get_serial_sequence('public.attendance_audit', 'id'), coalesce(max(id), 0) + 1, false) from public.attendance_audit;
+  perform setval(pg_get_serial_sequence('public.checkins', 'id'), coalesce(max(id), 0) + 1, false) from public.checkins;
+  perform setval(pg_get_serial_sequence('public.zones', 'id'), coalesce(max(id), 0) + 1, false) from public.zones;
+  perform setval(pg_get_serial_sequence('public.correction_requests', 'id'), coalesce(max(id), 0) + 1, false) from public.correction_requests;
   alter table public.attendance enable trigger audit_changes;
   select string_agg(format('%s: manifest %s, restored %s', coalesce(m."table", a.t), m.row_count, a.n), '; ')
     into v_bad
     from r_manifest m
     full join (values ('profiles', (select count(*) from public.profiles)), ('status_codes', (select count(*) from public.status_codes)),
-                      ('attendance', (select count(*) from public.attendance)), ('attendance_audit', (select count(*) from public.attendance_audit))) a(t, n)
+                      ('attendance', (select count(*) from public.attendance)), ('attendance_audit', (select count(*) from public.attendance_audit)),
+                      ('checkins', (select count(*) from public.checkins)), ('zones', (select count(*) from public.zones)),
+                      ('correction_requests', (select count(*) from public.correction_requests))) a(t, n)
       on a.t = m."table"
    where m.row_count is distinct from a.n;
   if v_bad is not null then raise exception 'restore: row counts do not match manifest.csv (%)', v_bad; end if;
@@ -70,7 +92,7 @@ async function sameColumns(t, table) {
   const text = t.text(`${table}.csv`) ?? '';
   const header = (text.includes('\n') ? text.slice(0, text.indexOf('\n')) : text).replace(/\r$/, '');
   if (header !== columns) {
-    throw Object.assign(new Error(`the backup's columns for ${table} don't match this database; use schema.sql from the commit the summary shows`),
+    throw Object.assign(new Error(`the backup's columns for ${table} don't match this database; use schema.sql and restore.mjs from the commit the summary shows, then run today's schema.sql`),
       { code: 'COLUMNS_DIFFER' });
   }
 }
@@ -90,10 +112,18 @@ async function steps(t, list) {
   }
 }
 
-/** Writes profiles.csv, status_codes.csv, attendance.csv, attendance_audit.csv and manifest.csv from one snapshot. */
+/** Writes profiles.csv, status_codes.csv, attendance.csv, zones.csv, checkins.csv, correction_requests.csv,
+ *  attendance_audit.csv and manifest.csv from one snapshot. */
 export const runExport = (t) => steps(t, [
   ['connect', () => t.exec(`set client_encoding = 'UTF8'`)],
   ['begin', () => t.exec('begin isolation level repeatable read read only')],
+  ['table check', async () => { // pinned code must not quietly skip a table that a later release added
+    const [{ tables } = {}] = await t.exec(UNSAVED);
+    if (tables) {
+      throw Object.assign(new Error(`The database has tables this backup does not save: ${visible(tables)}. Update CODE_REF to a release that backs them up.`),
+        { code: 'TABLES_MISSING' });
+    }
+  }],
   ['rls check', () => t.exec(RLS_GUARD)],
   ...TABLES.map(([table, key]) => [`${table}.csv`,
     () => t.copyOut(`copy (select * from public.${table} order by ${key}) to stdout ${CSV_OUT}`, `${table}.csv`)]),
@@ -201,6 +231,9 @@ export function failLine(what, e) {
   const code = typeof e?.code === 'string' && /^[A-Z0-9_]{2,40}$/.test(e.code) ? e.code : 'ERROR';
   return `${what} failed at ${e?.step ?? 'start'} (${code})`;
 }
+
+/** export.mjs's stderr line: step and code only (a connection error can name the host), except the table check's names. */
+export const exportFailLine = (e) => (e?.code === 'TABLES_MISSING' ? `export failed at ${e.step}: ${e.message}` : failLine('export', e));
 
 /** restore.mjs's error line. Key and file errors are plain messages; server errors and the column check say what to do;
  *  a connection error can name the host: code only. */

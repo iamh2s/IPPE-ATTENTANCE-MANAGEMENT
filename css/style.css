@@ -119,6 +119,7 @@ p { margin: 0 0 var(--sp-3); }
 .print-only { display: none; }
 .note { color: var(--muted); font-size: .9375rem; margin: 0 0 var(--sp-3); }
 .muted { color: var(--muted); }
+.muted.block { display: block; }
 svg.ic { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* Shell: rounded blocks on the muted page. Phones: top bar, panel, floating tab bar. From 1024px: sidebar + top bar + panel. */
@@ -424,3 +425,7 @@ dialog.modal::backdrop { background: rgb(13 18 15 / .6); }
 dialog.modal h2 { margin: 0 0 var(--sp-2); font-size: 1.25rem; }
 dialog.modal p { margin: 0 0 var(--sp-3); }
 #sd-count { display: block; margin-top: var(--sp-1); font-size: 2rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
+
+/* Today card: the names sit in a native <details> per state; the counts reuse .key-list */
+#today-counts { justify-content: flex-start; margin-bottom: var(--sp-3); }
+.today-group summary { cursor: pointer; font-weight: 600; padding: var(--sp-1) 0; }

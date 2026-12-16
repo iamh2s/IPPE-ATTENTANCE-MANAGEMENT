@@ -31,6 +31,8 @@
       <ul aria-labelledby="nav-h-general">
         <li><a id="nav-people" href="#people">People</a></li>
         <li><a id="nav-codes" href="#codes">Status codes</a></li>
+        <li><a id="nav-requests" href="#requests">Requests</a></li>
+        <li><a id="nav-zones" href="#zones">Zones</a></li>
         <li><a id="nav-audit" href="#audit">Audit log</a></li>
       </ul>
     </div>
@@ -126,6 +128,14 @@
         <p id="team-empty" class="note" hidden></p>
       </section>
       <div class="c-side">
+        <section id="ci-card" class="card" aria-labelledby="h-ci">
+          <h3 id="h-ci" tabindex="-1">Check-in today</h3>
+          <p id="ci-text"></p>
+          <p id="ci-note" class="note"></p>
+          <p id="ci-loc" class="note" role="status"></p>
+          <button id="ci-a" type="button" class="btn primary" hidden></button>
+          <button id="ci-b" type="button" class="btn" hidden></button>
+        </section>
         <section class="card hl" aria-labelledby="h-co">
           <h3 id="h-co">Your comp-off balance</h3>
           <p id="co-big" class="big"></p>
@@ -146,6 +156,7 @@
     <h2 id="h-my" tabindex="-1">My attendance</h2>
     <div class="bar no-print">
       <label class="field"><span>Month</span><input id="my-month" type="month" required pattern="\d{4}-\d{2}" placeholder="YYYY-MM"></label>
+      <button id="my-xlsx" type="button" class="btn">Download Excel</button>
       <button id="my-csv" type="button" class="btn">Download CSV</button>
       <button id="my-pdf" type="button" class="btn">Save as PDF</button>
     </div>
@@ -161,10 +172,31 @@
     <div class="table-wrap" tabindex="0" role="region" aria-label="My attendance table">
       <table id="my-table">
         <caption></caption>
-        <thead><tr><th scope="col">Date</th><th scope="col">Day</th><th scope="col">Status</th><th scope="col">Note</th></tr></thead>
+        <thead><tr><th scope="col">Date</th><th scope="col">Day</th><th scope="col">Status</th><th scope="col">In</th><th scope="col">Lunch out</th><th scope="col">Lunch in</th><th scope="col">Out</th><th scope="col">Hours</th><th scope="col">Note</th><th scope="col" class="no-print"><span class="sr-only">Fix</span></th></tr></thead>
         <tbody></tbody>
       </table>
     </div>
+
+    <form id="fix-form" class="card no-print" autocomplete="off">
+      <h3 id="fix-h" tabindex="-1">Fix my times</h3>
+      <p class="note">A time is wrong or missing? Ask for the right one for any day in the last 31 days. Your supervisor or HR decides. Nothing changes until they approve.</p>
+      <div class="grid">
+        <label class="field"><span>Day</span><input id="fix-date" type="date" required></label>
+        <label class="field"><span>Which time</span><select id="fix-field" required></select></label>
+        <label class="field"><span>Correct time (24-hour, for example 09:05)</span><input id="fix-time" type="time" required></label>
+        <label class="field"><span>Reason</span><input id="fix-reason" type="text" required maxlength="300" aria-describedby="fix-hint"></label>
+      </div>
+      <p id="fix-hint" class="note">Do not write medical details. Your supervisor and HR can read the reason.</p>
+      <div class="actions"><button type="submit" class="btn primary">Send request</button></div>
+    </form>
+    <div class="table-wrap no-print" tabindex="0" role="region" aria-label="My requests table">
+      <table id="fix-table">
+        <caption>My requests to fix times</caption>
+        <thead><tr><th scope="col">Day</th><th scope="col">Change</th><th scope="col">Reason</th><th scope="col">Status</th><th scope="col">Asked on</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p id="fix-note" class="note no-print" role="status"></p>
   </section>
 
   <!-- Mark attendance: supervisor (own team) and HR (everyone) -->
@@ -201,6 +233,7 @@
       <label class="field"><span>Month</span><input id="rep-month" type="month" required pattern="\d{4}-\d{2}" placeholder="YYYY-MM"></label>
       <label class="field"><span>Department</span><select id="rep-dept"></select></label>
       <label class="field"><span>Employee</span><select id="rep-emp"></select></label>
+      <button id="rep-xlsx" type="button" class="btn">Download Excel</button>
       <button id="rep-csv" type="button" class="btn">Download CSV</button>
       <button id="rep-pdf" type="button" class="btn">Save as PDF</button>
     </div>
@@ -220,6 +253,8 @@
         <label class="field"><span>Google email</span><input id="ppl-email" type="email" required maxlength="254"></label>
         <label class="field"><span>Employee code</span><input id="ppl-code" type="text" required maxlength="20"></label>
         <label class="field"><span>Department</span><input id="ppl-dept" type="text" maxlength="100" list="dept-list"></label>
+        <label class="field"><span>Date of joining</span><input id="ppl-doj" type="date"></label>
+        <label class="field"><span>Phone</span><input id="ppl-phone" type="tel" maxlength="20" pattern="[0-9+\(\) \-]{5,20}" autocomplete="off"></label>
         <label class="field"><span>Role</span>
           <select id="ppl-role"><option value="employee">Employee</option><option value="supervisor">Supervisor</option><option value="hr">HR</option></select>
         </label>
@@ -275,6 +310,61 @@
         <thead><tr>
           <th scope="col">Code</th><th scope="col">Label</th><th scope="col">Counts as present</th><th scope="col">Comp-off</th>
           <th scope="col">Sort</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Requests to fix times: supervisor (own team), HR -->
+  <section id="sec-requests" hidden aria-labelledby="h-requests">
+    <h2 id="h-requests" tabindex="-1">Requests</h2>
+    <p class="note no-print">People ask here to fix a wrong or missing time. Approve or reject each one.</p>
+    <div class="bar no-print">
+      <label class="field"><span>Show</span><select id="req-filter">
+        <option value="pending">Waiting</option>
+        <option value="approved">Approved</option>
+        <option value="rejected">Rejected</option>
+      </select></label>
+    </div>
+    <div class="table-wrap tall" tabindex="0" role="region" aria-label="Requests table">
+      <table id="req-table">
+        <caption>Requests to fix times</caption>
+        <thead><tr>
+          <th scope="col">Person</th><th scope="col">Day</th><th scope="col">Change</th><th scope="col">Reason</th>
+          <th scope="col">Asked on</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Work zones: supervisor, HR -->
+  <section id="sec-zones" hidden aria-labelledby="h-zones">
+    <h2 id="h-zones" tabindex="-1">Work zones</h2>
+    <p class="note no-print">People can check in only inside a zone. A zone is a circle on the map: set its centre and its radius (100 to 2000 metres).</p>
+    <form id="zone-form" class="card no-print" autocomplete="off">
+      <h3 id="zone-form-h">Add work zone</h3>
+      <div class="grid">
+        <label class="field"><span>Name</span><input id="zone-name" type="text" required maxlength="60"></label>
+        <label class="field"><span>Latitude</span><input id="zone-lat" type="number" required min="-90" max="90" step="any" inputmode="decimal"></label>
+        <label class="field"><span>Longitude</span><input id="zone-lng" type="number" required min="-180" max="180" step="any" inputmode="decimal"></label>
+        <label class="field"><span>Radius in metres (100 to 2000)</span><input id="zone-radius" type="number" required min="100" max="2000" step="1" value="150" inputmode="numeric"></label>
+      </div>
+      <p><button id="zone-here" type="button" class="btn">Use my current location</button></p>
+      <p id="zone-acc" class="note" role="status"></p>
+      <label class="check"><input id="zone-active" type="checkbox" checked> Active (people can check in here)</label>
+      <div class="actions">
+        <button id="zone-clear" type="button" class="btn">Clear</button>
+        <button type="submit" class="btn primary">Save zone</button>
+      </div>
+    </form>
+    <div class="table-wrap tall" tabindex="0" role="region" aria-label="Work zones table">
+      <table id="zone-table">
+        <caption>Work zones</caption>
+        <thead><tr>
+          <th scope="col">Name</th><th scope="col">Radius</th><th scope="col">Applies to</th><th scope="col">Status</th>
+          <th scope="col">Made by</th><th scope="col"><span class="sr-only">Actions</span></th>
         </tr></thead>
         <tbody></tbody>
       </table>

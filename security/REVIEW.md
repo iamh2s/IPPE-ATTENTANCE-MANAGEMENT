@@ -1003,3 +1003,115 @@ R2 is dropped, and this replaces the R2 version of S-08. The job lives in the pr
   - the prune must `continue` past every tag this run creates.
 - **CI-14b:** the reference job now has D-10's prune. 6 new mutations bring it to **48**: aged by `created_at`, deletes this run's daily, deletes this run's monthly, no skip of own releases, a loose daily pattern, and a loose monthly pattern. I checked that each trips the intended rule.
 - `node --test security/`: exit 0, 84 tests, 84 pass, 0 todo.
+
+## Order S-12 part 1 (2026-12-16): backup_reader follows the backup's table list
+- **B-02** now reads `TABLES` from `scripts/backup/lib.mjs`, parsing it because it isn't exported. `backup_reader` must have SELECT on exactly those `public.*` tables, so the schema's grant and the backup's list can't drift apart in either direction:
+  - a grant the backup doesn't save fails;
+  - a table the backup saves but can't read fails.
+
+  Unchanged checks: no INSERT, UPDATE, REFERENCES, DELETE, TRUNCATE or TRIGGER, no sequence or function rights, no `private` or `auth` usage, and no CREATE anywhere. It also checks that it read at least the four core tables, so a parse failure can't pass silently.
+- **B-01** now also asserts `rolbypassrls = true`, alongside NOLOGIN and no admin attributes.
+- **B-03** checks that each backed-up table's full count is visible to the reader. It still requires fixture rows only in the four seeded tables; for `checkins` it relies on BYPASSRLS (B-01).
+- **Current state:** B-02 fails because `schema.sql` grants `public.checkins` and `lib.mjs` `TABLES` doesn't list it yet. Backend is adding it, and this is the guard working. Run: `node --test security/` exits 1 with 84 tests: 83 pass, 1 fail (B-02).
+
+## Order S-12 part 2 (2026-12-16): step B, zones and location
+Attacked Tester's zones schema (`supabase/schema.sql`, `tests/db/zones.test.js`) with the new `Z` block in `security/db.attack.test.js`. It reuses the harness; there is no new helper.
+
+| Test | Attack | Result |
+|---|---|---|
+| Z-01 | A supervisor's own team zone (say, at home) lets the supervisor check in | Refused, `out_of_zone`; their team can still use it |
+| Z-02 | A supervisor edits HR's or another supervisor's zone, or picks a scope (`everyone`, `Everyone`, null, or `id: null` with a scope); reads another team's zone through `get_zones`; employees call `get_zones` or `upsert_zone` | All `forbidden`; the zones table and the audit are unchanged; other teams' zones are hidden |
+| Z-03 | anon, employee, supervisor or HR reads or writes `zones` or `checkins` directly; calls `private.zones_for`, `position_ok` or `dist_m` | All 42501. Only `private.can_see` and `private.my_id` are executable by authenticated users (catalog check) |
+| Z-04 | NaN, ±Infinity or negative accuracy, to `check_in` and `ping_location` | `location_unclear`. Accuracy 0 is believed: the known fake-GPS limit |
+| Z-05 | A client-chosen time or date | The five check-in RPCs have exactly the signatures (position only, or none), are volatile (POST only, so no position in a URL), and stamp the server clock |
+| Z-06 | A sent coordinate kept anywhere | No public or private table (rate log included), and no error message, detail or hint, holds the sent digits after in, out, poor-accuracy, not-checked-in and WFH calls |
+| Z-07 | Rate limits | `check_in` and `ping_location` spend the per-user write budget of 30 a minute; it recovers after a minute |
+
+**Proof the tests bite:** a throwaway probe (scratchpad, not in the repo) appended 13 faults to a copy of `schema.sql`, one per run. Each fault must fail exactly the intended test.
+- **Z-01:** the creator's own zone applies to them.
+- **Z-02:**
+  - the owner check is removed;
+  - `get_zones` leaks every zone;
+  - the scope check is removed.
+- **Z-03:**
+  - a SELECT grant on zones;
+  - an UPDATE grant on checkins;
+  - an EXECUTE grant on `zones_for`.
+- **Z-04:** `position_ok` checks only for null.
+- **Z-05:**
+  - a `check_out(p_at)` overload;
+  - a stable `check_in`.
+- **Z-06:**
+  - a `pos_log` table;
+  - `out_of_zone` with the latitude in `detail`.
+- **Z-07:** `ping_location` without its rate check.
+
+All 13 faults are caught. The stable `check_in` fault also breaks every test that checks in, as expected.
+
+**Run:** `node --test security/` exits 1 with 91 tests: 90 pass, 1 fail.
+- B-02 fails because `schema.sql` now grants `public.correction_requests` to `backup_reader`, but `scripts/backup/lib.mjs` `TABLES` doesn't list it.
+- `zones` and `checkins` are both in `TABLES` now.
+- **Route:** Backend should add `['correction_requests', 'id']` to `TABLES` (assuming the key column is `id`), or drop the grant if those rows shouldn't be backed up.
+
+**Findings, by severity.** No High or Medium defect in the schema.
+- **Medium, accepted by design (T-75):** a fake position, or an accuracy of 0, passes the zone check. Nothing in a browser can prove a position; the supervisor's mark stays the record.
+- **Low, accepted by design (T-76):** auto check-out needs pings. Closing or hiding the page avoids it. The README already says so.
+- **Low, not testable here (T-78):** whether Supabase's API or Postgres logs capture a sent position. Added a one-time owner check to section 6.
+- **Low, accepted (T-81):** `check_in` is an inside/outside oracle, and refused calls aren't rate-limited (R-07). It reveals only where the person's own workplaces are.
+- **Info, for the privacy notice:** `in_zone_id`, `last_inside_at` and `first_out_at` are location-derived. `get_checkins` hides them from everyone, but the backups hold them for up to 365 days.
+
+**THREAT_MODEL.md:**
+- section 5.18: what is sent, what is kept, what the client decides, and T-75 to T-82;
+- the staff privacy notice, worded for the owner to hand out;
+- a log check in section 6;
+- one line in section 8.
+
+## Order S-13 (2026-12-16): slice D, "fix my times"
+The new `K` block in `security/db.attack.test.js` covers what Tester's `tests/db/corrections.test.js` doesn't:
+
+| Test | Attack | Result |
+|---|---|---|
+| K-01 | Extra keys in the request (`employee_id`, `status`, `decided_by`, `decided_at`, `new_time`, `id`, `created_at`) | The request stays the caller's and pending, with the time taken only from `time` |
+| K-02 | A day 32 or more days back, tomorrow, a minute ahead, other fields (column names, case, trailing space, quote), a 301-character reason. Plus T-04: 18 sample characters across every refused range, in the reason, the save_day note and the zone name | All `invalid_input`; nothing stored. Day 31 and non-Latin text are allowed |
+| K-03 | Deciding your own request (supervisor or HR), outside your team, as an employee, twice | `forbidden` or `already_decided`; the database is unchanged; outsiders never see `already_decided` |
+| K-04 | An approval that breaks the order, per field, by HR and by a supervisor | Nothing changes in checkins, attendance, the audit or the requests |
+| K-05 | Rate budgets | `request_correction` and `decide_correction` use the write budget, `get_corrections` the read budget |
+| K-06 | Direct access by anon, employee, supervisor and HR, one column per update; anon calling the RPCs or `correction_json` | All 42501 |
+| K-07 | What `get_corrections` shows each of 8 people | Visibility follows `can_see`; the exact key set; no email |
+| K-08 | **A supervisor marks attendance past their 7-day window by approving a forgotten check-in** | **FAILS:** P is written 20 days back, a day `save_day` refuses with `date_locked` |
+
+**Proof the tests bite.**
+- I ran a throwaway probe (`kprobe.mjs` in the scratchpad) on a copy of the schema. It added a stand-in for the plain-text check and for the T-87 window fix, and with both in place all 8 K tests pass.
+- It then planted 17 faults, one per run, and each failed exactly its own test:
+  - **K-01:** an `employee_id` override.
+  - **K-02:**
+    - the window widened by one day;
+    - no future check;
+    - no plain-text check on the note;
+    - no plain-text check on the zone name.
+  - **K-03:**
+    - the self-check removed;
+    - `already_decided` before `forbidden`;
+    - the team check removed.
+  - **K-04:** the checkins constraints dropped.
+  - **K-05:** each of the three rate checks removed.
+  - **K-06:**
+    - a SELECT grant;
+    - a single-column UPDATE grant. The first run missed this one: a `WHERE` clause needs SELECT, so permission was denied anyway. Now every update sets one column, with no `WHERE`.
+    - EXECUTE granted to anon.
+  - **K-07:**
+    - the `can_see` filter removed;
+    - an email in the reply.
+- K-08's fault is the live schema itself.
+
+**Findings, by severity.**
+- **Medium, OPEN (T-87, K-08):** `decide_correction` marks P on an approved weekday check-in with no check of the decider's window. A supervisor can therefore mark a team member present 8 to 31 days back, which `save_day` refuses them. It needs only the employee's request. **Fix**, choosing one: a supervisor approving a day before `today − sup_days()` writes the time but marks nothing, or the call gives `date_locked`. HR keeps 31 days.
+- **Medium, accepted insider rule (T-86):** a supervisor can approve made-up times. Every approval is audited with the old and new time.
+- **Low (T-90):** the reason is personal data that the supervisor and HR read. Recommend the note field's "no medical details" hint next to it.
+- **Low, bounded (T-91):** request spam, at most 4 × 32 pending plus 30 a minute.
+- **Info, accepted (T-93):** `decide_correction` reveals whether a request id exists.
+- **Fixed during this order:** T-89, control and direction characters (K-02 green).
+
+**THREAT_MODEL.md:** section 5.19, T-83 to T-93.
+
+**Run:** `node --test security/` exits 1 with 99 tests: 98 pass, 1 fail (K-08, T-87). B-02 is green now that `correction_requests` is in the backup.

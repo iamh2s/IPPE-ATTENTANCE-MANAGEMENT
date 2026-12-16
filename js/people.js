@@ -41,6 +41,8 @@ function edit(p) {
   $('#ppl-email').value = p.email;
   $('#ppl-code').value = p.emp_code;
   $('#ppl-dept').value = p.department ?? '';
+  $('#ppl-doj').value = p.doj ?? '';
+  $('#ppl-phone').value = p.phone ?? '';
   $('#ppl-role').value = p.role;
   $('#ppl-wfh').checked = p.wfh_eligible;
   fillSupervisors(p.id, p.supervisor_id ?? '');
@@ -62,6 +64,8 @@ async function submit(ev) {
           full_name: v('#ppl-name'),
           emp_code: v('#ppl-code'),
           department: v('#ppl-dept'),
+          doj: v('#ppl-doj'),
+          phone: v('#ppl-phone'),
           wfh_eligible: $('#ppl-wfh').checked,
         },
       });

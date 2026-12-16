@@ -3,7 +3,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { world, rejectsWith, denied, SKIP, row } from './harness.js';
 
-const PROFILE_KEYS = ['active', 'department', 'email', 'emp_code', 'full_name', 'id', 'role', 'supervisor_id', 'wfh_eligible'];
+const PROFILE_KEYS = ['active', 'department', 'doj', 'email', 'emp_code', 'full_name', 'id', 'phone', 'role', 'supervisor_id', 'wfh_eligible'];
 const upsert = (w, who, p) => w.db.rpc(who, 'upsert_employee', { p });
 const profile = async (db, id) => (await db.sql(`select * from public.profiles where id = $1`, [id]))[0];
 const NEW = { email: 'new.person@example.com', full_name: 'New Person', emp_code: 'N1' };
@@ -15,7 +15,7 @@ describe('upsert_employee', { skip: SKIP }, () => {
     assert.deepEqual(Object.keys(p).sort(), PROFILE_KEYS);
     assert.deepEqual({ ...p, id: undefined }, {
       id: undefined, email: 'new.person@example.com', full_name: 'New Person', emp_code: 'N1', department: 'Site A',
-      role: 'employee', supervisor_id: null, wfh_eligible: true, active: true,
+      role: 'employee', supervisor_id: null, wfh_eligible: true, active: true, doj: null, phone: null,
     });
     const stored = await profile(w.db, p.id);
     assert.equal(stored.user_id, null, 'a new profile is not linked until the person signs in');
@@ -112,6 +112,84 @@ describe('upsert_employee', { skip: SKIP }, () => {
       const w = await world(t);
       await rejectsWith(upsert(w, w.hr, { id: w.e1.id, email: email(255) }), 'invalid_input');
       assert.equal((await profile(w.db, w.e1.id)).user_id, w.e1.sub);
+    });
+  });
+
+  describe('date of joining and phone', () => {
+    const audit = (w, id) => w.db.sql(`select old_value, new_value from public.attendance_audit where employee_id = $1 and action = 'profile_change' order by id`, [id]);
+
+    test('are stored trimmed, returned in the profile and audited with old and new values', async (t) => {
+      const w = await world(t);
+      const p = await upsert(w, w.hr, { id: w.e1.id, doj: ' 2024-08-01 ', phone: ' +91 98765 43210 ' });
+      assert.deepEqual({ doj: p.doj, phone: p.phone }, { doj: '2024-08-01', phone: '+91 98765 43210' });
+      const rows = await audit(w, w.e1.id);
+      assert.equal(rows.length, 1);
+      assert.equal(JSON.parse(rows[0].old_value).phone, null);
+      assert.equal(JSON.parse(rows[0].new_value).phone, '+91 98765 43210');
+      assert.equal(JSON.parse(rows[0].new_value).doj, '2024-08-01');
+    });
+
+    test('an empty string clears them; leaving them out keeps them', async (t) => {
+      const w = await world(t);
+      await upsert(w, w.hr, { id: w.e1.id, doj: '2024-08-01', phone: '9876543210' });
+      const kept = await upsert(w, w.hr, { id: w.e1.id, full_name: 'Eve Kept' });
+      assert.deepEqual({ doj: kept.doj, phone: kept.phone }, { doj: '2024-08-01', phone: '9876543210' });
+      const cleared = await upsert(w, w.hr, { id: w.e1.id, doj: '', phone: '  ' });
+      assert.deepEqual({ doj: cleared.doj, phone: cleared.phone }, { doj: null, phone: null });
+    });
+
+    test('can be set when creating a person', async (t) => {
+      const w = await world(t);
+      const p = await upsert(w, w.hr, { ...NEW, doj: '2025-01-15', phone: '(044) 2345-6789' });
+      assert.deepEqual({ doj: p.doj, phone: p.phone }, { doj: '2025-01-15', phone: '(044) 2345-6789' });
+    });
+
+    const badDoj = ['infinity', '-infinity', 'epoch', 'today', 'tomorrow', '0001-01-01', '1949-12-31', '2999-12-31', '12/31/2024', '2024-02-30', '2024-13-01', '20240801', 'x'];
+    for (const doj of badDoj) {
+      test(`refuses date of joining ${JSON.stringify(doj)} and changes nothing`, async (t) => {
+        const w = await world(t);
+        await rejectsWith(upsert(w, w.hr, { id: w.e1.id, doj }), 'invalid_input');
+        assert.equal((await profile(w.db, w.e1.id)).doj, null);
+      });
+    }
+
+    test('a date of joining a year ahead is the limit: next year is fine, two years is not', async (t) => {
+      const w = await world(t);
+      const iso = (d) => d.toISOString().slice(0, 10);
+      const soon = new Date(Date.now() + 200 * 864e5);
+      const far = new Date(Date.now() + 800 * 864e5);
+      assert.equal((await upsert(w, w.hr, { id: w.e1.id, doj: iso(soon) })).doj, iso(soon));
+      await rejectsWith(upsert(w, w.hr, { id: w.e1.id, doj: iso(far) }), 'invalid_input');
+    });
+
+    const badPhone = {
+      'only dashes': '-----', 'letters': 'call me', 'too few digits (4)': '12-34', 'too many digits (16)': '1234567890123456',
+      'over 20 characters': '+91 98765 43210 12345 6', 'a formula': '=1+1', 'an @ sign': '98765@4321',
+    };
+    for (const [name, phone] of Object.entries(badPhone)) {
+      test(`refuses a phone with ${name} and changes nothing`, async (t) => {
+        const w = await world(t);
+        await rejectsWith(upsert(w, w.hr, { id: w.e1.id, phone }), 'invalid_input');
+        assert.equal((await profile(w.db, w.e1.id)).phone, null);
+      });
+    }
+
+    test('accepts the phone limits: 5 digits and 15 digits', async (t) => {
+      const w = await world(t);
+      assert.equal((await upsert(w, w.hr, { id: w.e1.id, phone: '12345' })).phone, '12345');
+      assert.equal((await upsert(w, w.hr, { id: w.e1.id, phone: '+123456789012345' })).phone, '+123456789012345');
+    });
+
+    test('a supervisor reads the phone of their team only; an employee reads only their own', async (t) => {
+      const w = await world(t);
+      await upsert(w, w.hr, { id: w.e1.id, phone: '9876543210', doj: '2024-08-01' });
+      await upsert(w, w.hr, { id: w.e4.id, phone: '9123456780' });
+      const sup = await w.db.query(w.sup, `select id, phone from public.profiles where phone is not null`);
+      assert.deepEqual(sup.map((r) => r.id), [w.e1.id], 'sup sees e1 (own team), not e4 (another team)');
+      const own = await w.db.query(w.e1, `select id, phone from public.profiles where phone is not null`);
+      assert.deepEqual(own.map((r) => r.id), [w.e1.id]);
+      const other = await w.db.query(w.e2, `select id, phone from public.profiles where phone is not null`);
+      assert.deepEqual(other, [], 'a colleague sees nobody’s phone');
     });
   });
 

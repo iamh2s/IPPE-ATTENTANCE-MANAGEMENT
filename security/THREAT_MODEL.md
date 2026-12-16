@@ -220,6 +220,77 @@ Restore runs on the owner's PC, with the private key and its passphrase.
 | T-73 | A restore goes wrong: live database, wrong or forged file, plaintext on disk | Medium | Restore decrypts and checks the file before it connects. It refuses a database that holds data unless `--force`, runs as one transaction, checks row counts against the manifest, and writes nothing to disk (CI-15). Routed: show the backup date, row counts and HR emails, then require typing `yes`; README must say to set `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE`; `VERSION.txt` records `GITHUB_SHA`, which is the private repo's commit, not `CODE_REF`. |
 | T-74 | A machine in the middle on the runner-to-pooler path | Low | `ssl: 'require'` does not verify the certificate. Supabase documents `verify-full` with its CA certificate. Switch after the first real run (already a `shortcut:` in lib.mjs). |
 
+### 5.18 Location check-in and zones (step B: `check_in`, `ping_location`, `get_zones`, `upsert_zone`, `js/geo.js`, `js/checkin.js`)
+
+**What is sent.** The device sends latitude, longitude and accuracy in metres, in the POST body of two RPCs:
+- `check_in`: once, when the person checks in;
+- `ping_location`: every 2 minutes (`PING_MS`), and only while the person is checked in, the page is visible, and they are not at lunch or checked out.
+
+A hidden or closed page sends nothing. Supervisors and HR also read their device's position on the Zones page to fill a zone's centre. That position becomes the zone, which is a workplace and not a person.
+
+**What is kept.** The sent position is compared with the zone circles, then dropped. No table, error message, error detail or hint holds it (Z-06 scans every public and private table, the rate log included). What is kept in `checkins`:
+- `in_zone_id`: the zone checked in from;
+- `last_inside_at`, `first_out_at`: the last ping inside a zone, and the first ping outside since then;
+- `auto_out`: whether the server checked the person out.
+
+These are location-derived personal data at zone granularity: "inside zone X at 10:42".
+- `get_checkins` hides `in_zone_id`, `last_inside_at` and `first_out_at` from everyone, supervisors and HR included.
+- The person sees their own values in the `check_in` and `ping_location` replies.
+- The daily backup saves every column (B-02), so the values stay in `monthly-` releases for up to 365 days (T-54).
+
+**What the client decides.** Only the position and accuracy. The time, the date, the person and the zone come from the server:
+- the check-in RPCs take no other argument (Z-05);
+- `now()` stamps every time;
+- the zone is found by the server among the zones that apply to the caller (Z-01);
+- all five RPCs are `volatile`, so PostgREST accepts them only as POST, and a position never sits in a URL or an access log (Z-05).
+
+| ID | Threat | Rating | Control and status |
+|---|---|---|---|
+| T-75 | **Fake position.** A fake-GPS app, browser devtools sensors or a direct RPC call claims a position inside a zone, or accuracy 0. | Medium | **Accepted, by design** (README "Check-in and zones: limits"). Nothing in a browser can prove a position. The zone check catches honest mistakes, not cheating. Limits: the minimum radius is 100 m and the maximum accepted accuracy 150 m (`private.max_accuracy()`); NaN, infinities and out-of-range values give `location_unclear` (Z-04). A supervisor's mark stays the record and can overwrite the automatic P. |
+| T-76 | **Silence instead of leaving.** The person closes or hides the page, or blocks pings, so `ping_location` never sees them leave and there is no automatic check-out. | Low | **Accepted, by design.** Auto check-out is a convenience, not evidence. The day stays open until a manual check-out; supervisors see no `auto_out` and an open or late check-out. |
+| T-77 | **Client-chosen time or date.** A request backdates a check-in or a check-out. | High if open | **Mitigated** (Z-05). The RPCs take no time, date, person or zone argument, and the server clock stamps everything. |
+| T-78 | **Position kept or leaked.** A coordinate is stored in a table, the audit, the rate log, or an error the API returns. | High if open | **Mitigated in the database** (Z-06, plus Tester's "no coordinates are kept anywhere"). **Not testable here: Supabase's own logs.** PostgREST sends the body as a bind parameter, and Postgres normally logs only the statement text on error, not the values. Platform check in section 6. In the browser, the last fix lives only in memory (`js/geo.js` returns it; `js/checkin.js` passes it to the RPC). It is not written to storage or the console. |
+| T-79 | **Zone permission escalation.** A supervisor edits HR's or another supervisor's zone, picks the `everyone` scope, checks in at their own team zone (a zone at home), or an employee reads or writes zones. | High if open | **Mitigated** (Z-01, Z-02, and Tester's zones tests). The scope comes from the creator's role. Only HR or the creator may edit, and the scope never changes. A team zone applies only to the creator's team and stops applying when the creator is demoted or deactivated. |
+| T-80 | **Direct table access.** anon or authenticated reads or writes `zones` or `checkins` through PostgREST, or calls `private.zones_for`, `position_ok` or `dist_m`. | High if open | **Mitigated** (Z-03, C-01). RLS is on with no policy, and there are no table grants. The only private functions a signed-in user can run are `can_see` and `my_id`. |
+| T-81 | **Zone layout disclosure.** Another supervisor's team zone (perhaps a client site) is shown to a supervisor; employees learn where zones are. | Low | **Mitigated for supervisors** (Z-02: `get_zones` shows `everyone` zones and their own). An employee can still probe the boundary with `check_in`: `out_of_zone` versus success is an inside/outside oracle, and refused calls aren't rate-limited (R-07). Accepted: the zones are the employee's own workplaces. |
+| T-82 | **Ping flood.** Pings use up the write budget, or a hostile client floods them. | Low | **Mitigated** (Z-07). `check_in` and `ping_location` share the per-user write budget of 30 a minute. The app pings every 2 minutes, so it uses 1 of 30. A flood only exhausts the caller's own budget. |
+
+**Privacy notice for staff (the owner gives it before step B goes live).** Suggested wording. The owner should check it against their legal obligations (India's DPDP Act 2023 requires a notice for personal data). It names no person or email; add the HR contact when handing it out.
+
+> **Location in the attendance app**
+>
+> When you check in, the app asks your phone or computer for its location. While you are checked in and the app is open on screen, it asks again every 2 minutes. It stops at lunch, after you check out, and whenever the app is closed or in the background.
+>
+> **Why:** to confirm you are at a work site (a circle of 100 m or more set by HR or your supervisor), and to check you out automatically if you leave one.
+>
+> **What we keep:** your check-in and check-out times, which work site you checked in at, the last time the app found you inside a site that day, and whether you were checked out automatically. **We do not keep your location.** It is compared with the site circles and then discarded, and it is never shown to anyone.
+>
+> **Who sees what:** you see your own times. Your supervisor and HR see your times and whether a check-out was automatic. They do not see where you were.
+>
+> **How long:** with your attendance records, as HR decides. Encrypted backups keep a copy for up to one year.
+>
+> **If you say no:** you can refuse the location permission. Self check-in then works only if you are allowed to work from home; otherwise your supervisor or HR marks your attendance by hand.
+>
+> **Questions or corrections:** contact HR.
+
+### 5.19 Fixing check-in times (slice D: `correction_requests`, `request_correction`, `get_corrections`, `decide_correction`)
+
+**The flow.** A person asks for one of their four times (check-in, lunch start, lunch end, check-out) on a day to change. The day can be up to 31 days back (`private.corr_days()`) and the time can't be in the future. A supervisor (for their team as it is today) or HR decides. An approval writes the time into `checkins` and leaves a `checkin_change` audit row with the old and new time. A forgotten weekday check-in also marks P when the day has no mark (T-04). The table is RPC-only: RLS is on, there is no policy and there are no grants.
+
+| ID | Threat | Rating | Control and status |
+|---|---|---|---|
+| T-83 | **Self-approval.** Someone decides their own request, directly or through a second role. | High if open | **Mitigated** (K-03, plus Tester's tests). Nobody decides their own request, HR included; another HR must. A supervisor's own request goes to HR. Employees are refused before anything else. |
+| T-84 | **Cross-team decision.** A supervisor decides for another team, for HR, or after the person moved or the supervisor was demoted. | High if open | **Mitigated** (K-03, Tester). "Their team" means `supervisor_id` today, and the role is read at the call. An outsider gets `forbidden` even for a decided request, never `already_decided`, so the state doesn't leak. |
+| T-85 | **Forged request.** Extra keys aim it at another person's day, or pre-set `status`, `decided_by`, `new_time`, `id` or `created_at`. | High if open | **Mitigated** (K-01). Only `att_date`, `field`, `time` and `reason` are read. The person is the caller, the status is pending, and the time is built on the server from the India date and `HH:MM`. |
+| T-86 | **Made-up times, approved by a colluding or careless supervisor.** A request can name any time on a day up to 31 days back, up to now. | Medium | **Accepted, insider rule** (like section 8, "Supervisors can rewrite their team's history"). The approver is the control. Every approval is audited with the old and new time and the request id, and HR sees it in `get_audit`. |
+| T-87 | **Approval past the supervisor's 7-day window marks attendance.** T-04 marks P on an approved forgotten check-in. A supervisor can therefore mark a team member present 8 to 31 days back, which `save_day` refuses them (`date_locked`). It needs only the employee's request plus the supervisor's approval. | Medium | **OPEN (K-08 fails).** Fix in `decide_correction`, choosing one: (a) a supervisor approving a day older than `today − sup_days()` still writes the time but marks nothing (HR marks), or (b) it gives `date_locked`. HR keeps the 31 days. |
+| T-88 | **An approval that breaks the order** (check-in after lunch, check-out before check-in, lunch end without a start) half-applies. | Medium if open | **Mitigated** (K-04, plus Tester's order tests). The `checkins` check constraints refuse it, and the whole call rolls back: no time, no audit row, no mark, and the request stays pending. |
+| T-89 | **The reason as a channel.** Control characters, newline, bidi or zero-width characters fake a second line ("Approved by HR") or reverse text in the supervisor's list. The same goes for the attendance note and a zone name. | Low | **Mitigated by T-04** (K-02). `private.plain()` refuses U+0001–U+001F, U+007F–U+009F, U+200B–U+200F, U+202A–U+202E, U+2060–U+2064, U+2066–U+2069 and U+FEFF on the reason, the note and the zone name, with `invalid_input`. The UI already writes all of them as text nodes, so there is no XSS. |
+| T-90 | **The reason as personal data.** People explain late days with health or family details. The supervisor and HR read it, it is never deleted, and backups keep it up to 365 days. | Low | **Partly mitigated.** Visibility follows `can_see` (K-07): the person, their supervisor today, HR. Recommended: the same "no medical details" hint the note field has (T-40), next to the reason field. |
+| T-91 | **Request spam.** A person files many requests to flood their supervisor's list. | Low | **Bounded.** At most one pending request per day and field (4 × 32), plus the write budget of 30 a minute (K-05). After a rejection the same field can be asked again, still within the budget. |
+| T-92 | **Direct access.** anon or a signed-in role reads or writes `correction_requests` through PostgREST, or calls the RPCs or `private.correction_json` as anon. | High if open | **Mitigated** (K-06, C-01, Z-03's list of private functions a signed-in user may call). |
+| T-93 | **The request id as an oracle.** `decide_correction` gives `invalid_input` for an unknown id and `forbidden` for another team's, so a supervisor learns how many requests exist. | Info | **Accepted.** The ids are sequential anyway, and nothing about the request is revealed. |
+
 ## 6. Platform settings checklist (owner and devops)
 
 | Where | Value | Status |
@@ -236,6 +307,7 @@ Restore runs on the owner's PC, with the private key and its passphrase.
 | GitHub branch protection | Pull request and CI required | README Step 9 |
 | `db-deploy.yml` | `psql --single-transaction -q -v VERBOSITY=terse` | G-15, G-16 |
 | GitHub, Code security | Secret scanning and push protection on | Add to README |
+| Logs Explorer (API edge and Postgres) | After one refused check-in, search for the latitude that was sent: no hit (T-78) | Owner, once at step B go-live |
 | GitHub, Actions settings | Default workflow permissions read-only; Actions may not approve PRs; approval required for all outside collaborators | Add to README |
 
 ## 7. Contract gaps (for the master)
@@ -273,6 +345,7 @@ Restore runs on the owner's PC, with the private key and its passphrase.
 - Supervisors can rewrite their team's history inside the allowed window (audited).
 - A meta CSP cannot set `frame-ancestors` or `report-uri`.
 - Data is kept indefinitely until HR decides on retention.
+- A fake GPS position passes the zone check (T-75). A page that stops pinging is never checked out automatically (T-76).
 - **No 2FA on the code GitHub account (owner's decision, S-11).**
   - **Risk:** a password takeover of that account can push to `main`. That deploys the app (Pages, plus `schema.sql` through db-deploy) and can replace the repo's Actions secrets, or push a workflow on `main` that uses them.
   - **What limits it for the backups:** the backup job runs only the commit pinned in `CODE_REF`, so a takeover can't change what that job runs until someone bumps the pin after reviewing the diff (T-66). The backups live in the HR account, which the code account can't reach (T-67). Every change to `main` shows in the history and in GitHub's push emails.

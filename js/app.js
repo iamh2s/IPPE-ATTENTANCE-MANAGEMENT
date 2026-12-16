@@ -9,6 +9,8 @@ import * as mark from './mark.js';
 import * as reports from './reports.js';
 import * as people from './people.js';
 import * as codes from './codes.js';
+import * as zones from './zones.js';
+import * as requests from './requests.js';
 import * as audit from './audit.js';
 
 const ALL = ['employee', 'supervisor', 'hr'];
@@ -19,6 +21,8 @@ const SECTIONS = {
   reports: { title: 'Reports', roles: ['hr'], mod: reports },
   people: { title: 'People', roles: ['hr'], mod: people },
   codes: { title: 'Status codes', roles: ['hr'], mod: codes },
+  requests: { title: 'Requests', roles: ['supervisor', 'hr'], mod: requests },
+  zones: { title: 'Zones', roles: ['supervisor', 'hr'], mod: zones },
   audit: { title: 'Audit log', roles: ['hr'], mod: audit },
 };
 const IDS = Object.keys(SECTIONS);
@@ -140,7 +144,7 @@ function start() {
   $('#who-role').textContent = ROLES[me.role];
   allowed = IDS.filter((id) => SECTIONS[id].roles.includes(me.role));
   for (const id of IDS) $(`#nav-${id}`).parentElement.hidden = !allowed.includes(id);
-  $('#nav-general').hidden = $('#nav-more').hidden = !['people', 'codes', 'audit'].some((id) => allowed.includes(id));
+  $('#nav-general').hidden = $('#nav-more').hidden = !['people', 'codes', 'requests', 'zones', 'audit'].some((id) => allowed.includes(id));
   $('#swirl-date').textContent = `${weekday(today())}, ${fmtDate(today())}`;
   for (const id of allowed) SECTIONS[id].mod.init();
   screen('app');

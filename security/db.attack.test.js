@@ -4,7 +4,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { world, rejectsWith, denied, SKIP, row, addDays, sundayOnOrBefore } from '../tests/db/harness.js';
+import { readFileSync } from 'node:fs';
+import { world, rejectsWith, denied, SKIP, row, addDays, sundayOnOrBefore, HQ, north } from '../tests/db/harness.js';
 
 const CODES = ['not_registered', 'inactive', 'forbidden', 'rate_limited', 'too_many_rows', 'range_too_large',
   'wfh_not_allowed', 'last_hr', 'unknown_code', 'duplicate', 'invalid_input', 'date_locked'];
@@ -361,29 +362,33 @@ describe('A: what anon can run', { skip: SKIP }, () => {
 
 // The daily backup (private repo ippe-attendance-backups) connects as backup_reader: its reach is what a leaked SUPABASE_BACKUP_DB_URL exposes (T-64).
 describe('B: backup_reader reach (private-repo backup, T-64)', { skip: SKIP }, () => {
-  const TABLES = ['public.attendance', 'public.attendance_audit', 'public.profiles', 'public.status_codes'];
+  // Exactly what the backup saves (scripts/backup/lib.mjs TABLES), so a new table needs no edit here: the reader's grants must match it.
+  const TABLES = [...(/^(?:export )?const TABLES = \[(.*)\];$/m.exec(readFileSync(new URL('../scripts/backup/lib.mjs', import.meta.url), 'utf8'))?.[1] ?? '')
+    .matchAll(/\[\s*'(\w+)'/g)].map((m) => `public.${m[1]}`).sort();
+  const SEEDED = ['public.attendance', 'public.attendance_audit', 'public.profiles', 'public.status_codes']; // rows from the world fixture plus save_day
   const landed = async (t, db) => (await db.sql(`select 1 from pg_roles where rolname = 'backup_reader'`)).length > 0
     || (t.todo('B-03: role backup_reader has not landed in supabase/schema.sql'), false);
   const asReader = (db, text) => db.pg.transaction(async (tx) => { await tx.exec('set local role backup_reader'); return (await tx.query(text)).rows; });
 
-  test('B-01 backup_reader is NOLOGIN in git, has no admin attribute, and no API role is a member of it or it of them', async (t) => {
+  test('B-01 backup_reader is NOLOGIN and BYPASSRLS in git, has no admin attribute, and no API role is a member of it or it of them', async (t) => {
     const w = await world(t);
     if (!(await landed(t, w.db))) return;
-    const [r] = await w.db.sql(`select rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolreplication from pg_roles where rolname = 'backup_reader'`);
-    assert.deepEqual(r, { rolcanlogin: false, rolsuper: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false });
+    const [r] = await w.db.sql(`select rolcanlogin, rolbypassrls, rolsuper, rolcreaterole, rolcreatedb, rolreplication from pg_roles where rolname = 'backup_reader'`);
+    assert.deepEqual(r, { rolcanlogin: false, rolbypassrls: true, rolsuper: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false });
     const links = await w.db.sql(`select a.rolname as member, b.rolname as of from pg_auth_members m join pg_roles a on a.oid = m.member
                                    join pg_roles b on b.oid = m.roleid where 'backup_reader' in (a.rolname, b.rolname)`);
     // Only the creating admin may hold it (Postgres 16+ records that); anon/authenticated holding it would expose every row.
     assert.deepEqual(links.filter((l) => !(l.of === 'backup_reader' && ['postgres', 'supabase_admin'].includes(l.member))), []);
   });
 
-  test('B-02 privileges: SELECT on exactly the four tables; no write, function, sequence, private or auth access', async (t) => {
+  test('B-02 privileges: SELECT on exactly the tables the backup saves; no write, function, sequence, private or auth access', async (t) => {
+    assert.ok(TABLES.length >= SEEDED.length && SEEDED.every((x) => TABLES.includes(x)), `could not read TABLES from scripts/backup/lib.mjs: ${TABLES}`);
     const w = await world(t);
     if (!(await landed(t, w.db))) return;
     const rel = (priv) => w.db.sql(`select n.nspname || '.' || c.relname as t from pg_class c join pg_namespace n on n.oid = c.relnamespace
       where c.relkind in ('r', 'v', 'm', 'p', 'f') and n.nspname not in ('pg_catalog', 'information_schema')
         and has_any_column_privilege('backup_reader', c.oid, '${priv}') order by 1`);
-    assert.deepEqual((await rel('SELECT')).map((r) => r.t), TABLES);
+    assert.deepEqual((await rel('SELECT')).map((r) => r.t), TABLES, 'backup_reader reads exactly what the backup saves (grant in schema.sql = TABLES in lib.mjs)');
     assert.deepEqual(await rel('INSERT, UPDATE, REFERENCES'), []);
     assert.deepEqual(await w.db.sql(`select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema')
       and ((c.relkind in ('r', 'p') and has_table_privilege('backup_reader', c.oid, 'DELETE, TRUNCATE, TRIGGER'))
@@ -395,13 +400,13 @@ describe('B: backup_reader reach (private-repo backup, T-64)', { skip: SKIP }, (
     assert.deepEqual(s, { private: false, auth: false, creates: 0 });
   });
 
-  test('B-03 as backup_reader: every row of the four tables is readable (RLS hides none); writes, RPCs, private and auth are refused', async (t) => {
+  test('B-03 as backup_reader: every row of the backed-up tables is readable (RLS hides none); writes, RPCs, private and auth are refused', async (t) => {
     const w = await world(t);
     if (!(await landed(t, w.db))) return;
     await w.db.rpc(w.hr, 'save_day', { p_date: await yesterday(w.db), p_rows: [row(w.e1, 'P')] }); // gives attendance and audit rows
     for (const tbl of TABLES) {
       const [{ n }] = await w.db.sql(`select count(*)::int as n from ${tbl}`);
-      assert.ok(n > 0, `${tbl} has fixture rows`);
+      if (SEEDED.includes(tbl)) assert.ok(n > 0, `${tbl} has fixture rows`); // the others rely on BYPASSRLS (B-01)
       assert.deepEqual(await asReader(w.db, `select count(*)::int as n from ${tbl}`), [{ n }], `${tbl}: backup_reader must see every row`);
     }
     for (const q of [`insert into public.status_codes (code, label) values ('ZZ', 'x')`, `update public.profiles set full_name = 'x'`,
@@ -409,5 +414,285 @@ describe('B: backup_reader reach (private-repo backup, T-64)', { skip: SKIP }, (
       `select count(*) from auth.users`, `select count(*) from auth.identities`]) {
       await denied(asReader(w.db, q));
     }
+  });
+});
+
+// Step B: zones and location check-in (THREAT_MODEL 5.18). A position is a claim by the device (fake GPS is a known limit);
+// everything else, above all the time, must come from the server, and no position may be kept anywhere.
+describe('Z: zones and location (step B)', { skip: SKIP }, () => {
+  const at = (p, accuracy = 10) => ({ p_lat: p.lat, p_lng: p.lng, p_accuracy: accuracy });
+  const zonesNow = (db) => db.sql('select id, name, lat, lng, radius_m, scope, active, created_by from public.zones order by id');
+
+  test("Z-01 a supervisor's own team zone never lets that supervisor check in (it applies to the team only)", async (t) => {
+    const w = await world(t);
+    await w.db.addZone({ by: w.hr, name: 'HQ' });
+    const home = north(HQ, 5000);
+    await w.db.rpc(w.sup, 'upsert_zone', { p: { name: 'Sam home', lat: home.lat, lng: home.lng } });
+    await rejectsWith(w.db.rpc(w.sup, 'check_in', at(home)), 'out_of_zone');
+    assert.deepEqual(await w.db.sql('select 1 from public.checkins where employee_id = $1', [w.sup.id]), []);
+    assert.equal((await w.db.rpc(w.e1, 'check_in', at(home))).zone_name, 'Sam home'); // the team zone works for the team
+  });
+
+  test("Z-02 zone writes: no supervisor edits HR's or another supervisor's zone, picks a scope, or reads other teams' zones; employees get nothing", async (t) => {
+    const w = await world(t);
+    const z0 = await w.db.addZone({ by: w.hr, name: 'HQ' });
+    const z2 = await w.db.addZone({ by: w.sup2, name: 'Sia site', scope: 'team', lat: north(HQ, 3000).lat });
+    const before = await zonesNow(w.db);
+    for (const p of [{ id: z0.id, active: false }, { id: z0.id, lat: 0 }, { id: z0.id, radius_m: 2000 }, { id: z2.id, active: false },
+      { id: z2.id, name: 'Mine now' }, { name: 'Branch', lat: 1, lng: 1, scope: 'everyone' }, { name: 'Branch', lat: 1, lng: 1, scope: 'Everyone' },
+      { name: 'Branch', lat: 1, lng: 1, scope: null }, { id: null, name: 'Branch', lat: 1, lng: 1, scope: 'everyone' }]) {
+      await rejectsWith(w.db.rpc(w.sup, 'upsert_zone', { p }), 'forbidden');
+    }
+    assert.deepEqual(await zonesNow(w.db), before);
+    assert.deepEqual(await w.db.sql(`select 1 from public.attendance_audit where action = 'zone_change' and changed_by = $1`, [w.sup.id]), []);
+    assert.ok(!(await w.db.rpc(w.sup, 'get_zones')).some((z) => z.id === z2.id), "another supervisor's zone (and its coordinates) stays hidden");
+    for (const who of [w.e1, w.wfh, w.free]) {
+      await rejectsWith(w.db.rpc(who, 'get_zones'), 'forbidden');
+      await rejectsWith(w.db.rpc(who, 'upsert_zone', { p: { name: 'Mine', lat: 1, lng: 1 } }), 'forbidden');
+    }
+  });
+
+  test('Z-03 zones and checkins: no direct read or write by anon or any signed-in role; private zone helpers are not callable', async (t) => {
+    const w = await world(t);
+    const z = await w.db.addZone({ by: w.hr });
+    const writes = [
+      `insert into public.zones (name, lat, lng, scope, created_by) values ('x', 0, 0, 'everyone', '${w.hr.id}')`,
+      `update public.zones set radius_m = 2000 where id = ${z.id}`,
+      ['delete', `from public.zones where id = ${z.id}`].join(' '),
+      `insert into public.checkins (employee_id, att_date) values ('${w.e1.id}', current_date)`,
+      'update public.checkins set check_out = now()',
+      ['delete', 'from public.checkins'].join(' '),
+    ];
+    for (const who of ['anon', w.e1, w.sup, w.hr]) {
+      for (const q of ['select * from public.zones', 'select * from public.checkins', ...writes]) await denied(w.db.query(who, q));
+    }
+    for (const q of [`select * from private.zones_for('${w.e1.id}')`, 'select private.position_ok(0, 0, 0)', 'select private.dist_m(0, 0, 0, 0)']) {
+      await denied(w.db.query(w.e1, q));
+    }
+    // The only private functions a signed-in person may run (P-04); a helper defined after the grants would show up here.
+    const callable = await w.db.sql(`select p.oid::regprocedure::text as f from pg_proc p where p.pronamespace = 'private'::regnamespace
+      and has_function_privilege('authenticated', p.oid, 'execute') order by 1`);
+    assert.deepEqual(callable.map((r) => r.f), ['private.can_see(uuid)', 'private.my_id()']);
+  });
+
+  test("Z-04 only the position is the client's word: a forged accuracy passes (known limit), NaN and infinities are refused", async (t) => {
+    const w = await world(t);
+    await w.db.addZone({ by: w.hr });
+    for (const [lat, lng, acc] of [['NaN', '80.2707', '10'], ['13.0827', 'NaN', '10'], ['13.0827', '80.2707', 'NaN'],
+      ['Infinity', '80.2707', '10'], ['13.0827', '-Infinity', '10'], ['13.0827', '80.2707', 'Infinity'], ['13.0827', '80.2707', '-0.5']]) {
+      await rejectsWith(w.db.query(w.e1, 'select public.check_in($1::float8, $2::float8, $3::float8)', [lat, lng, acc]), 'location_unclear');
+    }
+    assert.equal((await w.db.rpc(w.e1, 'check_in', at(HQ, 0))).zone_name, 'Office'); // accuracy 0 is believed: GPS is the device's claim
+    await rejectsWith(w.db.query(w.e1, `select public.ping_location('NaN'::float8, 80.2707, 10)`), 'location_unclear');
+  });
+
+  test('Z-05 the server owns the time: the check-in RPCs take no time, date or zone argument, refuse GET, and stamp the server clock', async (t) => {
+    const w = await world(t);
+    const sig = await w.db.sql(`select p.proname as f, coalesce(array_to_string(p.proargnames, ','), '') as args,
+        pg_get_function_identity_arguments(p.oid) as types, p.provolatile as v
+      from pg_proc p where p.pronamespace = 'public'::regnamespace
+        and p.proname in ('check_in', 'ping_location', 'start_lunch', 'end_lunch', 'check_out') order by 1`);
+    const pos = { args: 'p_lat,p_lng,p_accuracy', types: 'p_lat double precision, p_lng double precision, p_accuracy double precision', v: 'v' };
+    // volatile: PostgREST takes them by POST only, so a position never sits in a URL (and an access log)
+    assert.deepEqual(sig, [{ f: 'check_in', ...pos }, { f: 'check_out', args: '', types: '', v: 'v' }, { f: 'end_lunch', args: '', types: '', v: 'v' },
+      { f: 'ping_location', ...pos }, { f: 'start_lunch', args: '', types: '', v: 'v' }]);
+    const iso = `${await w.db.today()}T05:30:00.000Z`;
+    await w.db.withClock(iso, () => w.db.rpc(w.e1, 'check_in'));
+    const [r] = await w.db.sql('select extract(epoch from check_in) * 1000 as ms, att_date::text as d from public.checkins where employee_id = $1', [w.e1.id]);
+    assert.equal(Number(r.ms), Date.parse(iso));
+    assert.equal(r.d, iso.slice(0, 10));
+  });
+
+  test('Z-06 a sent position appears in no table (public or private, rate log included) and in no error message, detail or hint', async (t) => {
+    const w = await world(t);
+    await w.db.addZone({ by: w.hr });
+    const inside = { lat: 13.08271234567, lng: 80.27079876543 }, outside = { lat: 13.55512345678, lng: 80.27079876543 };
+    const sent = ['1234567', '9876543', '5512345678'];
+    const errors = [];
+    const tryCall = async (who, name, args) => { try { await w.db.rpc(who, name, args); } catch (e) { errors.push([e.message, e.detail, e.hint].filter(Boolean).join(' | ')); } }; // PostgREST returns detail and hint too
+    await tryCall(w.e1, 'check_in', at(outside));
+    await tryCall(w.e1, 'check_in', at(outside, 151));
+    await tryCall(w.e1, 'check_in', at(inside));
+    await tryCall(w.e1, 'ping_location', at(inside));
+    await tryCall(w.e1, 'ping_location', at(outside));
+    await tryCall(w.e2, 'ping_location', at(outside)); // not checked in
+    await tryCall(w.wfh, 'check_in', at(outside));
+    assert.deepEqual([...new Set(errors)].sort(), ['location_unclear', 'not_checked_in', 'out_of_zone']);
+    const tables = await w.db.sql(`select c.oid::regclass::text as t from pg_class c where c.relkind in ('r', 'p')
+      and c.relnamespace in ('public'::regnamespace, 'private'::regnamespace)`);
+    for (const { t: tbl } of tables) {
+      const hits = await w.db.sql(`select 1 from ${tbl} x where ${sent.map((_, i) => `row_to_json(x)::text like $${i + 1}`).join(' or ')}`,
+        sent.map((s) => `%${s}%`));
+      assert.deepEqual(hits, [], `${tbl} holds a sent coordinate`);
+    }
+  });
+
+  test('Z-07 check_in and ping_location spend the per-user write budget (30 a minute)', async (t) => {
+    const w = await world(t);
+    await w.db.addZone({ by: w.hr });
+    const fill = (who, n) => w.db.sql(`insert into private.rate_log (user_id, rpc) select $1, 'write' from generate_series(1, $2)`, [who.sub, n]);
+    await fill(w.e1, 30);
+    await rejectsWith(w.db.rpc(w.e1, 'check_in', at(HQ)), 'rate_limited');
+    assert.deepEqual(await w.db.sql('select 1 from public.checkins where employee_id = $1', [w.e1.id]), []);
+    await w.db.rpc(w.e2, 'check_in', at(HQ));
+    await fill(w.e2, 29); // 1 (check_in) + 29 = 30
+    await rejectsWith(w.db.rpc(w.e2, 'ping_location', at(HQ)), 'rate_limited');
+    await w.db.ageRateLog();
+    assert.ok(await w.db.rpc(w.e2, 'ping_location', at(HQ)), 'a minute later pings work again');
+  });
+});
+
+// Slice D, "fix my times" (THREAT_MODEL 5.19). Tester's tests/db/corrections.test.js covers the happy paths and the order
+// rules; these go after what an attacker would try: smuggled keys, self-approval by any route, cross-team, state oracles,
+// whole-database side effects of a refused approval, every rate budget, direct access, and what each role can read.
+describe('K: time corrections (slice D)', { skip: SKIP }, () => {
+  const DAY = '2026-12-16';                       // a Wednesday; 13:00 UTC is 18:30 in India
+  const NOW = `${DAY}T13:00:00Z`;
+  const at = (w, fn, iso = NOW) => w.db.withClock(iso, fn);
+  const ask = (w, who, p, iso) => at(w, () => w.db.rpc(who, 'request_correction', { p }), iso);
+  const decide = (w, who, id, approve) => at(w, () => w.db.rpc(who, 'decide_correction', { p_id: id, p_approve: approve }));
+  const p = (extra = {}) => ({ att_date: DAY, field: 'check_in', time: '09:30', reason: 'Forgot to press the button', ...extra });
+  const requests = (db) => db.sql('select * from public.correction_requests order by id');
+  // Everything a decision could touch, superuser view.
+  const snapshot = async (db) => Promise.all(['public.checkins', 'public.attendance', 'public.attendance_audit', 'public.correction_requests']
+    .map((tb) => db.sql(`select row_to_json(x)::text as r from ${tb} x order by 1`)));
+
+  test('K-01 the request is always the caller\'s and always pending: smuggled keys change nothing', async (t) => {
+    const w = await world(t);
+    const r = await ask(w, w.e1, p({ employee_id: w.e2.id, status: 'approved', decided_by: w.hr.id, decided_at: NOW, new_time: '2026-12-16T00:00:00Z',
+      id: 1, created_at: '2020-01-01T00:00:00Z' }));
+    const [row] = await requests(w.db);
+    assert.equal(row.employee_id, w.e1.id);
+    assert.equal(row.status, 'pending');
+    assert.equal(row.decided_by, null);
+    assert.equal(new Date(row.new_time).toISOString(), '2026-12-16T04:00:00.000Z'); // 09:30 India, from "time" only
+    assert.equal(new Date(row.created_at).toISOString(), new Date(NOW).toISOString());
+    assert.equal(r.can_decide, false);
+  });
+
+  test('K-02 what can be asked: only the four fields, the last 31 days, not the future; reason, note and zone name are plain text', async (t) => {
+    const w = await world(t);
+    for (const bad of [p({ att_date: '2026-11-14' }), p({ att_date: '2026-12-17' }), p({ time: '18:31' }), // 32 days back, tomorrow, a minute ahead
+      p({ field: 'CHECK_IN' }), p({ field: 'check_in ' }), p({ field: 'auto_out' }), p({ field: 'in_zone_id' }), p({ field: 'last_inside_at' }),
+      p({ field: "check_in'; --" }), p({ reason: 'x'.repeat(301) }), p({ att_date: '2026-12-16T00:00' }), p({ time: '09:30+05' })]) {
+      await rejectsWith(ask(w, w.e1, bad), 'invalid_input');
+    }
+    // T-04 plain text: control characters and invisible or direction characters would let free text fake a second line or reverse
+    // text on someone else's screen. One sample per refused range, both edges where the range is wider than one character.
+    const BAD = ['\u0001', '\u0007', '\t', '\n', '\r', '\u001F', '\u007F', '\u0085', '\u009F', '\u200B', '\u200F', '\u202A', '\u202E',
+      '\u2060', '\u2064', '\u2066', '\u2069', '\uFEFF'];
+    const D = '2026-12-15';
+    for (const c of BAD) {
+      const code = c.codePointAt(0).toString(16);
+      await rejectsWith(ask(w, w.e1, p({ reason: `late${c}Approved by HR` })), 'invalid_input').catch((e) => assert.fail(`reason U+${code}: ${e.message}`));
+      await rejectsWith(at(w, () => w.db.rpc(w.sup, 'save_day', { p_date: D, p_rows: [row(w.e1, 'P', `ok${c}x`)] })), 'invalid_input')
+        .catch((e) => assert.fail(`note U+${code}: ${e.message}`));
+      await rejectsWith(at(w, () => w.db.rpc(w.hr, 'upsert_zone', { p: { name: `Site${c}A`, lat: 1, lng: 1 } })), 'invalid_input')
+        .catch((e) => assert.fail(`zone name U+${code}: ${e.message}`));
+    }
+    assert.deepEqual(await w.db.sql('select 1 from public.attendance union all select 1 from public.zones'), []);
+    assert.deepEqual(await requests(w.db), []);
+    assert.ok(await ask(w, w.e1, p({ att_date: '2026-11-15', reason: 'Läuft — ಸರಿ 👍 (ok)' })), 'day 31 and non-Latin text are fine');
+    assert.ok(await at(w, () => w.db.rpc(w.hr, 'upsert_zone', { p: { name: 'ಕಚೇರಿ Site — 2', lat: 1, lng: 1 } })), 'plain non-Latin zone names are fine');
+  });
+
+  test('K-03 who decides: nobody their own, no supervisor outside their team, no employee, nobody twice; refusals leave no trace', async (t) => {
+    const w = await world(t);
+    const mine = await ask(w, w.sup, p());
+    const hrs = await ask(w, w.hr, p());
+    const e1 = await ask(w, w.e1, p());
+    const e4 = await ask(w, w.e4, p());
+    const before = await snapshot(w.db);
+    for (const [who, r] of [[w.sup, mine], [w.hr, hrs], [w.sup2, e1], [w.sup, e4], [w.sup, hrs], [w.e2, e1], [w.e1, e1], [w.wfh, e1]]) {
+      for (const approve of [true, false]) await rejectsWith(decide(w, who, r.id, approve), 'forbidden');
+    }
+    assert.deepEqual(await snapshot(w.db), before);
+    await decide(w, w.sup, e1.id, false);
+    for (const approve of [true, false]) {
+      await rejectsWith(decide(w, w.hr, e1.id, approve), 'already_decided');
+      await rejectsWith(decide(w, w.sup2, e1.id, approve), 'forbidden'); // an outsider learns nothing about the state
+    }
+    assert.equal((await requests(w.db)).find((r) => r.id === e1.id).status, 'rejected');
+  });
+
+  test('K-04 an approval that would break the order changes nothing anywhere: no time, no audit, no mark, still pending', async (t) => {
+    const w = await world(t);
+    await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, lunch_start, lunch_end, check_out) values ($1, $2, $3, $4, $5, $6)`,
+      [w.e1.id, DAY, `${DAY}T04:00:00Z`, `${DAY}T07:00:00Z`, `${DAY}T07:45:00Z`, `${DAY}T12:30:00Z`]);
+    for (const [field, time] of [['check_in', '18:15'], ['lunch_start', '09:00'], ['lunch_end', '12:00'], ['check_out', '09:00']]) {
+      const r = await ask(w, w.e1, p({ field, time }));
+      const before = await snapshot(w.db);
+      for (const who of [w.sup, w.hr]) {
+        await rejectsWith(decide(w, who, r.id, true), 'invalid_input');
+        assert.deepEqual(await snapshot(w.db), before, `${field} by ${who.email}`);
+      }
+      await decide(w, w.hr, r.id, false);
+    }
+    assert.deepEqual(await w.db.sql(`select 1 from public.attendance_audit where action = 'checkin_change'`), []);
+  });
+
+  test('K-05 rate limits: request_correction and decide_correction spend the write budget, get_corrections the read budget', async (t) => {
+    const w = await world(t);
+    const fill = (who, cls, n) => w.db.sql(`insert into private.rate_log (user_id, rpc, called_at) select $1, $2, $3 from generate_series(1, $4)`,
+      [who.sub, cls, NOW, n]);
+    const r = await ask(w, w.e1, p());
+    await fill(w.e2, 'write', 30);
+    await rejectsWith(ask(w, w.e2, p()), 'rate_limited');
+    await fill(w.sup, 'write', 30);
+    await rejectsWith(decide(w, w.sup, r.id, true), 'rate_limited');
+    await fill(w.e1, 'read', 60);
+    await rejectsWith(at(w, () => w.db.rpc(w.e1, 'get_corrections')), 'rate_limited');
+    assert.equal((await requests(w.db)).length, 1);
+    assert.equal((await requests(w.db))[0].status, 'pending');
+  });
+
+  test('K-06 correction_requests: no direct read or write by anon or any role; anon calls none of the RPCs', async (t) => {
+    const w = await world(t);
+    const r = await ask(w, w.e1, p());
+    const writes = [
+      `insert into public.correction_requests (employee_id, att_date, field, new_time, reason) values ('${w.e1.id}', current_date, 'check_in', now(), 'x')`,
+      // one column each, no WHERE (it needs SELECT): a single-column grant must not slip past, since RLS with no policy updates nothing silently
+      `update public.correction_requests set status = 'rejected'`,
+      `update public.correction_requests set reason = 'changed'`,
+      `update public.correction_requests set decided_by = '${w.hr.id}'`,
+      ['delete', `from public.correction_requests where id = ${r.id}`].join(' '),
+    ];
+    for (const who of ['anon', w.e1, w.sup, w.hr]) {
+      for (const q of ['select * from public.correction_requests', ...writes]) await denied(w.db.query(who, q));
+    }
+    for (const q of [`select public.request_correction('{}'::jsonb)`, `select public.get_corrections()`, `select public.decide_correction(${r.id}, true)`,
+      `select private.correction_json(r, p) from public.correction_requests r, public.profiles p`]) {
+      await denied(w.db.query('anon', q));
+    }
+    await denied(w.db.query(w.e1, `select private.correction_json(null::public.correction_requests, null::public.profiles)`));
+  });
+
+  test('K-07 get_corrections shows each role only what it may see, with no email, uuid of the decider, or position', async (t) => {
+    const w = await world(t);
+    const ids = {};
+    for (const who of ['e1', 'e2', 'e4', 'free', 'sup', 'sup2', 'hr', 'hr2']) ids[who] = (await ask(w, w[who], p())).id;
+    const seen = async (who) => (await at(w, () => w.db.rpc(w[who], 'get_corrections', { p_status: 'all' }))).map((r) => r.id).sort((a, b) => a - b);
+    const of = (...names) => names.map((n) => ids[n]).sort((a, b) => a - b);
+    assert.deepEqual(await seen('e1'), of('e1'));
+    assert.deepEqual(await seen('e4'), of('e4'));
+    assert.deepEqual(await seen('free'), of('free'));
+    assert.deepEqual(await seen('sup'), of('e1', 'e2', 'sup'));
+    assert.deepEqual(await seen('sup2'), of('e4', 'sup2'));
+    assert.deepEqual(await seen('hr'), Object.values(ids).sort((a, b) => a - b));
+    await rejectsWith(at(w, () => w.db.rpc(w.stranger, 'get_corrections')), 'not_registered');
+    const [one] = await at(w, () => w.db.rpc(w.sup, 'get_corrections', { p_status: 'all' }));
+    assert.deepEqual(Object.keys(one).sort(), ['att_date', 'can_decide', 'created_at', 'decided_at', 'decided_by_name', 'employee_id', 'field',
+      'full_name', 'id', 'new_time', 'reason', 'status']);
+    assert.doesNotMatch(JSON.stringify(await at(w, () => w.db.rpc(w.hr, 'get_corrections', { p_status: 'all' }))), /@/);
+  });
+
+  test('K-08 a supervisor cannot mark attendance through an approval outside their 7-day save_day window (date_locked)', async (t) => {
+    const w = await world(t);
+    const old = '2026-11-26'; // a Thursday, 20 days back: inside the 31-day request window, outside the supervisor's 7
+    const r = await ask(w, w.e1, p({ att_date: old }));
+    await rejectsWith(at(w, () => w.db.rpc(w.sup, 'save_day', { p_date: old, p_rows: [row(w.e1, 'P')] })), 'date_locked');
+    try { await decide(w, w.sup, r.id, true); } catch (e) { assert.equal(e.message, 'date_locked'); } // refusing is fine too
+    assert.deepEqual(await w.db.sql('select status from public.attendance where employee_id = $1 and att_date = $2', [w.e1.id, old]), [],
+      'T-04 marks P on an approved forgotten check-in: a supervisor must not reach a day save_day refuses them');
   });
 });
