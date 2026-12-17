@@ -88,18 +88,19 @@ async function load(announce) {
   const t = today();
   const mon = monday(t);
   const monthStart = `${t.slice(0, 8)}01`;
-  const p_from = monthStart < mon ? monthStart : mon; // the month and the week may start in different months
-  const p_to = addDays(mon, 6);
+  const hr = state.me.role === 'hr'; // HR's dashboard is today only: no week chart, month gauge or comp-off card
+  const p_from = hr ? t : monthStart < mon ? monthStart : mon; // the month and the week may start in different months
+  const p_to = hr ? t : addDays(mon, 6);
   const p_employee = state.me.id;
   const ok = fresh();
-  const res = await run(() => Promise.all([rpc('get_attendance', { p_from, p_to }), rpc('get_comp_off', { p_employee })]), $('#sec-dashboard'));
+  const res = await run(() => Promise.all([rpc('get_attendance', { p_from, p_to }), hr ? [] : rpc('get_comp_off', { p_employee })]), $('#sec-dashboard'));
   if (!res || !ok()) return;
   cache = { day: t, rows: res[0], co: res[1][0] ?? { earned: 0, used: 0, balance: 0 } };
   render(announce);
 }
 
 function render(announce) {
-  const { me, codeOf } = state;
+  const { me } = state;
   const t = today();
   const team = roster();
   const ids = new Set(team.map((p) => p.id));
@@ -112,6 +113,7 @@ function render(announce) {
   const todays = byDate.get(t) ?? [];
   const tt = tally(todays);
   const solo = me.role === 'employee';
+  const hr = me.role === 'hr';
 
   $('#dash-sub').textContent = `${weekday(t)}, ${fmtDate(t)} · ${solo ? 'Your attendance' : me.role === 'hr' ? `Everyone (${team.length})` : `Your team (${team.length})`}`;
 
@@ -129,6 +131,29 @@ function render(announce) {
     $(`#dash-stats [data-s="${k}"]`).textContent = subs[k];
   }
 
+  const rowOf = new Map(todays.map((r) => [r.employee_id, r]));
+  for (const id of ['card-week', 'card-gauge', 'team-card', 'co-card']) $(`#${id}`).hidden = hr;
+  $('#req-card').hidden = !hr;
+  if (!hr) charts(byDate, todays, team, rowOf);
+
+  const missing = solo ? [] : team.filter((p) => !rowOf.has(p.id));
+  $('#unmarked-card').hidden = solo;
+  $('#unmarked-list').replaceChildren(...missing.slice(0, 6).map((p) => el('li', {}, el('span', { class: 'av', 'aria-hidden': 'true' }, initials(p.full_name)), el('span', { class: 'nm' }, p.full_name))));
+  $('#unmarked-more').hidden = missing.length > 0 && missing.length <= 6;
+  $('#unmarked-more').textContent = missing.length ? `and ${missing.length - 6} more` : 'Everyone is marked for today.';
+  $('#unmarked-go').hidden = !missing.length;
+  $('#bell').hidden = solo || !missing.length;
+  $('#bell-n').textContent = String(missing.length);
+  $('#bell-t').textContent = `${missing.length} ${missing.length === 1 ? 'person is' : 'people are'} not marked today`;
+
+  if (announce) $('#dash-live').textContent = `Dashboard updated. Present ${tt.present}, absent ${tt.absent}, on leave ${tt.leave}, working from home or on duty ${tt.remote}.`;
+}
+
+// The week chart, the month gauge, the team list and the comp-off card: everyone but HR.
+function charts(byDate, todays, team, rowOf) {
+  const { codeOf } = state;
+  const t = today();
+  const me = state.me;
   // 2. Weekly bars
   const mon = monday(t);
   $('#week-range').textContent = `${fmtDate(mon)} – ${fmtDate(addDays(mon, 6))}`;
@@ -170,7 +195,6 @@ function render(announce) {
   $('#gauge-text').textContent = n ? `This month so far: ${pct}% present. ${gp} present or working away, ${mt.leave} on leave, ${mt.absent} absent, out of ${n} marks.` : 'Nothing is marked this month yet.';
 
   // 4. Team list with today's status
-  const rowOf = new Map(todays.map((r) => [r.employee_id, r]));
   const items = team.map((p) => {
     const r = rowOf.get(p.id);
     const c = r && codeOf.get(r.status);
@@ -190,22 +214,10 @@ function render(announce) {
   $('#team-empty').textContent = me.role === 'hr' ? 'No active employees yet. Add people under People.' : 'No active employees are assigned to you. Ask HR to assign your team.';
   filter();
 
-  // 5. Comp-off, and who still has no mark today
+  // 5. Comp-off
   const { balance, earned, used } = cache.co;
   $('#co-big').textContent = String(balance);
   $('#co-text').textContent = balance > 0 ? `comp-off day${balance === 1 ? '' : 's'} available. ${earned} earned, ${used} used.` : `No comp-off days available. ${earned} earned, ${used} used.`;
-
-  const missing = solo ? [] : team.filter((p) => !rowOf.has(p.id));
-  $('#unmarked-card').hidden = solo;
-  $('#unmarked-list').replaceChildren(...missing.slice(0, 6).map((p) => el('li', {}, el('span', { class: 'av', 'aria-hidden': 'true' }, initials(p.full_name)), el('span', { class: 'nm' }, p.full_name))));
-  $('#unmarked-more').hidden = missing.length > 0 && missing.length <= 6;
-  $('#unmarked-more').textContent = missing.length ? `and ${missing.length - 6} more` : 'Everyone is marked for today.';
-  $('#unmarked-go').hidden = !missing.length;
-  $('#bell').hidden = solo || !missing.length;
-  $('#bell-n').textContent = String(missing.length);
-  $('#bell-t').textContent = `${missing.length} ${missing.length === 1 ? 'person is' : 'people are'} not marked today`;
-
-  if (announce) $('#dash-live').textContent = `Dashboard updated. Present ${tt.present}, absent ${tt.absent}, on leave ${tt.leave}, working from home or on duty ${tt.remote}.`;
 }
 
 // The top-bar search filters the team list; the count says how many are showing.

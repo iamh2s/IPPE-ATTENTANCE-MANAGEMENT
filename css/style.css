@@ -122,7 +122,7 @@ p { margin: 0 0 var(--sp-3); }
 .print-only { display: none; }
 .note { color: var(--muted); font-size: .9375rem; margin: 0 0 var(--sp-3); }
 .note.warn { color: var(--err); font-weight: 600; }
-.bal { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: var(--sp-3); margin: 0 0 var(--sp-3); }
+.bal { display: grid; grid-template-columns: max-content 1fr; gap: var(--sp-2) var(--sp-5); margin: 0 0 var(--sp-3); }
 .bal dt { color: var(--muted); font-size: .875rem; }
 .bal dd { margin: 0; font-weight: 600; }
 .bal dd.over { color: var(--err); }
@@ -396,6 +396,7 @@ select[data-fam] { background-color: var(--f-bg); color: var(--f-fg); box-shadow
   .c-week, .c-team { grid-column: span 7; }
   .c-gauge, .c-side { grid-column: span 5; }
   .c-side { display: grid; gap: var(--gap); align-content: start; }
+  .dash:has(> #card-week[hidden]) .c-side { grid-column: 1 / -1; } /* HR: only this column is left */
 }
 @media (min-width: 90rem) { :root { --side-w: 252px; } }
 

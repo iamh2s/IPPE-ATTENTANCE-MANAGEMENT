@@ -121,6 +121,7 @@
       <ul id="bal-adj" class="note"></ul>
     </section>
     <p id="hw-card" class="note" hidden><a id="hw-link" href="#requests"></a></p>
+    <p id="req-card" class="note" hidden><a href="#requests">Requests waiting for HR</a></p>
     <p id="dash-live" class="sr-only" role="status"></p>
     <dl id="dash-stats" class="stats">
       <div class="stat hero" data-fam="green"><dt><span class="key" aria-hidden="true"></span>Present today</dt><dd class="big" data-k="present"></dd><dd class="sub" data-s="present"></dd></div>
@@ -129,13 +130,13 @@
       <div class="stat" data-fam="blue"><dt><span class="key" aria-hidden="true"></span>Working from home or on duty</dt><dd class="big" data-k="remote"></dd><dd class="sub" data-s="remote"></dd></div>
     </dl>
     <div class="dash">
-      <section class="card c-week rel" aria-labelledby="h-week">
+      <section id="card-week" class="card c-week rel" aria-labelledby="h-week">
         <h3 id="h-week">This week <small id="week-range"></small></h3>
         <!-- The list is the text equivalent: each day is focusable and reads out its own figures. -->
         <ul id="week-bars" class="wk" aria-label="Attendance by day this week"></ul>
         <p id="tip" class="tip" role="presentation" hidden></p>
       </section>
-      <section class="card c-gauge" aria-labelledby="h-gauge">
+      <section id="card-gauge" class="card c-gauge" aria-labelledby="h-gauge">
         <h3 id="h-gauge">This month <small id="gauge-range"></small></h3>
         <div class="gauge-wrap">
           <div class="gauge-box">
@@ -146,13 +147,13 @@
           <p id="gauge-text" class="sr-only"></p>
         </div>
       </section>
-      <section class="card c-team" aria-labelledby="h-team">
+      <section id="team-card" class="card c-team" aria-labelledby="h-team">
         <h3 id="h-team">Team today <small id="team-count"></small></h3>
         <ul id="team-list" class="team" tabindex="0" aria-label="People and today's status"></ul>
         <p id="team-empty" class="note" hidden></p>
       </section>
       <div class="c-side">
-        <section class="card hl" aria-labelledby="h-co">
+        <section id="co-card" class="card hl" aria-labelledby="h-co">
           <h3 id="h-co">Your comp-off balance</h3>
           <p id="co-big" class="big"></p>
           <p id="co-text"></p>

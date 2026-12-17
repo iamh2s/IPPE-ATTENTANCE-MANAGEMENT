@@ -179,7 +179,7 @@ async function route(focusHeading) {
   }
   document.title = `${SECTIONS[id].title} · IPPE Attendance`;
   setMore(false);
-  $('#top-search').hidden = id !== 'dashboard';
+  $('#top-search').hidden = id !== 'dashboard' || state.me.role === 'hr'; // HR's dashboard has no team list to search
   clearMsg();
   if (focusHeading) $(`#h-${id}`).focus();
   // Roster and codes are re-read on every visit so a long-open tab never shows a stale team.
