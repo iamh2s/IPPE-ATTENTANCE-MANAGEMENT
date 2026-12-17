@@ -3,7 +3,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { world, rejectsWith, denied, SKIP, row } from './harness.js';
 
-const PROFILE_KEYS = ['active', 'department', 'doj', 'email', 'emp_code', 'full_name', 'id', 'phone', 'role', 'supervisor_id', 'wfh_eligible'];
+const PROFILE_KEYS = ['active', 'date_of_leaving', 'department', 'doj', 'email', 'emp_code', 'full_name', 'id', 'phone', 'role', 'supervisor_id', 'wfh_eligible', 'worker_type'];
 const upsert = (w, who, p) => w.db.rpc(who, 'upsert_employee', { p });
 const profile = async (db, id) => (await db.sql(`select * from public.profiles where id = $1`, [id]))[0];
 const NEW = { email: 'new.person@example.com', full_name: 'New Person', emp_code: 'N1' };
@@ -15,7 +15,7 @@ describe('upsert_employee', { skip: SKIP }, () => {
     assert.deepEqual(Object.keys(p).sort(), PROFILE_KEYS);
     assert.deepEqual({ ...p, id: undefined }, {
       id: undefined, email: 'new.person@example.com', full_name: 'New Person', emp_code: 'N1', department: 'Site A',
-      role: 'employee', supervisor_id: null, wfh_eligible: true, active: true, doj: null, phone: null,
+      role: 'employee', supervisor_id: null, wfh_eligible: true, active: true, doj: null, date_of_leaving: null, phone: null, worker_type: 'staff',
     });
     const stored = await profile(w.db, p.id);
     assert.equal(stored.user_id, null, 'a new profile is not linked until the person signs in');

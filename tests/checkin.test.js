@@ -26,6 +26,7 @@ class Node_ {
   focus() { document.activeElement = this; }
 }
 
+const STATE = { me: { id: 'u1', worker_type: 'labour' } }; // one object: the api stub is loaded once and keeps the first state it sees
 let page, calls, server, confirms, answerYes, n = 0;
 const flush = () => new Promise((r) => setImmediate(r));
 const T = indiaDate();
@@ -41,8 +42,10 @@ beforeEach(() => {
   globalThis.confirm = (m) => (confirms.push(m), answerYes);
   answerYes = true;
   server = { rows: [], reply: {}, fail: null };
+  STATE.me = { id: 'u1', worker_type: 'labour' }; // labour: the card never closes on a Sunday, so most tests do not depend on the day they run
+  delete STATE.holidays;
   globalThis.__ci = {
-    state: { me: { id: 'u1' } },
+    state: STATE,
     rpc: async (name, args) => {
       calls.push(name);
       if (name === 'get_checkins') return structuredClone(server.rows);
@@ -182,7 +185,7 @@ test('K-09 the status line carries the result, and the notes use the shared word
   server.reply.check_out = row({ lunch_start: `${T}T07:00:00Z`, lunch_end: `${T}T08:00:00Z`, check_out: `${T}T12:00:00Z` });
   page['#ci-sw'].click(); // after lunch the switch is ON: turning it OFF checks out
   await flush();
-  assert.equal(page['#status'].textContent, 'Checked out at 17:30. Worked 7 h 30 min.');
+  assert.equal(page['#status'].textContent, 'Checked out at 5:30 PM. Worked 7 h 30 min.');
   assert.match(page['#ci-note'].textContent, /Short by 30 min/);
 });
 
@@ -238,7 +241,7 @@ test('K-13 an auto check-out answer says where and when, in the status region', 
   withPosition(t);
   server.reply.ping_location = row({ check_out: `${T}T08:40:00Z`, auto_out: true }); // 14:10 India time
   await card({ rows: [row()] });
-  assert.equal(page['#ci-loc'].textContent, 'You left the zone at 14:10 and were checked out.');
+  assert.equal(page['#ci-loc'].textContent, 'You left the zone at 2:10 PM and were checked out.');
   assert.match(readFileSync(new URL('../index.html', import.meta.url), 'utf8'), /<p id="ci-loc"[^>]*role="status"/, 'the real element keeps role=status');
 });
 
@@ -287,12 +290,12 @@ test('K-17 the "not checked in" note is built from RULES', async () => {
   try {
     Object.assign(RULES, { startMin: 8 * 60 + 30, graceMin: 10 });
     await card();
-    assert.match(page['#ci-note'].textContent, /^Work is 8:30 to 17:30\. Late after 8:40\./);
+    assert.match(page['#ci-note'].textContent, /^Work is 8:30 AM to 5:30 PM\. Late after 8:40 AM\./);
   } finally {
     Object.assign(RULES, keep);
   }
   await card();
-  assert.match(page['#ci-note'].textContent, /^Work is 9:00 to 18:00\. Late after 9:15\./);
+  assert.match(page['#ci-note'].textContent, /^Work is 9:00 AM to 6:00 PM\. Late after 9:15 AM\./);
 });
 
 // ---- the ON/OFF switch ----
@@ -358,7 +361,7 @@ test('K-21 checking in shows "Checking in…" and flips only after success', asy
 test('K-22 done: switch OFF and disabled; status says done with the time and hours; clicks do nothing', async () => {
   await card({ rows: [row({ check_out: `${T}T12:30:00Z` })] });
   assert.deepEqual(state(), ['false', 'true', 'OFF', true]);
-  assert.equal(page['#ci-text'].textContent, 'Done for today. Checked out at 18:00. Worked 9 h 00 min.');
+  assert.equal(page['#ci-text'].textContent, 'Done for today. Checked out at 6:00 PM. Worked 9 h 00 min.');
   sw().click();
   await flush();
   assert.deepEqual(confirms, []);
@@ -403,7 +406,7 @@ test('K-27 an automatic check-out shows the switch OFF with the reason', async (
   server.reply.ping_location = row({ check_out: `${T}T08:40:00Z`, auto_out: true });
   await card({ rows: [row()] });
   assert.deepEqual(state().slice(0, 3), ['false', 'true', 'OFF']);
-  assert.equal(page['#ci-loc'].textContent, 'You left the zone at 14:10 and were checked out.');
+  assert.equal(page['#ci-loc'].textContent, 'You left the zone at 2:10 PM and were checked out.');
 });
 
 test('K-28 a second tap while the check-out runs does not ask again', async () => {
@@ -418,4 +421,77 @@ test('K-28 a second tap while the check-out runs does not ask again', async () =
   release();
   await flush();
   assert.deepEqual(state(), ['false', 'true', 'OFF', true]);
+});
+
+// ---- Sundays and company holidays ----
+const at = (iso) => mock.timers.setTime(Date.parse(iso)); // 2026-12-20 is a Sunday, 2026-12-24 a Thursday
+
+test('K-21 staff on a Sunday: the switch is off with the closed sentence, and tapping it calls nothing', async () => {
+  at('2026-12-20T05:00:00Z');
+  STATE.me.worker_type = 'staff';
+  await card();
+  assert.equal(page['#ci-sw'].attrs['aria-disabled'], 'true');
+  assert.match(page['#ci-note'].textContent, /Today is Sunday, a holiday\. Check-in is not available\./);
+  assert.doesNotMatch(page['#ci-note'].textContent, /uses your location/);
+  page['#ci-sw'].click();
+  await flush();
+  assert.equal(calls.includes('check_in'), false);
+});
+
+test('K-22 labour on a Sunday checks in, and the card says the work goes to HR', async () => {
+  at('2026-12-20T05:00:00Z');
+  await card(); // labour (the default of these tests)
+  assert.equal(page['#ci-sw'].attrs['aria-disabled'], undefined);
+  assert.match(page['#ci-note'].textContent, /Today is a holiday\. Your work today goes to HR for approval\./);
+  server.reply.check_in = row({ att_date: '2026-12-20', check_in: '2026-12-20T03:30:00Z' });
+  page['#ci-sw'].click();
+  await flush();
+  assert.equal(calls.includes('check_in'), true);
+});
+
+test('K-23 staff on a company holiday (not a Sunday) check in, with the same sentence', async () => {
+  at('2026-12-24T05:00:00Z');
+  STATE.me.worker_type = 'staff';
+  STATE.holidays = new Set(['2026-12-24']);
+  await card();
+  assert.equal(page['#ci-sw'].attrs['aria-disabled'], undefined);
+  assert.match(page['#ci-note'].textContent, /Your work today goes to HR for approval\./);
+});
+
+test('K-24 a normal day has no holiday sentence', async () => {
+  at('2026-12-23T05:00:00Z');
+  await card();
+  assert.doesNotMatch(page['#ci-note'].textContent, /holiday/i);
+});
+
+// ---- "(late)" and "Late after" do not apply on a Sunday or company holiday ----
+test('K-29 checked in at 10:00 AM on a Sunday (labour) or a company holiday: no "(late)"; the same time on a normal day is late', async () => {
+  for (const [iso, holidays, late] of [['2026-12-20', [], false], ['2026-12-24', ['2026-12-24'], false], ['2026-12-23', [], true]]) {
+    at(`${iso}T06:00:00Z`);
+    STATE.holidays = new Set(holidays);
+    await card({ rows: [row({ att_date: iso, check_in: `${iso}T04:30:00Z` })] });
+    assert.equal(/\(late\)/.test(page['#ci-text'].textContent), late, iso);
+  }
+});
+
+test('K-30 not checked in on a Sunday (labour) or a company holiday: the note does not say "Late after"; a normal day still does', async () => {
+  for (const [iso, holidays, rule] of [['2026-12-20', [], false], ['2026-12-24', ['2026-12-24'], false], ['2026-12-23', [], true]]) {
+    at(`${iso}T03:00:00Z`);
+    STATE.holidays = new Set(holidays);
+    await card();
+    assert.equal(/Late after/.test(page['#ci-note'].textContent), rule, iso);
+    assert.equal(/Work is /.test(page['#ci-note'].textContent), rule, iso);
+  }
+});
+
+test('K-31 the status line after check-in has no "(late)" on a Sunday or company holiday, and keeps it on a normal day', async () => {
+  for (const [iso, holidays, late] of [['2026-12-20', [], false], ['2026-12-24', ['2026-12-24'], false], ['2026-12-23', [], true]]) {
+    at(`${iso}T03:00:00Z`);
+    STATE.holidays = new Set(holidays);
+    await card();
+    server.reply.check_in = row({ att_date: iso, check_in: `${iso}T04:30:00Z` });
+    page['#ci-sw'].click();
+    await flush();
+    assert.equal(/\(late\)/.test(page['#status'].textContent), late, iso);
+  }
 });

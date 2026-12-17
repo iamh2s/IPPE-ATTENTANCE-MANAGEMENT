@@ -9,8 +9,17 @@ const RPCS = [
   'check_in', 'start_lunch', 'end_lunch', 'check_out', 'get_checkins',
   'get_zones', 'upsert_zone', 'ping_location',
   'request_correction', 'get_corrections', 'decide_correction',
+  'get_holidays', 'upsert_holiday', 'delete_holiday',
+  'request_leave', 'get_leave_requests', 'decide_leave', 'cancel_leave', // slice G (Backend)
+  'get_work_rules', 'set_work_rules',                                 // slice K (Backend)
+  'import_employees', 'export_all',                                   // slices H and N (Backend)
+  'request_overtime', 'get_overtime', 'decide_overtime', 'cancel_overtime', 'request_od', 'get_od_requests', 'decide_od', 'cancel_od', // slice O (Backend)
+  'get_leave_balance', 'adjust_leave',                                // slice P (Backend)
+  'request_permission', 'get_permissions', 'decide_permission', 'cancel_permission', 'get_policies', 'save_policy', // slice P (Backend)
+  'get_history',                                                      // slice Q (Backend)
+  'get_holiday_work_requests', 'decide_holiday_work',                 // slice HW (Backend)
 ];
-const TABLES = ['profiles', 'status_codes', 'attendance', 'attendance_audit', 'checkins', 'zones', 'correction_requests'];
+const TABLES = ['profiles', 'status_codes', 'attendance', 'attendance_audit', 'checkins', 'zones', 'correction_requests', 'holidays'];
 
 describe('privileges and structure', { skip: SKIP }, () => {
   test('row level security is enabled on every table in public and private', async (t) => {
@@ -74,6 +83,9 @@ describe('privileges and structure', { skip: SKIP }, () => {
       request_correction: { p: { att_date: '2026-12-14', field: 'check_in', time: '09:00', reason: 'x' } },
       get_corrections: {},
       decide_correction: { p_id: 1, p_approve: true },
+      get_holidays: { p_from: '2026-12-01', p_to: '2026-12-31' },
+      upsert_holiday: { p: { holiday_date: '2026-12-25', name: 'X' } },
+      delete_holiday: { p_date: '2026-12-25' },
     };
     for (const [name, args] of Object.entries(calls)) await denied(w.db.rpc('anon', name, args));
     for (const t of TABLES) await denied(w.db.query('anon', `select * from public.${t}`));
@@ -152,6 +164,11 @@ describe('direct table writes are refused for every role', { skip: SKIP }, () =>
       update: [`update public.correction_requests set status = 'approved', decided_by = employee_id, decided_at = now() returning *`],
       delete: [`delete from public.correction_requests returning *`],
     },
+    holidays: {
+      insert: [`insert into public.holidays (holiday_date, name) values ('2026-12-30', 'Evil') returning *`],
+      update: [`update public.holidays set name = 'Evil' returning *`],
+      delete: [`delete from public.holidays returning *`],
+    },
     checkins: {
       insert: [`insert into public.checkins (employee_id, att_date) values ($1, '2026-12-01') returning *`, [w.e1.id]],
       update: [`update public.checkins set check_out = now() returning *`],
@@ -167,6 +184,7 @@ describe('direct table writes are refused for every role', { skip: SKIP }, () =>
         await w.db.addZone({ by: w.hr }).catch(() => {}); // and a zone, once the table exists
         await w.db.sql(`insert into public.correction_requests (employee_id, att_date, field, new_time, reason) values ($1, '2026-12-01', 'check_in', now(), 'x')`, [w.e1.id]).catch(() => {}); // and a request
         await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in) values ($1, '2026-12-02', '2026-12-02T04:00:00Z')`, [w.e1.id]); // and a check-in row, so update and delete have a target
+        await w.db.sql(`insert into public.holidays (holiday_date, name) values ('2026-12-25', 'x')`).catch(() => {}); // and a holiday
         const [sql, params = []] = statements(w)[table][verb];
         const before = (await snapshot(w.db, table))[0];
         for (const who of ['anon', w.e1, w.sup, w.hr]) {
@@ -236,7 +254,7 @@ describe('what each role can read directly', { skip: SKIP }, () => {
   test('status_codes: any active linked user reads them; inactive, unlinked and anon cannot', async (t) => {
     const w = await world(t);
     const total = (await w.db.sql(`select count(*)::int as n from public.status_codes`))[0].n;
-    assert.equal(total, 11);
+    assert.equal(total, 12); // the 11 first codes and EL (slice P, docs/orders/2026-12-17.md)
     for (const who of [w.e1, w.sup, w.hr]) assert.equal((await w.db.query(who, `select code from public.status_codes`)).length, total);
     for (const who of [w.off, w.stranger]) assert.equal((await w.db.query(who, `select code from public.status_codes`)).length, 0);
     await denied(w.db.query('anon', `select code from public.status_codes`));

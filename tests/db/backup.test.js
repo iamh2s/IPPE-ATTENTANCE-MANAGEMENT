@@ -19,8 +19,10 @@ import { makeKeyPair, loadPrivateKey, seal, pack, unpack, writeBackup, versionTe
 
 const EXPORT_SCRIPT = fileURLToPath(new URL('../../scripts/backup/export.mjs', import.meta.url));
 const KEYGEN_SCRIPT = fileURLToPath(new URL('../../scripts/backup/keygen.mjs', import.meta.url));
-const TABLES = { profiles: 'id', status_codes: 'code', attendance: 'id', zones: 'id', checkins: 'id', correction_requests: 'id', attendance_audit: 'id' };
-const BACKUP_FILES = ['attendance.csv', 'attendance_audit.csv', 'checkins.csv', 'correction_requests.csv', 'manifest.csv', 'profiles.csv', 'status_codes.csv', 'zones.csv'];
+const TABLES = { profiles: 'id', status_codes: 'code', attendance: 'id', zones: 'id', checkins: 'id', correction_requests: 'id',
+  holidays: 'id', work_rules: 'effective_from', leave_requests: 'id', overtime_requests: 'id', od_requests: 'id', leave_adjustments: 'id', permission_requests: 'id', policies: 'key', holiday_work_requests: 'id', attendance_audit: 'id' };
+const BACKUP_FILES = ['attendance.csv', 'attendance_audit.csv', 'checkins.csv', 'correction_requests.csv', 'holiday_work_requests.csv', 'holidays.csv',
+  'leave_adjustments.csv', 'leave_requests.csv', 'manifest.csv', 'od_requests.csv', 'overtime_requests.csv', 'permission_requests.csv', 'policies.csv', 'profiles.csv', 'status_codes.csv', 'work_rules.csv', 'zones.csv'];
 
 /** The PGlite transport: the same statements, with COPY's STDOUT/STDIN swapped for /dev/blob and a Map as the folder. */
 function pglite(db, files) {
@@ -107,6 +109,26 @@ async function busyWorld(t) {
                          ($2, '2026-11-02', 'lunch_end', '2026-11-02 08:00:00+00', 'Phone died,
 back by 1:30', 'approved', $3, '2026-11-02 10:15:00+00', '2026-11-02 09:00:00+00')`,
                  [w.e2.id, w.e1.id, w.sup.id]);
+  // Slices F, G, I and L: all point at profiles (leave_requests also at status_codes), so they load after them.
+  await w.db.sql(`insert into public.holidays (holiday_date, name, created_by) values ('2026-11-14', 'Children''s Day, "half"', $1)`, [w.hr.id]);
+  await w.db.sql(`insert into public.leave_requests (employee_id, from_date, to_date, code, reason, status, decided_by, decided_at)
+                  values ($1, '2026-11-20', '2026-11-21', 'CL', 'Sister''s wedding, "Chennai"', 'pending', null, null),
+                         ($2, '2026-11-05', '2026-11-05', 'HL', 'Doctor, ₹ é', 'cancelled', $2, '2026-11-04 05:00:00+00')`, [w.e1.id, w.e2.id]);
+  // Slice O: overtime and OD requests, with quotes, commas and non-ASCII in the free text.
+  await w.db.sql(`insert into public.overtime_requests (employee_id, att_date, from_min, to_min, note, status, decided_by, decided_at)
+                  values ($1, '2026-11-03', 1080, 1290, 'Slab "pour", ₹ 0', 'approved', $2, '2026-11-04 05:00:00+00'),
+                         ($1, '2026-11-04', 1080, 1140, 'Pending, é', 'pending', null, null)`, [w.e1.id, w.sup.id]);
+  await w.db.sql(`insert into public.od_requests (employee_id, att_date, place, reason, status, requested_by)
+                  values ($1, '2026-11-06', 'Site B, "Hosur"', 'Client''s visit', 'pending', $2)`, [w.e2.id, w.sup.id]);
+  await w.db.sql(`insert into public.leave_adjustments (employee_id, leave_year, code, days, reason, created_by)
+                  values ($1, 2026, 'CL', -0.5, 'Joined on the 4th, "half" ₹', $2)`, [w.e1.id, w.hr.id]);
+  await w.db.sql(`insert into public.permission_requests (employee_id, att_date, from_min, to_min, reason, status, decided_by, decided_at)
+                  values ($1, '2026-11-09', 600, 690, 'Bank, "KYC" é', 'approved', $2, '2026-11-08 06:00:00+00')`, [w.e2.id, w.hr.id]);
+  await w.db.sql(`insert into public.holiday_work_requests (employee_id, att_date, status, reason, decided_by, decided_at)
+                  values ($1, '2026-11-08', 'rejected', 'Not asked, "site" é', $2, '2026-11-09 06:00:00+00')`, [w.e2.id, w.hr.id]);
+  await w.db.sql(`update public.policies set body = $1, updated_by = $2 where key = 'leave'`, ['Leave year:\n"CL 12", SL 9, ₹ none', w.hr.id]);
+  await w.db.sql(`insert into public.work_rules (effective_from, start_min, grace_min, full_min, lunch_min, updated_by)
+                  values ('2026-12-01', 570, 10, 480, 45, $1)`, [w.hr.id]);
   return w;
 }
 
@@ -150,7 +172,8 @@ describe('role backup_reader', { skip: SKIP }, () => {
              or (c.relkind = 'S' and has_sequence_privilege('backup_reader', c.oid, 'USAGE,SELECT,UPDATE')))
       order by 1`);
     assert.deepEqual(rows.map((r) => [r.rel, r.table_privs]), [
-      ['attendance', ['SELECT']], ['attendance_audit', ['SELECT']], ['checkins', ['SELECT']], ['correction_requests', ['SELECT']], ['profiles', ['SELECT']], ['status_codes', ['SELECT']], ['zones', ['SELECT']],
+      ['attendance', ['SELECT']], ['attendance_audit', ['SELECT']], ['checkins', ['SELECT']], ['correction_requests', ['SELECT']],
+      ['holiday_work_requests', ['SELECT']], ['holidays', ['SELECT']], ['leave_adjustments', ['SELECT']], ['leave_requests', ['SELECT']], ['od_requests', ['SELECT']], ['overtime_requests', ['SELECT']], ['permission_requests', ['SELECT']], ['policies', ['SELECT']], ['profiles', ['SELECT']], ['status_codes', ['SELECT']], ['work_rules', ['SELECT']], ['zones', ['SELECT']],
     ]);
   });
 
@@ -201,7 +224,8 @@ describe('export.mjs and restore.mjs', { skip: SKIP }, () => {
   test('export fails loudly, writing nothing, if its role is subject to RLS (an empty backup would look fine)', async (t) => {
     const w = await busyWorld(t);
     await w.db.exec(`create role rls_bound nologin; grant usage on schema public to rls_bound;
-                     grant select on public.profiles, public.status_codes, public.attendance, public.attendance_audit, public.checkins, public.zones, public.correction_requests to rls_bound`);
+                     grant select on public.profiles, public.status_codes, public.attendance, public.attendance_audit, public.checkins, public.zones, public.correction_requests,
+                     public.holidays, public.work_rules, public.leave_requests, public.overtime_requests, public.od_requests, public.leave_adjustments, public.permission_requests, public.policies, public.holiday_work_requests to rls_bound`);
     const files = new Map();
     await allowBlob(w.db, 'rls_bound');
     await w.db.exec('set role rls_bound');
@@ -231,7 +255,7 @@ describe('export.mjs and restore.mjs', { skip: SKIP }, () => {
     t.after(() => target.close());
     await restore(target, files);
 
-    for (const table of ['attendance', 'zones', 'checkins', 'correction_requests', 'attendance_audit']) {
+    for (const table of ['attendance', 'zones', 'checkins', 'correction_requests', 'holidays', 'leave_requests', 'overtime_requests', 'od_requests', 'leave_adjustments', 'permission_requests', 'holiday_work_requests', 'attendance_audit']) {
       const [r] = await target.sql(`select nextval(pg_get_serial_sequence('public.${table}', 'id')) > (select max(id) from public.${table}) as fresh`);
       assert.equal(r.fresh, true, `${table} ids continue after the restored ones`);
     }
@@ -801,15 +825,15 @@ describe('export stops when a table would be left out', () => {
     const w = await busyWorld(t);
     // No grant to backup_reader: information_schema would hide these tables from it; pg_catalog does not.
     await w.db.exec(`create table public.leave_balances (id bigint primary key, days numeric not null);
-      create table public.leave_requests (id bigint, starts date not null) partition by range (starts);
-      create table public.leave_requests_2026 partition of public.leave_requests for values from ('2026-01-01') to ('2027-01-01');`);
+      create table public.payslips (id bigint, starts date not null) partition by range (starts);
+      create table public.payslips_2026 partition of public.payslips for values from ('2026-01-01') to ('2027-01-01');`);
     await allowBlob(w.db, 'backup_reader');
     await w.db.exec('set role backup_reader');
     const files = new Map();
     const e = await runExport(pglite(w.db, files)).then(() => assert.fail('the export went through'), (err) => err)
       .finally(() => w.db.exec('reset role'));
     assert.equal(exportFailLine(e), 'export failed at table check: The database has tables this backup does not save: '
-      + 'leave_balances, leave_requests. Update CODE_REF to a release that backs them up.');
+      + 'leave_balances, payslips. Update CODE_REF to a release that backs them up.');
     assert.equal(files.size, 0, 'nothing was read, so nothing can be written');
   });
 

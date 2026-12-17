@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import postgres from 'postgres';
 
-const TABLES = [['profiles', 'id'], ['status_codes', 'code'], ['attendance', 'id'], ['zones', 'id'], ['checkins', 'id'], ['correction_requests', 'id'], ['attendance_audit', 'id']];
+const TABLES = [['profiles', 'id'], ['status_codes', 'code'], ['attendance', 'id'], ['zones', 'id'], ['checkins', 'id'], ['correction_requests', 'id'], ['holidays', 'id'], ['work_rules', 'effective_from'], ['leave_requests', 'id'], ['overtime_requests', 'id'], ['od_requests', 'id'], ['leave_adjustments', 'id'], ['permission_requests', 'id'], ['policies', 'key'], ['holiday_work_requests', 'id'], ['attendance_audit', 'id']];
 const CSV_OUT = 'with (format csv, header)';
 const CSV_IN = 'with (format csv, header match)'; // a file whose columns differ from the table's fails before anything changes
 
@@ -21,7 +21,12 @@ begin
   if row_security_active('public.profiles') or row_security_active('public.status_codes')
      or row_security_active('public.attendance') or row_security_active('public.attendance_audit')
      or row_security_active('public.checkins') or row_security_active('public.zones')
-     or row_security_active('public.correction_requests') then
+     or row_security_active('public.correction_requests') or row_security_active('public.holidays')
+     or row_security_active('public.work_rules')
+     or row_security_active('public.leave_requests') or row_security_active('public.overtime_requests')
+     or row_security_active('public.od_requests') or row_security_active('public.leave_adjustments')
+     or row_security_active('public.permission_requests') or row_security_active('public.policies')
+     or row_security_active('public.holiday_work_requests') then
     raise exception 'export: role % is subject to row level security, so the backup would miss rows (it needs BYPASSRLS)', current_user;
   end if;
 end $$`;
@@ -32,7 +37,16 @@ const MANIFEST = `copy (select 'profiles' as "table", count(*) as row_count from
   union all select 'attendance_audit', count(*) from public.attendance_audit
   union all select 'checkins', count(*) from public.checkins
   union all select 'zones', count(*) from public.zones
-  union all select 'correction_requests', count(*) from public.correction_requests) to stdout ${CSV_OUT}`;
+  union all select 'correction_requests', count(*) from public.correction_requests
+  union all select 'holidays', count(*) from public.holidays
+  union all select 'work_rules', count(*) from public.work_rules
+  union all select 'leave_requests', count(*) from public.leave_requests
+  union all select 'overtime_requests', count(*) from public.overtime_requests
+  union all select 'od_requests', count(*) from public.od_requests
+  union all select 'leave_adjustments', count(*) from public.leave_adjustments
+  union all select 'permission_requests', count(*) from public.permission_requests
+  union all select 'policies', count(*) from public.policies
+  union all select 'holiday_work_requests', count(*) from public.holiday_work_requests) to stdout ${CSV_OUT}`;
 
 // Runs after the staging tables are loaded. Refuses a target with data unless restore.force is '1'.
 const LOAD = `do $$
@@ -49,6 +63,15 @@ begin
   delete from public.checkins;
   delete from public.zones;
   delete from public.correction_requests;
+  delete from public.holidays;
+  delete from public.work_rules;  -- schema.sql seeds a first rule; the backup holds the live ones
+  delete from public.leave_requests;
+  delete from public.overtime_requests;
+  delete from public.od_requests;
+  delete from public.leave_adjustments;
+  delete from public.permission_requests;
+  delete from public.holiday_work_requests;
+  delete from public.policies;  -- schema.sql seeds the two keys; the backup holds the live text
   delete from public.profiles;
   delete from public.status_codes;  -- schema.sql's seed; the backup holds the live codes
   insert into public.status_codes select * from r_status_codes;
@@ -57,6 +80,15 @@ begin
   insert into public.zones overriding system value select * from r_zones;  -- before the check-ins that point at them
   insert into public.checkins overriding system value select * from r_checkins;
   insert into public.correction_requests overriding system value select * from r_correction_requests;
+  insert into public.holidays overriding system value select * from r_holidays;
+  insert into public.work_rules select * from r_work_rules;
+  insert into public.leave_requests overriding system value select * from r_leave_requests;
+  insert into public.overtime_requests overriding system value select * from r_overtime_requests;
+  insert into public.od_requests overriding system value select * from r_od_requests;
+  insert into public.leave_adjustments overriding system value select * from r_leave_adjustments;
+  insert into public.permission_requests overriding system value select * from r_permission_requests;
+  insert into public.holiday_work_requests overriding system value select * from r_holiday_work_requests;
+  insert into public.policies select * from r_policies;
   insert into public.attendance overriding system value select * from r_attendance;
   insert into public.attendance_audit overriding system value select * from r_attendance_audit;
   perform setval(pg_get_serial_sequence('public.attendance', 'id'), coalesce(max(id), 0) + 1, false) from public.attendance;
@@ -64,6 +96,13 @@ begin
   perform setval(pg_get_serial_sequence('public.checkins', 'id'), coalesce(max(id), 0) + 1, false) from public.checkins;
   perform setval(pg_get_serial_sequence('public.zones', 'id'), coalesce(max(id), 0) + 1, false) from public.zones;
   perform setval(pg_get_serial_sequence('public.correction_requests', 'id'), coalesce(max(id), 0) + 1, false) from public.correction_requests;
+  perform setval(pg_get_serial_sequence('public.holidays', 'id'), coalesce(max(id), 0) + 1, false) from public.holidays;
+  perform setval(pg_get_serial_sequence('public.leave_requests', 'id'), coalesce(max(id), 0) + 1, false) from public.leave_requests;
+  perform setval(pg_get_serial_sequence('public.overtime_requests', 'id'), coalesce(max(id), 0) + 1, false) from public.overtime_requests;
+  perform setval(pg_get_serial_sequence('public.od_requests', 'id'), coalesce(max(id), 0) + 1, false) from public.od_requests;
+  perform setval(pg_get_serial_sequence('public.leave_adjustments', 'id'), coalesce(max(id), 0) + 1, false) from public.leave_adjustments;
+  perform setval(pg_get_serial_sequence('public.permission_requests', 'id'), coalesce(max(id), 0) + 1, false) from public.permission_requests;
+  perform setval(pg_get_serial_sequence('public.holiday_work_requests', 'id'), coalesce(max(id), 0) + 1, false) from public.holiday_work_requests;
   alter table public.attendance enable trigger audit_changes;
   select string_agg(format('%s: manifest %s, restored %s', coalesce(m."table", a.t), m.row_count, a.n), '; ')
     into v_bad
@@ -71,7 +110,13 @@ begin
     full join (values ('profiles', (select count(*) from public.profiles)), ('status_codes', (select count(*) from public.status_codes)),
                       ('attendance', (select count(*) from public.attendance)), ('attendance_audit', (select count(*) from public.attendance_audit)),
                       ('checkins', (select count(*) from public.checkins)), ('zones', (select count(*) from public.zones)),
-                      ('correction_requests', (select count(*) from public.correction_requests))) a(t, n)
+                      ('correction_requests', (select count(*) from public.correction_requests)), ('holidays', (select count(*) from public.holidays)),
+                      ('work_rules', (select count(*) from public.work_rules)),
+                      ('leave_requests', (select count(*) from public.leave_requests)),
+                      ('overtime_requests', (select count(*) from public.overtime_requests)), ('od_requests', (select count(*) from public.od_requests)),
+                      ('leave_adjustments', (select count(*) from public.leave_adjustments)),
+                      ('permission_requests', (select count(*) from public.permission_requests)), ('policies', (select count(*) from public.policies)),
+                      ('holiday_work_requests', (select count(*) from public.holiday_work_requests))) a(t, n)
       on a.t = m."table"
    where m.row_count is distinct from a.n;
   if v_bad is not null then raise exception 'restore: row counts do not match manifest.csv (%)', v_bad; end if;
@@ -112,8 +157,7 @@ async function steps(t, list) {
   }
 }
 
-/** Writes profiles.csv, status_codes.csv, attendance.csv, zones.csv, checkins.csv, correction_requests.csv,
- *  attendance_audit.csv and manifest.csv from one snapshot. */
+/** Writes one CSV per table in TABLES (profiles.csv … attendance_audit.csv) and manifest.csv from one snapshot. */
 export const runExport = (t) => steps(t, [
   ['connect', () => t.exec(`set client_encoding = 'UTF8'`)],
   ['begin', () => t.exec('begin isolation level repeatable read read only')],

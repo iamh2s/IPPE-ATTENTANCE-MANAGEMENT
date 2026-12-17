@@ -39,15 +39,20 @@ describe('check-in, lunch and check-out', { skip: SKIP }, () => {
 
   test('on a Sunday the times are kept but no attendance is marked and the comp-off balance does not move', async (t) => {
     const w = await world(t);
+    // From 2026-12-18 a Sunday earns comp-off for labourers only (the owner, docs/orders/2026-12-17.md), so e1 is one here.
+    await w.db.sql(`update public.profiles set worker_type = 'labour' where id = $1`, [w.e1.id]);
     const r = await call(w, w.e1, 'check_in', AT('04:00', '2026-12-20')); // a Sunday
     assert.equal(r.att_date, '2026-12-20');
     assert.deepEqual(await w.db.attendanceOf(w.e1), []);
     assert.equal((await w.db.auditFor(w.e1)).length, 0);
     const co = await w.db.rpc(w.e1, 'get_comp_off');
     assert.deepEqual([co[0].earned, co[0].balance], [0, 0]);
-    // the day still runs: lunch and check-out work, and a supervisor can mark the Sunday afterwards
+    // the day still runs: lunch and check-out work; only HR marks the Sunday afterwards (a supervisor gets off_day, the owner, 2026-12-16)
     await call(w, w.e1, 'check_out', AT('12:30', '2026-12-20'));
-    await w.db.withClock(AT('13:00', '2026-12-20'), () => w.db.rpc(w.sup, 'save_day', { p_date: '2026-12-20', p_rows: [{ employee_id: w.e1.id, status: 'P' }] }));
+    const mark = (who) => w.db.withClock(AT('13:00', '2026-12-20'), () => w.db.rpc(who, 'save_day', { p_date: '2026-12-20', p_rows: [{ employee_id: w.e1.id, status: 'P' }] }));
+    await rejectsWith(mark(w.sup), 'off_day');
+    assert.deepEqual(await w.db.attendanceOf(w.e1), []);
+    await mark(w.hr);
     assert.equal((await w.db.rpc(w.e1, 'get_comp_off'))[0].earned, 1);
   });
 
@@ -137,9 +142,12 @@ describe('check-in, lunch and check-out', { skip: SKIP }, () => {
 
   test('Sunday is decided by the India date, not the UTC date', async (t) => {
     const w = await world(t);
-    const sat = await call(w, w.e1, 'check_in', AT('18:31', '2026-12-19')); // 00:01 on Sunday the 20th in India, still Saturday in UTC
+    // 00:01 on Sunday the 20th in India, still Saturday in UTC: staff are refused (the owner, 2026-12-16), a labourer checks in
+    await rejectsWith(call(w, w.e1, 'check_in', AT('18:31', '2026-12-19')), 'sunday_closed');
+    await w.db.sql(`update public.profiles set worker_type = 'labour' where id = $1`, [w.e4.id]);
+    const sat = await call(w, w.e4, 'check_in', AT('18:31', '2026-12-19'));
     assert.equal(sat.att_date, '2026-12-20');
-    assert.deepEqual(await w.db.attendanceOf(w.e1), [], 'a Sunday in India marks nothing');
+    assert.deepEqual(await w.db.attendanceOf(w.e4), [], 'a Sunday in India marks nothing');
     const mon = await call(w, w.e2, 'check_in', AT('18:31', '2026-12-20')); // 00:01 on Monday the 21st in India, still Sunday in UTC
     assert.equal(mon.att_date, '2026-12-21');
     assert.deepEqual((await w.db.attendanceOf(w.e2)).map((m) => [m.att_date, m.status]), [['2026-12-21', 'P']], 'a Monday in India is marked P');
@@ -172,6 +180,7 @@ describe('check-in, lunch and check-out', { skip: SKIP }, () => {
   describe('rate limits', () => {
     // 30 real writes (corrections on 30 different day/field pairs) use up the minute's write budget.
     const burn = async (w, who) => {
+      await w.db.sql(`update public.profiles set worker_type = 'labour' where id = $1`, [who.id]); // the days include a Sunday (sunday_closed for staff)
       let n = 0;
       for (let d = 0; n < 30; d++) for (const field of ['check_in', 'lunch_start', 'lunch_end', 'check_out']) {
         if (n < 30) { await w.db.withClock('2026-12-16T13:00:00Z', () => w.db.rpc(who, 'request_correction', { p: { att_date: `2026-12-${String(15 - d).padStart(2, '0')}`, field, time: '09:00', reason: 'x' } })); n++; }

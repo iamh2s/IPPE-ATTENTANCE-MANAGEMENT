@@ -1,5 +1,5 @@
 // Nightly backup export (docs/CONTRACT.md section 13): node scripts/backup/export.mjs [--public-key <pem>]
-// Connects with BACKUP_DB_URL (backup_reader's session-pooler URL), reads the 7 tables and the manifest from one snapshot
+// Connects with BACKUP_DB_URL (backup_reader's session-pooler URL), reads every table in TABLES (lib.mjs) and the manifest from one snapshot
 // into memory, and writes exactly one file into the cwd: ippe-attendance-YYYY-MM-DD.bin (UTC), encrypted for
 // backup-public-key.pem. No plaintext touches the disk. Exit 0 and no output only when that file is complete;
 // otherwise exit 1 and one line on stderr naming the step and an error code (or the tables it would leave out), never the

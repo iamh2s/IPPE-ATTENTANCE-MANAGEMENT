@@ -2,7 +2,7 @@
 // Refreshes every 60 s while the page is visible; the timer stops when the page is hidden.
 import { rpc, state } from './api.js';
 import { $, el, run, stamp, today, fmtDate, weekday, initials } from './dom.js';
-import { isSunday } from './report.js';
+import { isOffDay } from './report.js';
 import { groupToday, labelOf, rosterOf } from './today-rules.js';
 
 const POLL_MS = 60000;
@@ -87,7 +87,7 @@ async function load(loud) {
 
 function render(t) {
   const people = rosterOf(state);
-  const groups = groupToday(people, marks, checks, isSunday(t));
+  const groups = groupToday(people, marks, checks, isOffDay(t, state.holidays));
   const keys = Object.keys(groups);
   $('#today-sub').textContent = `${weekday(t)}, ${fmtDate(t)} · ${people.length} ${state.me.role === 'hr' ? 'people' : 'on your team'}`;
   const counts = keys.map((k) => `${groups[k].length} ${labelOf(k)}`).join(', ');

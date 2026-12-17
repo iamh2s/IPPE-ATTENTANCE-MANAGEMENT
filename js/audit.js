@@ -1,12 +1,14 @@
 // Audit log (HR): date range + employee filter, newest first, paged. CSV exports every row in range, not just the page.
 import { rpc, state, label } from './api.js';
 import { $, el, emptyRow, run, say, fail, fill, off, on, onExport, download, stamp, today, addDays, isDate, fmtDate, fmtTime } from './dom.js';
+import { askedOn } from './corrections.js';
 import { toCsv } from './report.js';
+import * as backup from './backup.js';
 
 const PAGE = 50;
 const CHUNK = 1000; // server maximum per call
 const EXPORT_CAP = 50 * CHUNK; // stays under the 60 reads per minute limit
-const ACTIONS = {
+export const ACTIONS = {
   insert: 'Marked',
   update: 'Changed',
   delete: 'Removed',
@@ -16,7 +18,16 @@ const ACTIONS = {
   active_change: 'Active change',
   code_change: 'Status code change',
   link: 'Google account linked',
+  zone_change: 'Work zone change',
+  checkin_change: 'Check-in time change',
+  comp_off_change: 'Comp-off change',
+  holiday_change: 'Holiday change',
+  rules_change: 'Work hours change',
+  export_all: 'Full backup downloaded',
+  leave_adjust: 'Leave balance adjustment',
+  policy_edit: 'Policy change',
 };
+export const auditTime = askedOn; // the India date and a 12-hour time
 const fresh = stamp();
 let page = 0;
 let hasNext = false;
@@ -31,6 +42,7 @@ export function init() {
   on($('#aud-newer'), () => load(page - 1));
   on($('#aud-older'), () => load(page + 1));
   onExport($('#aud-csv'), exportCsv);
+  backup.init();
 }
 
 export function show() {
@@ -90,7 +102,7 @@ async function exportCsv() {
     if (part.length < CHUNK) break;
   }
   const rows = all.map((r) => ({
-    changed_at: r.changed_at,
+    changed_at: auditTime(r.changed_at),
     changed_by: who(r.changed_by),
     action: r.action,
     employee: r.employee_id ? label(r.employee_id) : '',

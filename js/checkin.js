@@ -4,7 +4,9 @@
 import { rpc, state } from './api.js';
 import { $, run, say, on, off, today, addDays, stamp, errorText } from './dom.js';
 import { here, shouldPing, whereError } from './geo.js';
-import { RULES, fmtTime, fmtHours, isLate, netMinutes, lunchMinutes, isMissed, dayNotes, actionText, stage } from './hours.js';
+import { holidayCard } from './checkin-rules.js';
+import { isOffDay } from './holidays-rules.js';
+import { showTime, fmtHours, isLate, netMinutes, lunchMinutes, isMissed, dayNotes, dayRuleText, actionText, stage } from './hours.js';
 
 const fresh = stamp();
 let row = null; // today's checkins row, or null
@@ -115,7 +117,7 @@ async function act(name, btn) {
     render(); // clears the old lock state, then sets the new one
     if (btn.hidden) $('#ci-sw').focus(); // the pressed button went away: do not drop focus on the page
     onChange(); // first: the dashboard's re-read clears the message line when it starts, so the result is said after it
-    say(actionText(name, res));
+    say(actionText(name, res, isOffDay(today(), state.holidays)));
   } finally {
     acting = false;
     if (busyText) {
@@ -153,29 +155,33 @@ async function ping(force) {
 
 function render() {
   const s = stage(row);
+  const offDay = isOffDay(today(), state.holidays); // no work hours apply on a Sunday or company holiday: nothing is late
+  const late = () => !offDay && row && isLate(row.check_in) ? ' (late)' : '';
   const net = netMinutes(row);
   const text = {
     in: 'You have not checked in today.',
-    working: `Checked in at ${row && fmtTime(row.check_in)}${row && isLate(row.check_in) ? ' (late)' : ''}.${outside ? ` ${OUTSIDE}` : zoneName ? ` Inside ${zoneName}.` : ''}`,
-    lunch: `On lunch since ${row?.lunch_start && fmtTime(row.lunch_start)}.`,
-    out: `Back from lunch after ${fmtHours(lunchMinutes(row))}. Checked in at ${row && fmtTime(row.check_in)}${row && isLate(row.check_in) ? ' (late)' : ''}.${outside ? ` ${OUTSIDE}` : ''}`,
-    done: net === null ? 'Done for today.' : `Done for today. Checked out at ${fmtTime(row.check_out)}. Worked ${fmtHours(net)}.`,
+    working: `Checked in at ${row && showTime(row.check_in)}${late()}.${outside ? ` ${OUTSIDE}` : zoneName ? ` Inside ${zoneName}.` : ''}`,
+    lunch: `On lunch since ${row?.lunch_start && showTime(row.lunch_start)}.`,
+    out: `Back from lunch after ${fmtHours(lunchMinutes(row))}. Checked in at ${row && showTime(row.check_in)}${late()}.${outside ? ` ${OUTSIDE}` : ''}`,
+    done: net === null ? 'Done for today.' : `Done for today. Checked out at ${showTime(row.check_out)}. Worked ${fmtHours(net)}.`,
   }[s];
   const notes = [];
   if (s === 'lunch') notes.push('End your lunch first.');
   if (s === 'done') {
     notes.push(...dayNotes(row, today()).map((n) => `${n}.`));
-  } else if (s === 'in') notes.push(`Work is ${hm(RULES.startMin)} to ${hm(RULES.startMin + RULES.fullMin + RULES.lunchMin)}. Late after ${hm(RULES.startMin + RULES.graceMin)}. Check-in uses your location, so allow it when your browser asks.`);
-  if (new Date(`${today()}T00:00:00Z`).getUTCDay() === 0) notes.push('Sunday: your check-in is recorded. Sunday work is marked by HR or your supervisor.');
+  }
+  const day = holidayCard({ date: today(), holidays: state.holidays, worker: state.me.worker_type });
+  if (s === 'in' && !day.closed && !offDay) notes.push(`${dayRuleText(today())} Check-in uses your location, so allow it when your browser asks.`);
+  if (day.note) notes.push(day.note);
   if (missed) notes.push('You missed a check-out yesterday. It counts no hours until a fix request is approved.');
   $('#ci-text').textContent = busyText || text;
   $('#ci-note').textContent = notes.join(' ');
-  $('#ci-loc').textContent = row?.auto_out && row.check_out ? `You left the zone at ${fmtTime(row.check_out)} and were checked out.` : locNote;
+  $('#ci-loc').textContent = row?.auto_out && row.check_out ? `You left the zone at ${showTime(row.check_out)} and were checked out.` : locNote;
   const sw = $('#ci-sw');
   const checked = ON.has(s);
   sw.setAttribute('aria-checked', checked);
   $('#ci-sw-t').textContent = checked ? 'ON' : 'OFF';
-  off(sw, locked || s === 'lunch' || s === 'done'); // lunch: end it first; done: no second check-in today
+  off(sw, locked || s === 'lunch' || s === 'done' || (s === 'in' && day.closed)); // lunch: end it first; done: no second check-in today; closed: staff on a Sunday
   const l = $('#ci-lunch');
   const next = LUNCH[s];
   l.hidden = !next;

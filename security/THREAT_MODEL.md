@@ -275,7 +275,7 @@ These are location-derived personal data at zone granularity: "inside zone X at 
 
 ### 5.19 Fixing check-in times (slice D: `correction_requests`, `request_correction`, `get_corrections`, `decide_correction`)
 
-**The flow.** A person asks for one of their four times (check-in, lunch start, lunch end, check-out) on a day to change. The day can be up to 31 days back (`private.corr_days()`) and the time can't be in the future. A supervisor (for their team as it is today) or HR decides. An approval writes the time into `checkins` and leaves a `checkin_change` audit row with the old and new time. A forgotten weekday check-in also marks P when the day has no mark (T-04). The table is RPC-only: RLS is on, there is no policy and there are no grants.
+**The flow.** A person asks for one of their four times (check-in, lunch start, lunch end, check-out) on a day to change. The day can be up to 31 days back (`private.corr_days()`) and the time can't be in the future. HR decides (HR only since 2026-12-16; before, a supervisor decided for their team). An approval writes the time into `checkins` and leaves a `checkin_change` audit row with the old and new time. A forgotten weekday check-in also marks P when the day has no mark (T-04). The table is RPC-only: RLS is on, there is no policy and there are no grants.
 
 | ID | Threat | Rating | Control and status |
 |---|---|---|---|
@@ -283,13 +283,96 @@ These are location-derived personal data at zone granularity: "inside zone X at 
 | T-84 | **Cross-team decision.** A supervisor decides for another team, for HR, or after the person moved or the supervisor was demoted. | High if open | **Mitigated** (K-03, Tester). "Their team" means `supervisor_id` today, and the role is read at the call. An outsider gets `forbidden` even for a decided request, never `already_decided`, so the state doesn't leak. |
 | T-85 | **Forged request.** Extra keys aim it at another person's day, or pre-set `status`, `decided_by`, `new_time`, `id` or `created_at`. | High if open | **Mitigated** (K-01). Only `att_date`, `field`, `time` and `reason` are read. The person is the caller, the status is pending, and the time is built on the server from the India date and `HH:MM`. |
 | T-86 | **Made-up times, approved by a colluding or careless supervisor.** A request can name any time on a day up to 31 days back, up to now. | Medium | **Accepted, insider rule** (like section 8, "Supervisors can rewrite their team's history"). The approver is the control. Every approval is audited with the old and new time and the request id, and HR sees it in `get_audit`. |
-| T-87 | **Approval past the supervisor's 7-day window marks attendance.** T-04 marks P on an approved forgotten check-in. A supervisor can therefore mark a team member present 8 to 31 days back, which `save_day` refuses them (`date_locked`). It needs only the employee's request plus the supervisor's approval. | Medium | **OPEN (K-08 fails).** Fix in `decide_correction`, choosing one: (a) a supervisor approving a day older than `today − sup_days()` still writes the time but marks nothing (HR marks), or (b) it gives `date_locked`. HR keeps the 31 days. |
+| T-87 | **Approval past the supervisor's 7-day window marks attendance.** T-04 marks P on an approved forgotten check-in, so a supervisor's approval could mark a team member present 8 to 31 days back. | Medium | **Fixed** (K-08). `decide_correction` is HR only since 2026-12-16, so a supervisor gets `forbidden`. |
 | T-88 | **An approval that breaks the order** (check-in after lunch, check-out before check-in, lunch end without a start) half-applies. | Medium if open | **Mitigated** (K-04, plus Tester's order tests). The `checkins` check constraints refuse it, and the whole call rolls back: no time, no audit row, no mark, and the request stays pending. |
 | T-89 | **The reason as a channel.** Control characters, newline, bidi or zero-width characters fake a second line ("Approved by HR") or reverse text in the supervisor's list. The same goes for the attendance note and a zone name. | Low | **Mitigated by T-04** (K-02). `private.plain()` refuses U+0001–U+001F, U+007F–U+009F, U+200B–U+200F, U+202A–U+202E, U+2060–U+2064, U+2066–U+2069 and U+FEFF on the reason, the note and the zone name, with `invalid_input`. The UI already writes all of them as text nodes, so there is no XSS. |
 | T-90 | **The reason as personal data.** People explain late days with health or family details. The supervisor and HR read it, it is never deleted, and backups keep it up to 365 days. | Low | **Partly mitigated.** Visibility follows `can_see` (K-07): the person, their supervisor today, HR. Recommended: the same "no medical details" hint the note field has (T-40), next to the reason field. |
 | T-91 | **Request spam.** A person files many requests to flood their supervisor's list. | Low | **Bounded.** At most one pending request per day and field (4 × 32), plus the write budget of 30 a minute (K-05). After a rejection the same field can be asked again, still within the budget. |
 | T-92 | **Direct access.** anon or a signed-in role reads or writes `correction_requests` through PostgREST, or calls the RPCs or `private.correction_json` as anon. | High if open | **Mitigated** (K-06, C-01, Z-03's list of private functions a signed-in user may call). |
 | T-93 | **The request id as an oracle.** `decide_correction` gives `invalid_input` for an unknown id and `forbidden` for another team's, so a supervisor learns how many requests exist. | Info | **Accepted.** The ids are sequential anyway, and nothing about the request is revealed. |
+
+### 5.20 Holidays (slice F: `holidays`, `get_holidays`, `upsert_holiday`, `delete_holiday`, `private.is_off_day`)
+
+A holiday works like a Sunday. `private.is_off_day(d)` is the one test that `check_in`, `decide_correction` and `get_comp_off` use. Only HR writes the list; every linked person reads it through `get_holidays`.
+
+| ID | Threat | Rating | Control and status |
+|---|---|---|---|
+| T-94 | **Someone other than HR changes holidays**: a supervisor, an employee, an HR since demoted, anon. | Medium if open | **Mitigated** (HD-01 and Tester's tests). The role is read at each call from `profiles`. The created-by person and time come from the server, whatever the payload says. There is no direct table access. |
+| T-95 | **Comp-off moves after the fact.** Adding a holiday up to a year back gives everyone with a P or OD that day a comp-off; removing one takes it back, and can leave a used comp-off negative. | Low | **Accepted, HR insider rule.** Every add, rename and delete leaves a `holiday_change` audit row. The spec's warning shows HR how many P and OD marks the day holds before confirming. |
+| T-96 | **A UTC date in place of the India date**, so a check-in just after midnight India time lands on the wrong side of a holiday. | Medium if open | **Mitigated** (HD-02). Every rule uses `private.today()` and the stored India `att_date`. |
+| T-97 | **The holiday name as a channel** (control or direction characters, over-long). | Low | **Mitigated:** `private.plain`, 1 to 60 characters, and the table's own check (Tester). |
+| T-98 | **A supervisor marks P on a holiday to earn their team comp-off.** | Low | **Accepted:** the same power they already have on Sundays, inside their 7-day window, and audited. |
+
+### 5.21 Work rules (slice I: `work_rules`, `get_work_rules`, `set_work_rules`)
+
+The working-day rules (start time, grace minutes, full day, lunch) are stored by the date they start. Each screen works out a day's hours from the rule in force that day; nothing derived is stored. Only HR sets them, from today (India date) on; everyone signed in reads them.
+
+| ID | Threat | Rating | Control and status |
+|---|---|---|---|
+| T-99 | **Someone other than HR changes the rules**: an employee, a supervisor, an HR since demoted, a deactivated or unknown user, anon. | Medium if open | **Mitigated** (WR-01). `private.require_hr()` reads the role at each call. anon can't call either RPC. |
+| T-100 | **History is rewritten.** A rule dated in the past changes how earlier days count (late, short day). | Medium if open | **Mitigated** (WR-02). A date before today on the India date gives `rules_past`, including just after midnight in India, while it is still the day before in UTC. The seed rule can't be edited. |
+| T-101 | **A date that isn't a date.** Postgres also reads `today`, `tomorrow`, `infinity`, `20261220`, padded values and a date with a time as dates. `today` and `tomorrow` use the session's UTC date. With no delete RPC, an `infinity` rule could never be removed. | Low | **OPEN (WR-02 fails).** Fix: check `effective_from` against `^\d{4}-\d{2}-\d{2}$` before the cast, as `request_correction` and `upsert_holiday` do. The screens compare dates as strings, so an `infinity` row never applies and breaks no screen, but it would sit in HR's list forever. |
+| T-102 | **Changes without a trace.** | Medium if open | **Mitigated** (WR-03). Every accepted save writes one `rules_change` row: the HR who made it, the start date, and the old and new values. `updated_by` and `updated_at` come from the server. |
+| T-103 | **A rule for today changes today's count after people checked in.** | Low | **Accepted.** It is HR's own decision, it is audited, and the hours are recomputed, not stored. |
+| T-104 | **Direct access, or flooding.** | Low | **Mitigated** (WR-04). RLS is on with no policy and no grants. Saves use the write budget, reads the read budget. `get_work_rules` shows `updated_by`, an HR profile id, to everyone: Info, since an id gives no access on its own. |
+
+### 5.22 Overtime and OD requests (slice O: `overtime_requests`, `od_requests`, `request_overtime`, `decide_overtime`, `request_od`, `decide_od`, `private.comp_off_earned`)
+
+Slice L (comp-off requests for extra hours) was retired before it went live; T-105 to T-110 went with it and aren't reused. Comp-off is now earned, never asked for: a worked mark on a company holiday (everyone) or a Sunday (labourers, from `private.sunday_rule_from()`), plus 1 day per 8 hours of approved overtime for labourers, plus HR's CO adjustments. A supervisor decides overtime and OD for their team within 7 days; HR for anyone; nobody their own. An approved OD lets the person check in outside the zones that day.
+
+| ID | Threat | Rating | Control and status |
+|---|---|---|---|
+| T-117 | **Overtime that never happened earns comp-off.** `request_overtime` took any times, with no look at the day's check-in. | High | **Fixed** (OT-01). `private.check_overtime`, run at request and again at approval: no off days (`off_day`), labourers only (`forbidden`), a check-in that day, a start at or after 18:00 and after the check-in, and an end by the person's own check-out (`overtime_outside`). One waiting or approved entry per day (`overlap`); today's entry can't end after now. `overtime_json` shows the approver the day's check-in, check-out and `auto_out`. |
+| T-132 | **A zone-exit automatic check-out lifts the limit to 23:59.** `ping_location` sets `auto_out` when someone walks out of the zone, stamped at the last time inside, and `check_overtime` treats every `auto_out` like the 18:00 one. Someone who left the site at 18:30 can claim 18:00 to 23:59: about 6 hours a day, 1 comp-off day per 2 such days. | Medium | **OPEN (OT-02 fails: 1 day from two evenings with 30 minutes each).** Fix in `private.check_overtime`: lift the end limit only for the 18:00 stamp (`auto_out and v_out = private.auto_out_min()`); otherwise the entry ends by `check_out`. A stand-in fix makes OT-01 and OT-02 pass. |
+| T-133 | **The 18:00 automatic check-out allows 18:00 to 23:59 with no evidence.** Someone who left at 17:00 without checking out (no zone, or the page hidden so pings stopped) gets the 18:00 stamp, and the rule allows the whole evening. Repeated just under the limits, 6 hours a day, it earns about 3 comp-off days a week. | Medium | **Accepted by the rule (master, 22:50); the owner's call.** The supervisor's approval is the only control. They see `auto_out` and the check-in time, and the entry must still be asked for each day. Options: cap overtime at `last_inside_at` for people a zone applies to, or cap the minutes per day or week. |
+| T-134 | **Changes after approval.** An approved entry isn't checked again when HR later approves a time fix that moves the check-out earlier. The overtime still counts. `comp_off_earned` also reads the *current* `worker_type`, so changing a person's type re-rates all their past Sundays and overtime, both ways. | Low | **Accepted.** Both need HR and are audited (`checkin_change`, `profile_change`). Switching someone to labourer only for an approval gains nothing: switched back to staff, their overtime stops counting. |
+| T-118 | **One supervisor asks for and approves an OD.** `request_od` lets a supervisor ask for their team member, and `decide_od` lets the same supervisor approve it (`check_team_decider` only refuses the person themselves). The approved OD switches off the zone check that day (`private.on_od`). | Low | **Accepted (the owner's rule).** It adds no marking power: the supervisor can already mark OD in `save_day`. `requested_by` and `decided_by` are both stored, so HR can see it. No OD on an off day (`off_day`, at request and approval), so OD never earns comp-off. |
+| T-119 | **Who decides; forged keys; direct access.** | High if open | **Mitigated** (Tester). Overtime and OD use `check_team_decider` (own: `forbidden`; other team: `forbidden`; more than 7 days back: `date_locked`); both tables have RLS on, no policy and no grants; `employee_id` in `request_od` is only honoured for the caller's own team; every write uses the write budget and `plain` for `place`, `reason` and `note`. |
+
+### 5.23 Leave requests (slice G: `leave_requests`, `request_leave`, `get_leave_requests`, `decide_leave`, `cancel_leave`)
+
+A person asks for CL, SL, HL, LOP or CO, from 7 days back to 90 ahead, over at most 31 days. HR decides (HR only since 2026-12-16). Approval writes the code, as HR, on each working day that has no mark, or over the nightly job's automatic A. Sundays and holidays in the range stay HOL and cost no balance. The owner can cancel while the request is waiting.
+
+| ID | Threat | Rating | Control and status |
+|---|---|---|---|
+| T-111 | **Marking yourself present through leave**: a request for P, OD, HOL, A, WFH or a look-alike code; someone else's days; a status already set. | High if open | **Mitigated** (LV-01, Tester). Only the five leave codes are accepted. The person is the caller and the status is pending. |
+| T-112 | **Who decides or cancels**: own request, a supervisor or employee, twice, cancelling someone else's request or an approved one. | High if open | **Mitigated** (LV-02, Tester). HR only; nobody decides their own. Refusals leave requests, marks and audit unchanged. |
+| T-113 | **CO leave beyond the real balance.** | Medium if open | **Mitigated** (Tester). `comp_off_left` = `comp_off_earned` − `comp_off_used`, the same functions `get_comp_off` shows, so the rule exists once; a request beyond it, counting the caller's other waiting CO requests, is `no_comp_off`, and approval checks again. Earning is now slice O's rule (5.22), so T-117 decides what the balance can be inflated by. |
+| T-114 | **Overwriting marks.** | High if open | **Mitigated** (Tester). Approval never overwrites: off days and marked days come back as `skipped`. |
+| T-115 | **The reason as personal data.** Sick-leave reasons hold health details. | Low | As T-90: plain text, visible to the person, their supervisor and HR, kept in backups. Add the "no medical details" hint. |
+| T-116 | **Direct access; reaching the helpers; flooding.** | High if open | **Mitigated** (LV-04). No grants, checked one column at a time. anon calls nothing. `comp_off_left`, `leave_days` and `leave_json` aren't callable. No email in the list. All four RPCs use the rate budgets. |
+
+### 5.24 Leave balance, adjustments, permissions, policies and the nightly job (slice P)
+
+| ID | Threat | Rating | Control and status |
+|---|---|---|---|
+| T-120 | **HR adjusts their own balance.** | Medium if open | **Mitigated.** `adjust_leave` refuses `employee_id` = the caller (`forbidden`), is HR only, plain reason, audited as `leave_adjust`. Two HRs can adjust each other: accepted, audited. |
+| T-121 | **Reading someone else's balance.** | High if open | **Mitigated.** `get_leave_balance` and `get_comp_off` use `can_see`: own, a supervisor's team, HR all; anyone else is `forbidden`. |
+| T-122 | **Permissions as a back door** (short time off in hours; an approved one also lifts the zone check during its window). | Medium if open | **Mitigated** (Tester). HR decides, never their own; the caller's own request only; `permission_too_long`; `decide_permission` refuses `off_day`. |
+| T-123 | **Policy text as a phishing page.** HR's text is shown to everyone. | Low | **Mitigated.** `save_policy` is HR only, audited, plain text apart from line breaks, at most 20,000 characters; `js/policies.js` shows it with `textContent`, so a link or markup stays text. |
+| T-124 | **The nightly job called by a user, or writing over people's marks.** | High if open | **Mitigated.** `private.auto_absent` and `private.auto_checkout` are not executable by `authenticated` or `anon` (catalog check). The job only inserts (`on conflict do nothing`), from `private.p_live_from()`, for people on the books. Its marks have `marked_by` null and a fixed note, which is how approvals recognise them (`private.is_auto_absent`); a person's note can't fake that, because `marked_by` is never null for a person's mark. |
+
+### 5.25 Attendance history (slice Q: `get_history`)
+
+| ID | Threat | Rating | Control and status |
+|---|---|---|---|
+| T-125 | **One person reading another's days.** | High if open | **Mitigated.** `p_person` outside `can_see` is `forbidden`; left out, the rows are only the people `can_see` allows; everyone at most 31 days, one person at most 366. `marked_by_name` is HR's only. The profile fields it returns (phone, doj) are the ones `profiles` already shows the same people under RLS. |
+
+### 5.26 Holiday work requests and Sunday check-in (slice HW: `holiday_work_requests`, `get_holiday_work_requests`, `decide_holiday_work`; `check_in`, `upsert_holiday`, `delete_holiday`)
+
+| ID | Threat | Rating | Control and status |
+|---|---|---|---|
+| T-126 | **Comp-off from a check-in on an off day without HR.** | High if open | **Mitigated.** A check-in (or an approved fix that adds one) on a Sunday or holiday writes no P; it creates one request per person and day, and only HR's approval writes P. Supervisors can't mark Sundays or holidays (`save_day`: `off_day`) and can't set HOL, WFH or leave codes (`code_not_allowed`). Staff can't check in on a Sunday (`sunday_closed`, also on a time fix). |
+| T-127 | **Seeing or deciding others' holiday work.** | High if open | **Mitigated.** HR sees all; everyone else, supervisors included, only their own. HR decides, never their own; a rejection needs a plain reason. |
+| T-128 | **A past holiday added late keeps a supervisor's P, and that P then earns comp-off without a holiday-work request.** `upsert_holiday` sends to HR only the check-in's own P (marked by the person); a P a supervisor set stays, per the master's ruling. | Low | **Accepted.** Only HR adds holidays, and the change is audited. HR can check the day in the grid before adding a past holiday. |
+
+### 5.27 Full export and people import (slices N and H: `export_all`, `import_employees`)
+
+| ID | Threat | Rating | Control and status |
+|---|---|---|---|
+| T-129 | **Export for anyone but HR, or without a trace.** | High if open | **Mitigated** (Tester). `require_hr` first; every call writes an `export_all` audit row with the row counts; it has the read budget; `profiles.user_id` is left out. |
+| T-130 | **The import changes roles, links or more than one batch's worth.** | High if open | **Mitigated** (Tester). Only the listed keys pass (`role`, `active`, `supervisor_id`, `user_id` can't be set); all or nothing; at most `max_rows()`; `worker_type` must be `staff` or `labour`. |
+| T-131 | **Formula cells.** The import refuses a name or department that starts with `=`, `+`, `-` or `@`, but not an `emp_code`. | Info | **Accepted.** CSV writers prefix such cells with `'` (`js/report.js`) and the .xlsx writer writes inline strings, so nothing runs as a formula. |
 
 ## 6. Platform settings checklist (owner and devops)
 

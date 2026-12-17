@@ -572,7 +572,7 @@ describe('K: time corrections (slice D)', { skip: SKIP }, () => {
 
   test('K-02 what can be asked: only the four fields, the last 31 days, not the future; reason, note and zone name are plain text', async (t) => {
     const w = await world(t);
-    for (const bad of [p({ att_date: '2026-11-14' }), p({ att_date: '2026-12-17' }), p({ time: '18:31' }), // 32 days back, tomorrow, a minute ahead
+    for (const bad of [p({ att_date: '2026-11-14' }), p({ att_date: '2026-11-14', field: 'check_out' }), p({ att_date: '2026-12-17' }), p({ time: '18:31' }), // 32 days back, tomorrow, a minute ahead
       p({ field: 'CHECK_IN' }), p({ field: 'check_in ' }), p({ field: 'auto_out' }), p({ field: 'in_zone_id' }), p({ field: 'last_inside_at' }),
       p({ field: "check_in'; --" }), p({ reason: 'x'.repeat(301) }), p({ att_date: '2026-12-16T00:00' }), p({ time: '09:30+05' })]) {
       await rejectsWith(ask(w, w.e1, bad), 'invalid_input');
@@ -592,22 +592,22 @@ describe('K: time corrections (slice D)', { skip: SKIP }, () => {
     }
     assert.deepEqual(await w.db.sql('select 1 from public.attendance union all select 1 from public.zones'), []);
     assert.deepEqual(await requests(w.db), []);
-    assert.ok(await ask(w, w.e1, p({ att_date: '2026-11-15', reason: 'Läuft — ಸರಿ 👍 (ok)' })), 'day 31 and non-Latin text are fine');
+    assert.ok(await ask(w, w.e1, p({ att_date: '2026-11-15', field: 'check_out', reason: 'Läuft — ಸರಿ 👍 (ok)' })), 'day 31 and non-Latin text are fine');
     assert.ok(await at(w, () => w.db.rpc(w.hr, 'upsert_zone', { p: { name: 'ಕಚೇರಿ Site — 2', lat: 1, lng: 1 } })), 'plain non-Latin zone names are fine');
   });
 
-  test('K-03 who decides: nobody their own, no supervisor outside their team, no employee, nobody twice; refusals leave no trace', async (t) => {
+  test('K-03 who decides: HR only (no supervisor, not even for their team, since 2026-12-16), nobody their own, no employee, nobody twice; refusals leave no trace', async (t) => {
     const w = await world(t);
     const mine = await ask(w, w.sup, p());
     const hrs = await ask(w, w.hr, p());
     const e1 = await ask(w, w.e1, p());
     const e4 = await ask(w, w.e4, p());
     const before = await snapshot(w.db);
-    for (const [who, r] of [[w.sup, mine], [w.hr, hrs], [w.sup2, e1], [w.sup, e4], [w.sup, hrs], [w.e2, e1], [w.e1, e1], [w.wfh, e1]]) {
+    for (const [who, r] of [[w.sup, mine], [w.hr, hrs], [w.sup, e1], [w.sup2, e1], [w.sup, e4], [w.sup, hrs], [w.e2, e1], [w.e1, e1], [w.wfh, e1]]) {
       for (const approve of [true, false]) await rejectsWith(decide(w, who, r.id, approve), 'forbidden');
     }
     assert.deepEqual(await snapshot(w.db), before);
-    await decide(w, w.sup, e1.id, false);
+    await decide(w, w.hr2, e1.id, false);
     for (const approve of [true, false]) {
       await rejectsWith(decide(w, w.hr, e1.id, approve), 'already_decided');
       await rejectsWith(decide(w, w.sup2, e1.id, approve), 'forbidden'); // an outsider learns nothing about the state
@@ -622,7 +622,7 @@ describe('K: time corrections (slice D)', { skip: SKIP }, () => {
     for (const [field, time] of [['check_in', '18:15'], ['lunch_start', '09:00'], ['lunch_end', '12:00'], ['check_out', '09:00']]) {
       const r = await ask(w, w.e1, p({ field, time }));
       const before = await snapshot(w.db);
-      for (const who of [w.sup, w.hr]) {
+      for (const who of [w.hr, w.hr2]) {
         await rejectsWith(decide(w, who, r.id, true), 'invalid_input');
         assert.deepEqual(await snapshot(w.db), before, `${field} by ${who.email}`);
       }
@@ -638,8 +638,8 @@ describe('K: time corrections (slice D)', { skip: SKIP }, () => {
     const r = await ask(w, w.e1, p());
     await fill(w.e2, 'write', 30);
     await rejectsWith(ask(w, w.e2, p()), 'rate_limited');
-    await fill(w.sup, 'write', 30);
-    await rejectsWith(decide(w, w.sup, r.id, true), 'rate_limited');
+    await fill(w.hr, 'write', 30);
+    await rejectsWith(decide(w, w.hr, r.id, true), 'rate_limited');
     await fill(w.e1, 'read', 60);
     await rejectsWith(at(w, () => w.db.rpc(w.e1, 'get_corrections')), 'rate_limited');
     assert.equal((await requests(w.db)).length, 1);
@@ -676,8 +676,8 @@ describe('K: time corrections (slice D)', { skip: SKIP }, () => {
     assert.deepEqual(await seen('e1'), of('e1'));
     assert.deepEqual(await seen('e4'), of('e4'));
     assert.deepEqual(await seen('free'), of('free'));
-    assert.deepEqual(await seen('sup'), of('e1', 'e2', 'sup'));
-    assert.deepEqual(await seen('sup2'), of('e4', 'sup2'));
+    assert.deepEqual(await seen('sup'), of('sup')); // fix-my-times are HR only since 2026-12-16
+    assert.deepEqual(await seen('sup2'), of('sup2'));
     assert.deepEqual(await seen('hr'), Object.values(ids).sort((a, b) => a - b));
     await rejectsWith(at(w, () => w.db.rpc(w.stranger, 'get_corrections')), 'not_registered');
     const [one] = await at(w, () => w.db.rpc(w.sup, 'get_corrections', { p_status: 'all' }));
@@ -686,13 +686,233 @@ describe('K: time corrections (slice D)', { skip: SKIP }, () => {
     assert.doesNotMatch(JSON.stringify(await at(w, () => w.db.rpc(w.hr, 'get_corrections', { p_status: 'all' }))), /@/);
   });
 
-  test('K-08 a supervisor cannot mark attendance through an approval outside their 7-day save_day window (date_locked)', async (t) => {
+  test('K-08 a supervisor cannot mark attendance through an approval (forbidden: HR only since 2026-12-16), nor by save_day outside their 7 days', async (t) => {
     const w = await world(t);
     const old = '2026-11-26'; // a Thursday, 20 days back: inside the 31-day request window, outside the supervisor's 7
     const r = await ask(w, w.e1, p({ att_date: old }));
     await rejectsWith(at(w, () => w.db.rpc(w.sup, 'save_day', { p_date: old, p_rows: [row(w.e1, 'P')] })), 'date_locked');
-    try { await decide(w, w.sup, r.id, true); } catch (e) { assert.equal(e.message, 'date_locked'); } // refusing is fine too
+    await rejectsWith(decide(w, w.sup, r.id, true), 'forbidden');
     assert.deepEqual(await w.db.sql('select status from public.attendance where employee_id = $1 and att_date = $2', [w.e1.id, old]), [],
       'T-04 marks P on an approved forgotten check-in: a supervisor must not reach a day save_day refuses them');
+  });
+});
+
+// Slice F, holidays (THREAT_MODEL 5.20). Tester's tests/db/holidays.test.js covers HR-only writes, direct access, plain text and
+// the audit; these add the role read at call time, smuggled keys, and the India date at the midnight edge.
+describe('HD: holidays (slice F)', { skip: SKIP }, () => {
+  const NOW = '2026-12-16T13:00:00Z';
+  const THU = '2026-12-17';
+  const at = (w, fn, iso = NOW) => w.db.withClock(iso, fn);
+  const put = (w, who, p) => at(w, () => w.db.rpc(who, 'upsert_holiday', { p }));
+  const state = (db) => Promise.all([db.sql('select row_to_json(h)::text as r from public.holidays h order by 1'),
+    db.sql(`select count(*)::int as n from public.attendance_audit where action = 'holiday_change'`)]);
+
+  test('HD-01 only HR as of now changes holidays: a demoted HR is refused; smuggled keys change nothing', async (t) => {
+    const w = await world(t);
+    await put(w, w.hr2, { holiday_date: THU, name: 'Pongal' });
+    await at(w, () => w.db.rpc(w.hr, 'set_role', { p_profile: w.hr2.id, p_role: 'supervisor' }));
+    const before = await state(w.db);
+    await rejectsWith(put(w, w.hr2, { holiday_date: THU, name: 'Renamed' }), 'forbidden');
+    await rejectsWith(put(w, w.hr2, { holiday_date: '2026-12-24', name: 'New' }), 'forbidden');
+    await rejectsWith(at(w, () => w.db.rpc(w.hr2, 'delete_holiday', { p_date: THU })), 'forbidden');
+    assert.deepEqual(await state(w.db), before);
+    await put(w, w.hr, { holiday_date: '2026-12-24', name: 'Eve', created_by: w.e1.id, id: 1, created_at: '2020-01-01T00:00:00Z' });
+    const [h] = await w.db.sql(`select row_to_json(h) as r from public.holidays h where holiday_date = '2026-12-24'`);
+    if ('created_by' in h.r) assert.equal(h.r.created_by, w.hr.id);
+    if ('created_at' in h.r) assert.equal(new Date(h.r.created_at).toISOString(), new Date(NOW).toISOString());
+  });
+
+  test('HD-02 "like a Sunday" uses the India date: a check-in at 01:30 IST on the holiday marks nothing, on the next day marks P', async (t) => {
+    const w = await world(t);
+    await put(w, w.hr, { holiday_date: THU, name: 'Pongal' });
+    await at(w, () => w.db.rpc(w.e1, 'check_in'), '2026-12-16T20:00:00Z'); // 2026-12-17 01:30 in India, still the 16th in UTC
+    await at(w, () => w.db.rpc(w.e2, 'check_in'), '2026-12-17T20:00:00Z'); // 2026-12-18 01:30 in India, still the 17th in UTC
+    const marks = await w.db.sql(`select employee_id, att_date::text as d, status from public.attendance where employee_id in ($1, $2) order by 1`,
+      [w.e1.id, w.e2.id]);
+    assert.deepEqual(marks, [{ employee_id: w.e2.id, d: '2026-12-18', status: 'P' }]);
+    assert.equal((await w.db.sql('select att_date::text as d from public.checkins where employee_id = $1', [w.e1.id]))[0].d, THU);
+  });
+});
+
+// Slice I, work rules (THREAT_MODEL 5.21): HR only, only from today (India date) on, every change audited, no direct access.
+describe('WR: work rules (slice I)', { skip: SKIP }, () => {
+  const NOW = '2026-12-16T13:00:00Z';
+  const at = (w, fn, iso = NOW) => w.db.withClock(iso, fn);
+  const set = (w, who, p, iso) => at(w, () => w.db.rpc(who, 'set_work_rules', { p }), iso);
+  const rule = (extra = {}) => ({ effective_from: '2026-12-20', start_min: 570, grace_min: 10, full_min: 510, lunch_min: 45, ...extra });
+  const state = (db) => Promise.all([db.sql('select row_to_json(r)::text as r from public.work_rules r order by 1'),
+    db.sql(`select row_to_json(a)::text as r from public.attendance_audit a where action = 'rules_change' order by id`)]);
+
+  test('WR-01 only HR as of now sets rules: employee, supervisor, demoted HR, deactivated and unknown users are refused; nothing changes', async (t) => {
+    const w = await world(t);
+    await at(w, () => w.db.rpc(w.hr, 'set_role', { p_profile: w.hr2.id, p_role: 'supervisor' }));
+    const before = await state(w.db);
+    for (const who of [w.e1, w.sup, w.hr2, w.free]) await rejectsWith(set(w, who, rule()), 'forbidden');
+    await rejectsWith(set(w, w.stranger, rule()), 'not_registered');
+    await rejectsWith(set(w, w.off, rule()), 'inactive');
+    await denied(set(w, 'anon', rule()));
+    await denied(at(w, () => w.db.rpc('anon', 'get_work_rules')));
+    assert.deepEqual(await state(w.db), before);
+  });
+
+  test('WR-02 rules start today or later on the India date, written YYYY-MM-DD; past dates, the seed row and out-of-range values change nothing', async (t) => {
+    const w = await world(t);
+    const before = await state(w.db);
+    const late = '2026-12-16T20:00:00Z'; // already 2026-12-17 01:30 in India
+    await rejectsWith(set(w, w.hr, rule({ effective_from: '2026-12-16' }), late), 'rules_past');
+    for (const d of ['2026-01-01', '2026-12-15', '1970-01-01']) await rejectsWith(set(w, w.hr, rule({ effective_from: d })), 'rules_past');
+    for (const bad of [{ start_min: 1440 }, { start_min: -1 }, { grace_min: 121 }, { full_min: 59 }, { full_min: 721 }, { lunch_min: 241 },
+      { start_min: '9.5' }, { start_min: null }, { effective_from: '2026-02-30' }]) {
+      await rejectsWith(set(w, w.hr, rule(bad)), 'invalid_input');
+    }
+    await rejectsWith(at(w, () => w.db.rpc(w.hr, 'set_work_rules', { p: [1] })), 'invalid_input');
+    assert.deepEqual(await state(w.db), before);
+    await set(w, w.hr, rule({ effective_from: '2026-12-17' }), late); // today in India: allowed
+    // Only YYYY-MM-DD, as every other RPC: Postgres also reads words (UTC 'today', 'infinity') and other layouts as dates, and with no
+    // delete RPC an 'infinity' rule could never be removed.
+    for (const d of ['tomorrow', 'today', 'infinity', '+infinity', '20261220', ' 2026-12-20 ', '2026-12-20 23:59']) {
+      await rejectsWith(set(w, w.hr, rule({ effective_from: d })), 'invalid_input').catch((e) => assert.fail(`effective_from ${JSON.stringify(d)}: ${e.message}`));
+    }
+  });
+
+  test('WR-03 every accepted change is audited by the HR who made it, with the old and new values; smuggled keys change nothing', async (t) => {
+    const w = await world(t);
+    await set(w, w.hr, rule({ updated_by: w.e1.id, updated_at: '2020-01-01T00:00:00Z', changed_by: w.e1.id }));
+    const who = async () => (await w.db.sql("select updated_by, updated_at from public.work_rules where effective_from = '2026-12-20'"))[0];
+    assert.equal((await who()).updated_by, w.hr.id);
+    assert.equal(new Date((await who()).updated_at).toISOString(), new Date(NOW).toISOString());
+    await set(w, w.hr2, rule({ start_min: 600 }));
+    const [r] = await w.db.sql(`select updated_by, updated_at, start_min from public.work_rules where effective_from = '2026-12-20'`);
+    assert.equal(r.updated_by, w.hr2.id);
+    assert.equal(new Date(r.updated_at).toISOString(), new Date(NOW).toISOString());
+    const audit = await w.db.sql(`select changed_by, att_date::text as d, old_value, new_value from public.attendance_audit
+      where action = 'rules_change' order by id`);
+    assert.deepEqual(audit.map((a) => [a.changed_by, a.d, a.old_value && JSON.parse(a.old_value).start_min, JSON.parse(a.new_value).start_min]),
+      [[w.hr.id, '2026-12-20', null, 570], [w.hr2.id, '2026-12-20', 570, 600]]);
+  });
+
+  test('WR-04 work_rules: no direct read or write by anon or any role; set uses the write budget, get the read budget', async (t) => {
+    const w = await world(t);
+    for (const who of ['anon', w.e1, w.sup, w.hr]) {
+      for (const q of ['select * from public.work_rules', `insert into public.work_rules (effective_from, start_min, grace_min, full_min, lunch_min)
+        values ('2026-12-30', 0, 0, 60, 0)`, 'update public.work_rules set grace_min = 120', ['delete', 'from public.work_rules'].join(' ')]) {
+        await denied(w.db.query(who, q));
+      }
+    }
+    const fill = (who, cls, n) => w.db.sql(`insert into private.rate_log (user_id, rpc, called_at) select $1, $2, $3 from generate_series(1, $4)`,
+      [who.sub, cls, NOW, n]);
+    await fill(w.hr, 'write', 30);
+    await rejectsWith(set(w, w.hr, rule()), 'rate_limited');
+    await fill(w.e1, 'read', 60);
+    await rejectsWith(at(w, () => w.db.rpc(w.e1, 'get_work_rules')), 'rate_limited');
+    assert.equal((await w.db.sql('select count(*)::int as n from public.work_rules'))[0].n, 1);
+  });
+});
+
+describe('LV: leave requests (slice G)', { skip: SKIP }, () => {
+  const NOW = '2026-12-16T13:00:00Z'; // a Wednesday
+  const at = (w, fn, iso = NOW) => w.db.withClock(iso, fn);
+  const ask = (w, who, p) => at(w, () => w.db.rpc(who, 'request_leave', { p }));
+  const decide = (w, who, id, approve, iso) => at(w, () => w.db.rpc(who, 'decide_leave', { p_id: id, p_approve: approve }), iso);
+  const cancel = (w, who, id) => at(w, () => w.db.rpc(who, 'cancel_leave', { p_id: id }));
+  const p = (extra = {}) => ({ code: 'CL', from_date: '2026-12-21', to_date: '2026-12-22', reason: 'Family function', ...extra });
+  const snapshot = (db) => Promise.all(['public.leave_requests', 'public.attendance', 'public.attendance_audit']
+    .map((tb) => db.sql(`select row_to_json(x)::text as r from ${tb} x order by 1`)));
+
+  test('LV-01 only leave codes, only for yourself, always pending: P, OD, HOL, A and look-alikes are refused; smuggled keys change nothing', async (t) => {
+    const w = await world(t);
+    for (const code of ['P', 'OD', 'HOL', 'A', 'WFH', 'cl', 'CL ', null]) await rejectsWith(ask(w, w.e1, p({ code })), 'invalid_input');
+    await ask(w, w.e1, p({ employee_id: w.e2.id, status: 'approved', decided_by: w.hr.id, decided_at: NOW, id: 1, created_at: '2020-01-01T00:00:00Z' }));
+    const rows = await w.db.sql('select employee_id, status, decided_by, created_at from public.leave_requests');
+    assert.deepEqual(rows.map((r) => [r.employee_id, r.status, r.decided_by, new Date(r.created_at).toISOString()]),
+      [[w.e1.id, 'pending', null, new Date(NOW).toISOString()]]);
+    assert.deepEqual(await w.db.sql('select 1 from public.attendance'), []);
+  });
+
+  test('LV-02 refused decisions and cancels leave no trace: own, any supervisor (HR only since 2026-12-16), employee, twice, someone else\'s cancel', async (t) => {
+    const w = await world(t);
+    const mine = await ask(w, w.sup, p());
+    const hrs = await ask(w, w.hr, p());
+    const e1 = await ask(w, w.e1, p());
+    const e4 = await ask(w, w.e4, p());
+    const old = await ask(w, w.e2, p({ from_date: '2026-12-10', to_date: '2026-12-11' })); // 6 days back when asked
+    const before = await snapshot(w.db);
+    for (const [who, r] of [[w.sup, mine], [w.hr, hrs], [w.sup, e1], [w.sup2, e1], [w.sup, e4], [w.e2, e1], [w.e1, e1]]) {
+      for (const approve of [true, false]) await rejectsWith(decide(w, who, r.id, approve), 'forbidden');
+    }
+    await rejectsWith(decide(w, w.sup, old.id, true, '2026-12-20T05:00:00Z'), 'forbidden'); // now 10 days back: still forbidden, not date_locked
+    for (const [who, r] of [[w.sup, e1], [w.hr, e1], [w.e2, e1], [w.e1, e4]]) await rejectsWith(cancel(w, who, r.id), 'forbidden');
+    assert.deepEqual(await snapshot(w.db), before);
+    await decide(w, w.hr, e1.id, true);
+    await rejectsWith(cancel(w, w.e1, e1.id), 'already_decided'); // approved leave is removed by HR in Mark attendance, not by its owner
+    for (const approve of [true, false]) await rejectsWith(decide(w, w.sup2, e1.id, approve), 'forbidden'); // outsiders never learn the state
+    assert.equal((await w.db.sql(`select count(*)::int as n from public.attendance where employee_id = $1 and status = 'CL'`, [w.e1.id]))[0].n, 2);
+  });
+
+  test('LV-04 leave_requests: no direct read or write, one column at a time; anon calls nothing; helpers closed; no email; every RPC is budgeted', async (t) => {
+    const w = await world(t);
+    const r = await ask(w, w.e1, p());
+    const writes = [`insert into public.leave_requests (employee_id, from_date, to_date, code, reason) values ('${w.e1.id}', current_date, current_date, 'CL', 'x')`,
+      "update public.leave_requests set status = 'approved'", "update public.leave_requests set code = 'CO'", 'update public.leave_requests set to_date = from_date',
+      ['delete', 'from public.leave_requests'].join(' ')];
+    for (const who of ['anon', w.e1, w.sup, w.hr]) {
+      for (const q of ['select * from public.leave_requests', ...writes]) await denied(w.db.query(who, q));
+    }
+    for (const q of [`select public.request_leave('{}'::jsonb)`, 'select public.get_leave_requests()', `select public.decide_leave(${r.id}, true)`,
+      `select public.cancel_leave(${r.id})`]) {
+      await denied(w.db.query('anon', q));
+    }
+    for (const q of [`select private.comp_off_left('${w.e1.id}')`, "select private.leave_days(current_date, current_date, 'CL')",
+      'select private.leave_json(null::public.leave_requests, null::public.profiles)']) {
+      await denied(w.db.query(w.e1, q));
+    }
+    assert.doesNotMatch(JSON.stringify(await at(w, () => w.db.rpc(w.hr, 'get_leave_requests', { p_status: 'all' }))), /@/);
+    const fill = (who, cls, n) => w.db.sql(`insert into private.rate_log (user_id, rpc, called_at) select $1, $2, $3 from generate_series(1, $4)`,
+      [who.sub, cls, NOW, n]);
+    await fill(w.e1, 'write', 30);
+    await rejectsWith(ask(w, w.e1, p({ from_date: '2026-12-28', to_date: '2026-12-28' })), 'rate_limited');
+    await rejectsWith(cancel(w, w.e1, r.id), 'rate_limited');
+    await fill(w.hr, 'write', 30); // HR decides leave since 2026-12-16
+    await rejectsWith(decide(w, w.hr, r.id, true), 'rate_limited');
+    await fill(w.e2, 'read', 60);
+    await rejectsWith(at(w, () => w.db.rpc(w.e2, 'get_leave_requests')), 'rate_limited');
+    assert.equal((await w.db.sql('select status from public.leave_requests'))[0].status, 'pending');
+  });
+});
+
+// Slice O, overtime (THREAT_MODEL 5.24). Approved overtime earns a labourer 1 comp-off day per 8 hours, and a supervisor
+// approves their team's entries, so the entry's times are the comp-off. They must be backed by the day's check-in.
+describe('OT: overtime (slice O)', { skip: SKIP }, () => {
+  const NOW = '2026-12-16T13:00:00Z'; // Wednesday 18:30 India
+  const at = (w, fn) => w.db.withClock(NOW, fn);
+  const appCode = (e) => assert.match(e.message, /^[a-z_]+$/, `a refusal, not a broken call: ${e.message}`);
+
+  test('OT-01 overtime earns comp-off only for time the person was checked in beyond the working day', async (t) => {
+    const w = await world(t);
+    await w.db.sql(`update public.profiles set worker_type = 'labour' where id = $1`, [w.e1.id]);
+    // Monday: an ordinary 09:30 to 18:30 India day. Tuesday: no check-in at all.
+    await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, check_out) values ($1, '2026-12-14', '2026-12-14T04:00:00Z', '2026-12-14T13:00:00Z')`, [w.e1.id]);
+    for (const [day, from, to] of [['2026-12-14', '00:00', '23:59'], ['2026-12-15', '06:00', '23:59']]) {
+      let r;
+      try { r = await at(w, () => w.db.rpc(w.e1, 'request_overtime', { p: { att_date: day, from, to, note: 'Extra work' } })); } catch (e) { appCode(e); continue; }
+      try { await at(w, () => w.db.rpc(w.sup, 'decide_overtime', { p_id: r.id, p_approve: true })); } catch (e) { appCode(e); }
+    }
+    const [mine] = await at(w, () => w.db.rpc(w.hr, 'get_comp_off', { p_employee: w.e1.id }));
+    assert.equal(Number(mine.earned), 0, 'claimed hours the check-ins do not show earn nothing (today: 5 comp-off days from two entries)');
+  });
+
+  test('OT-02 a zone-exit automatic check-out is evidence: overtime ends when the person left the site, not at 23:59', async (t) => {
+    const w = await world(t);
+    await w.db.sql(`update public.profiles set worker_type = 'labour' where id = $1`, [w.e1.id]);
+    // What ping_location writes when someone checked in inside a zone and walked out at 18:30 India: auto_out, stamped at the last time inside.
+    for (const d of ['2026-12-14', '2026-12-15']) {
+      await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, check_out, auto_out) values ($1, $2, $3, $4, true)`,
+        [w.e1.id, d, `${d}T04:00:00Z`, `${d}T13:00:00Z`]);
+      let r;
+      try { r = await at(w, () => w.db.rpc(w.e1, 'request_overtime', { p: { att_date: d, from: '18:00', to: '23:59', note: 'Extra work' } })); } catch (e) { appCode(e); continue; }
+      try { await at(w, () => w.db.rpc(w.sup, 'decide_overtime', { p_id: r.id, p_approve: true })); } catch (e) { appCode(e); }
+    }
+    const [mine] = await at(w, () => w.db.rpc(w.hr, 'get_comp_off', { p_employee: w.e1.id }));
+    assert.equal(Number(mine.earned), 0, 'at most 30 minutes a day were worked after 18:00 (today: 1 comp-off day)');
   });
 });

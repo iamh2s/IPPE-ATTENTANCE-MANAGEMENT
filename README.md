@@ -160,6 +160,16 @@ Open `http://localhost:5173/`. Press Ctrl+C in the terminal to stop it. Google s
 
 Developers only: `npm ci` then `npm test` run the tests.
 
+### Test the app with a test project (local only)
+
+To click through the app with real Google sign-in against a separate free **test** Supabase project, start the preview in test mode:
+
+```powershell
+node scripts/serve.mjs --test https://<ref>.supabase.co sb_publishable_...
+```
+
+Test mode changes only what the browser receives, not the files on disk. The page gets the test URL and publishable key, the Turnstile check is off locally, the page title starts with "TEST · ", and the console says `TEST MODE: using <test URL>. Files on disk are unchanged.` It refuses a URL that is not a `https://<20 letters or digits>.supabase.co` address, the live project from `js/config.js`, and any key that is not a publishable key (`sb_secret_` and `eyJ` keys are refused by name). The port stays 5173, because the test project's redirect URL is `http://localhost:5173/`. Never use the live project's URL or a secret key here. Without `--test` the app is served exactly as on disk.
+
 ---
 
 ## What the automation does

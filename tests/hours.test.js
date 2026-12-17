@@ -114,11 +114,11 @@ test('H-05 notes: short, overtime, no lunch, lunch over, auto, missed — one wo
 
 test('H-06 the status line after an action carries the result', () => {
   const r = { check_in: '2026-12-16T03:50:00Z', lunch_start: '2026-12-16T07:00:00Z', lunch_end: '2026-12-16T07:50:00Z', check_out: '2026-12-16T12:25:00Z' };
-  assert.equal(actionText('check_in', r), 'Checked in at 09:20 (late).');
-  assert.equal(actionText('check_in', { check_in: '2026-12-16T03:30:00Z' }), 'Checked in at 09:00.');
-  assert.equal(actionText('start_lunch', r), 'Lunch started at 12:30.');
+  assert.equal(actionText('check_in', r), 'Checked in at 9:20 AM (late).');
+  assert.equal(actionText('check_in', { check_in: '2026-12-16T03:30:00Z' }), 'Checked in at 9:00 AM.');
+  assert.equal(actionText('start_lunch', r), 'Lunch started at 12:30 PM.');
   assert.equal(actionText('end_lunch', r), 'Lunch ended. 50 min taken.');
-  assert.equal(actionText('check_out', r), 'Checked out at 17:55. Worked 7 h 45 min.');
+  assert.equal(actionText('check_out', r), 'Checked out at 5:55 PM. Worked 7 h 45 min.');
 });
 
 test('H-07 the full day is the one rule, 480 minutes', () => {
@@ -135,4 +135,11 @@ test('late days count only working days: not Sundays, not days marked HL or PERM
   assert.equal(lateDays(rows, [{ att_date: '2026-12-15', status: 'PERM' }]), 3, 'permission');
   assert.equal(lateDays(rows, [{ att_date: '2026-12-17', status: 'P' }, { att_date: '2026-12-18', status: 'WFH' }]), 4, 'other marks still count');
   assert.equal(lateDays(rows), 4, 'no marks given');
+});
+
+test('H-07 the status line after check-in says "(late)" only on a normal day', () => {
+  const r = { check_in: '2026-12-16T04:30:00Z' }; // 10:00 AM
+  assert.equal(actionText('check_in', r), 'Checked in at 10:00 AM (late).');
+  assert.equal(actionText('check_in', r, false), 'Checked in at 10:00 AM (late).');
+  assert.equal(actionText('check_in', r, true), 'Checked in at 10:00 AM.', 'a Sunday or company holiday');
 });

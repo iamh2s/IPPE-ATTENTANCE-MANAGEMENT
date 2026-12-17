@@ -1115,3 +1115,30 @@ The new `K` block in `security/db.attack.test.js` covers what Tester's `tests/db
 **THREAT_MODEL.md:** section 5.19, T-83 to T-93.
 
 **Run:** `node --test security/` exits 1 with 99 tests: 98 pass, 1 fail (K-08, T-87). B-02 is green now that `correction_requests` is in the backup.
+
+## Order S-14 (2026-12-16): slices F to N, and the K plan
+**K plan:** `docs/specs/K-notifications.md` describes FCM web push sent by a Pages Function, `/api/push`.
+- The database queues events in `private` and posts them by `pg_cron` and `pg_net`, with a push key.
+- Notifications are fixed templates with no personal details on a locked screen, opt-in, and offered only on the person's own device.
+- **Question 1 for the owner:** it needs two secrets (the FCM service account and the push key), not one.
+
+### Slice F, holidays: the `HD` tests
+| Test | Attack | Result |
+|---|---|---|
+| HD-01 | An HR since demoted changes, adds or deletes holidays; HR smuggles `created_by`, `id` or `created_at` | `forbidden`, nothing changes; the server sets who and when |
+| HD-02 | A check-in at 01:30 India time, still the previous day in UTC, around a holiday | The holiday check-in marks nothing; the next day marks P (India dates) |
+
+Tester's `holidays.test.js` covers the rest.
+
+**Proof:** 4 planted faults, all caught:
+- a supervisor allowed in `upsert_holiday`;
+- `delete_holiday` open to the wrong role;
+- `created_by` taken from the payload;
+- `check_in` using the UTC `current_date`.
+
+**THREAT_MODEL:** section 5.20, T-94 to T-98. No new defect; T-95 (comp-off moves when HR edits past holidays) is accepted and audited.
+
+**Run:** `node --test security/` exits 1 with 101 tests: 99 pass, 2 fail. Both failures are other agents' unfinished work:
+- **B-02:** `holidays` and `work_rules` are granted to `backup_reader` but missing from `lib.mjs` `TABLES` (Backend).
+- **F-09:** a server error code, `rules_past`, has no frontend text (Frontend).
+- **K-08 (T-87) now passes:** `decide_correction` no longer marks a supervisor's approval past the window. That was fixed elsewhere; re-checked here.

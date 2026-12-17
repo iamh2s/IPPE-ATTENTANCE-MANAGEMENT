@@ -1,0 +1,100 @@
+// Slice Q, attendance history: the pure rules in js/history-rules.js.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { presetRange, twelveMonthsFrom, chunks, lateMinutes, historyRows, monthSummary, filterRows, dayFraction } from '../js/history-rules.js';
+
+const TODAY = '2026-12-17'; // a Thursday
+const eve = { id: 'e1', full_name: 'Eve One', emp_code: 'E1', department: 'Site', worker_type: 'staff', doj: '2026-12-10', date_of_leaving: null };
+const day = (o) => ({ employee_id: 'e1', att_date: '2026-12-15', status: 'P', note: null, auto: false, marked_by_name: 'Sam', check_in: '2026-12-15T03:30:00Z', lunch_start: '2026-12-15T07:30:00Z', lunch_end: '2026-12-15T08:15:00Z', check_out: '2026-12-15T12:30:00Z', auto_out: false, perm_from: null, perm_to: null, ...o });
+
+test('HR-01 ranges: this month so far, last month, this year so far, all time from the joining date; never past today', () => {
+  assert.deepEqual(presetRange('month', TODAY), ['2026-12-01', TODAY]);
+  assert.deepEqual(presetRange('last', TODAY), ['2026-11-01', '2026-11-30']);
+  assert.deepEqual(presetRange('last', '2027-01-09'), ['2026-12-01', '2026-12-31']);
+  assert.deepEqual(presetRange('year', TODAY), ['2026-01-01', TODAY]);
+  assert.deepEqual(presetRange('all', TODAY, '2024-08-01'), ['2024-08-01', TODAY]);
+  assert.deepEqual(presetRange('all', TODAY), ['2020-01-01', TODAY]);
+});
+
+test('HR-02 chunks: calendar months for everyone (31 days at most), 366-day pieces for one person', () => {
+  assert.deepEqual(chunks('2026-10-20', '2026-12-05', 'month'), [['2026-10-20', '2026-10-31'], ['2026-11-01', '2026-11-30'], ['2026-12-01', '2026-12-05']]);
+  assert.deepEqual(chunks('2026-12-01', '2026-12-17', 'month'), [['2026-12-01', '2026-12-17']]);
+  const y = chunks('2020-01-01', '2026-12-17', 'year');
+  assert.equal(y[0][0], '2020-01-01');
+  assert.ok(y.every(([a, b]) => (Date.parse(b) - Date.parse(a)) / 864e5 <= 365));
+  assert.equal(y.at(-1)[1], '2026-12-17');
+  assert.equal(y.length, 7);
+});
+
+test('HR-03 late minutes count from the start time, only on a late check-in (after start + grace)', () => {
+  assert.equal(lateMinutes('2026-12-15T03:30:00Z'), 0); // 9:00 AM
+  assert.equal(lateMinutes('2026-12-15T03:45:00Z'), 0); // 9:15, inside the grace
+  assert.equal(lateMinutes('2026-12-15T04:00:00Z'), 30); // 9:30
+  assert.equal(lateMinutes(null), 0);
+});
+
+test('HR-04 one row per day from the joining date to today, newest first, "-" days included; before joining and after leaving are left out', () => {
+  const rows = historyRows({ people: [eve], days: [day()], from: '2026-12-01', to: TODAY, today: TODAY });
+  assert.equal(rows.length, 8); // 10 Dec .. 17 Dec
+  assert.equal(rows[0].date, TODAY);
+  assert.equal(rows.at(-1).date, '2026-12-10');
+  const r = rows.find((x) => x.date === '2026-12-15');
+  assert.deepEqual([r.status, r.checkIn, r.lunchOut, r.lunchIn, r.checkOut, r.net, r.lateMin, r.recorded], ['P', '9:00 AM', '1:00 PM', '1:45 PM', '6:00 PM', 495, 0, true]);
+  assert.equal(rows.find((x) => x.date === '2026-12-16').recorded, false);
+  const left = historyRows({ people: [{ ...eve, date_of_leaving: '2026-12-12' }], days: [], from: '2026-12-01', to: TODAY, today: TODAY });
+  assert.deepEqual([left[0].date, left.at(-1).date], ['2026-12-12', '2026-12-10']);
+  assert.equal(historyRows({ people: [eve], days: [], from: '2026-12-18', to: '2026-12-30', today: TODAY }).length, 0); // the future is not listed
+});
+
+test('HR-05 a permission shows as 12-hour from and to; an automatic mark and an automatic check-out are kept', () => {
+  const rows = historyRows({ people: [eve], days: [day({ perm_from: '10:00', perm_to: '11:30', auto: true, auto_out: true, status: 'A' })], from: '2026-12-15', to: '2026-12-15', today: TODAY });
+  assert.equal(rows[0].perm, '10:00 AM to 11:30 AM');
+  assert.deepEqual([rows[0].auto, rows[0].autoOut], [true, true]);
+});
+
+test('HR-06 monthly summary: present, leave, absent, permissions, late days, hours; deducted = absent + LOP + half a day per permission over 2', () => {
+  const codeOf = new Map([['CL', { present_value: 0.5 }], ['HL', { present_value: 0.5 }], ['LOP', { present_value: 0 }]]);
+  const mk = (date, status, extra = {}) => day({ att_date: date, status, check_in: `${date}T03:30:00Z`, lunch_start: null, lunch_end: null, check_out: `${date}T11:30:00Z`, ...extra });
+  const days = [
+    mk('2026-12-10', 'P'), mk('2026-12-11', 'P', { check_in: '2026-12-11T04:00:00Z' }), // 9:30 AM: late
+    mk('2026-12-14', 'A', { check_in: null, check_out: null }), mk('2026-12-15', 'CL', { check_in: null, check_out: null }), mk('2026-12-16', 'LOP', { check_in: null, check_out: null }),
+    mk('2026-12-17', 'P', { perm_from: '10:00', perm_to: '11:00' }), mk('2026-12-12', 'P', { perm_from: '10:00', perm_to: '11:00' }), mk('2026-12-13', 'P', { perm_from: '10:00', perm_to: '11:00' }),
+  ];
+  const rows = historyRows({ people: [eve], days, from: '2026-12-01', to: TODAY, today: TODAY });
+  const { months, totals } = monthSummary(rows, codeOf);
+  assert.equal(months.length, 1);
+  const m = months[0];
+  assert.deepEqual([m.ym, m.present, m.leave, m.absent, m.perm, m.late], ['2026-12', 5, 2, 1, 3, 1]);
+  assert.equal(m.deducted, 1 + 1 + 0.5);
+  assert.equal(m.minutes, 4 * 480 + 450); // four days 9:00 AM to 5:00 PM, one (the late one) 9:30 AM to 5:00 PM, no lunch
+  assert.equal(totals[0].ym, 'Total');
+  assert.equal(totals[0].present, 5);
+});
+
+test('HR-07 filters: text on name or code, department, worker type, status, and "-" for days with no record', () => {
+  const rows = historyRows({ people: [eve, { ...eve, id: 'e2', full_name: 'Raj Two', emp_code: 'R2', department: 'Office', worker_type: 'labour' }], days: [day()], from: '2026-12-15', to: '2026-12-16', today: TODAY });
+  assert.equal(filterRows(rows, { q: 'raj' }).length, 2);
+  assert.equal(filterRows(rows, { q: 'e1' }).every((r) => r.id === 'e1'), true);
+  assert.equal(filterRows(rows, { department: 'Office' }).length, 2);
+  assert.equal(filterRows(rows, { worker: 'labour' }).length, 2);
+  assert.equal(filterRows(rows, { status: 'P' }).length, 1);
+  assert.equal(filterRows(rows, { status: '-' }).length, 3);
+});
+
+test('HR-08 Excel time values are fractions of a day in India time', () => {
+  assert.equal(dayFraction('2026-12-15T03:30:00Z'), 9 / 24);
+  assert.equal(dayFraction(null), '');
+});
+
+test('HR-09 an everyone download reads at most 12 calendar months, ending in the month of the last day', () => {
+  assert.equal(twelveMonthsFrom('2026-12-17'), '2026-01-01');
+  assert.equal(twelveMonthsFrom('2026-03-02'), '2025-04-01');
+  assert.equal(chunks(twelveMonthsFrom('2026-03-02'), '2026-03-02', 'month').length, 12);
+});
+
+test('HR-12 late minutes are 0 on a Sunday or company holiday, so neither the row nor the month counts a late day there', () => {
+  const late = (d) => day({ att_date: d, check_in: `${d}T04:30:00Z` }); // 10:00 AM, an hour after the start
+  const rows = historyRows({ people: [eve], days: [late('2026-12-13'), late('2026-12-14'), late('2026-12-15')], from: '2026-12-10', to: TODAY, today: TODAY, holidays: new Set(['2026-12-14']) });
+  const by = (d) => rows.find((x) => x.date === d).lateMin;
+  assert.deepEqual([by('2026-12-13'), by('2026-12-14'), by('2026-12-15')], [0, 0, 60], 'a Sunday, a company holiday, a Tuesday');
+});

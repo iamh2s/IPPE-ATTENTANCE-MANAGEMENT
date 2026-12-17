@@ -1,7 +1,10 @@
 // People (HR): add and edit staff, role, supervisor, WFH flag, soft delete. Each write is its own checked RPC.
 import { rpc, state, loadProfiles, label } from './api.js';
-import { $, el, emptyRow, ROLES, run, say, fill, onExport, download } from './dom.js';
+import { $, el, emptyRow, ROLES, run, say, fail, fill, onExport, download, fmtDate } from './dom.js';
 import { toCsv } from './report.js';
+import { tenureBadge } from './tenure.js';
+import { leavingProblem } from './tenure-rules.js';
+import * as importer from './import.js';
 
 let editId = ''; // profile being edited; '' = adding
 let shown = [];
@@ -11,6 +14,7 @@ export function init() {
   $('#ppl-clear').addEventListener('click', reset);
   $('#ppl-q').addEventListener('input', render);
   onExport($('#ppl-csv'), exportCsv);
+  importer.init(show);
 }
 
 export function show() {
@@ -42,8 +46,10 @@ function edit(p) {
   $('#ppl-code').value = p.emp_code;
   $('#ppl-dept').value = p.department ?? '';
   $('#ppl-doj').value = p.doj ?? '';
+  $('#ppl-dol').value = p.date_of_leaving ?? '';
   $('#ppl-phone').value = p.phone ?? '';
   $('#ppl-role').value = p.role;
+  $('#ppl-worker').value = p.worker_type ?? 'staff';
   $('#ppl-wfh').checked = p.wfh_eligible;
   fillSupervisors(p.id, p.supervisor_id ?? '');
   $('#ppl-name').focus();
@@ -54,6 +60,8 @@ async function submit(ev) {
   const v = (id) => $(id).value.trim();
   const role = $('#ppl-role').value;
   const sup = $('#ppl-sup').value || null;
+  const problem = leavingProblem(v('#ppl-doj'), v('#ppl-dol'));
+  if (problem) return fail(problem);
   await run(async () => {
     try {
       // upsert_employee takes ONE argument named p (a jsonb object), so the payload is wrapped
@@ -65,8 +73,11 @@ async function submit(ev) {
           emp_code: v('#ppl-code'),
           department: v('#ppl-dept'),
           doj: v('#ppl-doj'),
+          date_of_leaving: v('#ppl-dol'), // '' clears it; only HR reaches this form
+
           phone: v('#ppl-phone'),
           wfh_eligible: $('#ppl-wfh').checked,
+          worker_type: $('#ppl-worker').value,
         },
       });
       editId = saved.id; // if a later step fails, a retry must update this person, not create a duplicate
@@ -102,7 +113,7 @@ function render() {
     .sort((a, b) => b.active - a.active || a.full_name.localeCompare(b.full_name));
   $('#ppl-count').textContent = `${shown.length} of ${state.profiles.length} people`;
   $('#ppl-table tbody').replaceChildren(
-    ...(shown.length ? [] : [emptyRow(9, q ? 'No one matches your search.' : 'No people yet. Add the first person above.')]),
+    ...(shown.length ? [] : [emptyRow(13, q ? 'No one matches your search.' : 'No people yet. Add the first person above.')]),
     ...shown.map((p) =>
       el(
         'tr',
@@ -111,7 +122,11 @@ function render() {
         el('td', {}, p.emp_code),
         el('td', {}, p.email),
         el('td', {}, p.department ?? ''),
+        el('td', {}, p.doj ? fmtDate(p.doj) : ''),
+        el('td', {}, p.date_of_leaving ? fmtDate(p.date_of_leaving) : ''),
         el('td', {}, ROLES[p.role]),
+        el('td', {}, p.worker_type === 'labour' ? 'Labour' : 'Staff'),
+        el('td', {}, tenureBadge(p.doj, p.date_of_leaving) ?? el('span', { class: 'muted' }, 'No joining date')),
         el('td', {}, p.supervisor_id ? label(p.supervisor_id) : ''),
         el('td', {}, p.wfh_eligible ? 'Yes' : 'No'),
         el('td', {}, el('span', { class: 'pill', 'data-on': p.active ? '1' : '0' }, p.active ? 'Active' : 'Inactive')),
@@ -132,11 +147,14 @@ function exportCsv() {
     full_name: p.full_name,
     email: p.email,
     department: p.department,
+    doj: p.doj ?? '',
+    date_of_leaving: p.date_of_leaving ?? '',
     role: p.role,
+    worker_type: p.worker_type ?? 'staff',
     supervisor: p.supervisor_id ? label(p.supervisor_id) : '',
     wfh_eligible: p.wfh_eligible ? 'yes' : 'no',
     active: p.active ? 'yes' : 'no',
   }));
-  download('people.csv', toCsv(rows, ['emp_code', 'full_name', 'email', 'department', 'role', 'supervisor', 'wfh_eligible', 'active']));
+  download('people.csv', toCsv(rows, ['emp_code', 'full_name', 'email', 'department', 'doj', 'date_of_leaving', 'role', 'worker_type', 'supervisor', 'wfh_eligible', 'active']));
   say(`Downloaded people.csv (${rows.length} rows).`);
 }

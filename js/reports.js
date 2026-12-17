@@ -89,6 +89,7 @@ function render() {
 const sheet = () =>
   buildGrid({
     ym: data.ym,
+    holidays: state.holidays,
     codes: view.cols, // active codes plus any used this month, as on screen; zero-use codes keep their column
     people: view.list.map(({ p, balance }) => ({ ...p, balance, records: data.byEmp.get(p.id) ?? [], checkins: data.checks.get(p.id) ?? [] })),
   });

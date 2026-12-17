@@ -1,7 +1,8 @@
-// Mark attendance: one day, one row per employee. Supervisor: own team, no WFH. HR: everyone, can clear a day.
+// Mark attendance: one day, one row per employee. Supervisor: own team, only P, A and OD. HR: everyone, can clear a day.
 import { rpc, state } from './api.js';
 import { $, el, run, say, fail, fill, off, on, stamp, today, addDays, isDate, fmtDate, weekday, family, FAMILIES } from './dom.js';
-import { isSunday } from './report.js';
+import { isOffDay, holidayName } from './holidays-rules.js';
+import { markableCodes } from './mark-rules.js';
 import { invalidate } from './dashboard.js';
 import { ending } from './session.js';
 
@@ -57,7 +58,7 @@ async function load() {
 }
 
 function statusOptions(p, current) {
-  const ok = state.codes.filter((c) => c.active && (c.code !== 'WFH' || (isHr() && p.wfh_eligible)));
+  const ok = markableCodes(state.codes, { hr: isHr(), wfhEligible: p.wfh_eligible });
   const items = ok.map((c) => [c.code, `${c.code} – ${c.label}`]);
   // A saved value must stay selectable even if its code is inactive or not allowed for this viewer. Re-picking it sends nothing.
   if (current && !ok.some((c) => c.code === current)) items.push([current, `${current} – ${state.codeOf.get(current)?.label ?? ''}`]);
@@ -68,8 +69,8 @@ function statusOptions(p, current) {
 function build(date, recs) {
   const me = state.me;
   const team = state.profiles.filter((p) => p.active && (isHr() || (p.supervisor_id === me.id && p.id !== me.id)));
-  const sunday = isSunday(date);
-  const prefill = sunday && state.codeOf.get('HOL')?.active; // blank Sunday rows default to HOL
+  const sunday = isOffDay(date, state.holidays); // a Sunday or a company holiday
+  const locked = !isHr() && sunday; // a supervisor may not change a Sunday or a company holiday (the server refuses it too)
   rows.clear();
 
   const depts = [...new Set(team.map((p) => p.department).filter(Boolean))].sort();
@@ -78,10 +79,10 @@ function build(date, recs) {
   for (const p of team) {
     const rec = recs.get(p.id);
     const orig = { status: rec?.status ?? '', note: rec?.note ?? '' };
-    const sel = el('select', { 'aria-label': `Status for ${p.full_name}` });
-    fill(sel, statusOptions(p, orig.status), orig.status || (prefill ? 'HOL' : ''));
+    const sel = el('select', { 'aria-label': `Status for ${p.full_name}`, disabled: locked });
+    fill(sel, statusOptions(p, orig.status), orig.status);
     // Saving a note re-sends the status, and a supervisor may never send WFH: such a row can only be changed by switching its status.
-    const note = el('input', { type: 'text', maxlength: 500, value: orig.note, placeholder: 'Note (optional)', autocomplete: 'off', readOnly: !isHr() && orig.status === 'WFH', 'aria-label': `Note for ${p.full_name}` });
+    const note = el('input', { type: 'text', maxlength: 500, value: orig.note, placeholder: 'Note (optional)', autocomplete: 'off', readOnly: locked || (!isHr() && orig.status === 'WFH'), 'aria-label': `Note for ${p.full_name}` });
     const li = el(
       'li',
       { class: 'person', 'data-id': p.id },
@@ -94,9 +95,12 @@ function build(date, recs) {
     paint(r);
   }
 
+  $('#mark-allp').hidden = sunday; // one click must never give everyone comp-off; HR changes one person at a time
   $('#mark-day').textContent = `${weekday(date)}, ${fmtDate(date)}`;
   $('#mark-hint').textContent = sunday
-    ? 'Sunday: blank rows default to HOL. Mark P or OD for people who worked; each earns one comp-off day.'
+    ? locked
+      ? `${holidayName(date, state.holidayNames) ? `Holiday, ${holidayName(date, state.holidayNames)}` : 'Sunday'}: shown as read-only. Sundays and company holidays are marked as holidays; HR changes a day to P or OD when someone worked.`
+      : 'Sundays and company holidays are marked HOL automatically after midnight. Change a person only if they worked; their holiday-work request then closes.'
     : team.length
       ? ''
       : isHr()
@@ -156,6 +160,7 @@ function filter() {
 // Fills blank rows that are on screen; never touches a row that already has a status.
 function markAllP() {
   let n = 0;
+  if (isOffDay(loaded, state.holidays)) return say('Sundays and company holidays cannot be filled in one go.', 'info');
   for (const r of rows.values()) {
     if (r.li.hidden || r.sel.value || ![...r.sel.options].some((o) => o.value === 'P')) continue;
     r.sel.value = 'P';
@@ -168,6 +173,7 @@ function markAllP() {
 }
 
 async function save() {
+  if (!isHr() && isOffDay(loaded, state.holidays)) return say('Sundays and company holidays cannot be changed here.', 'info');
   const changes = [...rows.values()].filter(changed);
   if (!changes.length) return say('No changes to save.', 'info');
   const orphan = changes.find((r) => !r.sel.value && !r.orig.status); // a note with no status has nothing to attach to

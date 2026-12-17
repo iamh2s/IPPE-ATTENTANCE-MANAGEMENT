@@ -74,15 +74,15 @@ test('C-05 the RPC argument is one object p with the trimmed reason', () => {
   assert.deepEqual(fixArgs({ ...ok, reason: '  Forgot.  ' }), { p: { att_date: '2026-12-15', field: 'check_in', time: '09:05', reason: 'Forgot.' } });
 });
 
-test('C-06 a request reads as "Check-in to 09:05", the time in India time from the real reply format', () => {
-  assert.equal(changeText({ field: 'check_in', new_time: '2026-12-16T03:35:00+00:00' }), 'Check-in to 09:05');
-  assert.equal(changeText({ field: 'lunch_end', new_time: '2026-12-16T08:40:00+00:00' }), 'Lunch in to 14:10');
-  assert.equal(changeText({ field: 'check_out', new_time: '2026-12-16T18:29:00+00:00' }), 'Check-out to 23:59');
-  assert.equal(changeText({ field: 'other', new_time: '2026-12-16T04:30:00+00:00' }), 'other to 10:00');
+test('C-06 a request reads as "Check-in to 9:05 AM", the time in India time from the real reply format', () => {
+  assert.equal(changeText({ field: 'check_in', new_time: '2026-12-16T03:35:00+00:00' }), 'Check-in to 9:05 AM');
+  assert.equal(changeText({ field: 'lunch_end', new_time: '2026-12-16T08:40:00+00:00' }), 'Lunch in to 2:10 PM');
+  assert.equal(changeText({ field: 'check_out', new_time: '2026-12-16T18:29:00+00:00' }), 'Check-out to 11:59 PM');
+  assert.equal(changeText({ field: 'other', new_time: '2026-12-16T04:30:00+00:00' }), 'other to 10:00 AM');
 });
 
 test('C-06b "asked on" is the India date and time', () => {
-  assert.equal(askedOn('2026-12-16T18:35:00.5+00:00'), '2026-12-17 00:05');
+  assert.equal(askedOn('2026-12-16T18:35:00.5+00:00'), '2026-12-17 12:05 AM');
 });
 
 test('C-06c invalid_input on this form tells the person what to check', () => {

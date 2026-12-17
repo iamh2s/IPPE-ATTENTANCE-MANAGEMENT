@@ -138,6 +138,7 @@ describe('check_in with a position', { skip: SKIP }, () => {
     const w = await world(t);
     await office(w);
     const sunday = '2026-12-20';
+    await w.db.sql(`update public.profiles set worker_type = 'labour' where id = $1`, [w.e1.id]); // staff can't check in on a Sunday (sunday_closed)
     await rejectsWith(checkIn(w, w.e1, AT('04:00', sunday), here(north(HQ, 500))), 'out_of_zone');
     const r = await checkIn(w, w.e1, AT('04:00', sunday), here(HQ));
     assert.equal(r.att_date, sunday);
@@ -241,6 +242,7 @@ describe('people who may work from home (wfh_eligible)', { skip: SKIP }, () => {
   test('on a Sunday nothing is marked, whatever the position', async (t) => {
     const w = await world(t);
     await office(w);
+    await w.db.sql(`update public.profiles set worker_type = 'labour' where id = $1`, [w.wfh.id]); // staff can't check in on a Sunday (sunday_closed)
     await checkIn(w, w.wfh, AT('04:00', '2026-12-20'), here(north(HQ, 3000)));
     assert.deepEqual(await marks(w, w.wfh), []);
   });

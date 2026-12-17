@@ -19,6 +19,7 @@ const dayRow = (w, emp, { day = DAY, ci = Z('04:00', day), ls = null, le = null,
 const row = async (w, emp, day = DAY) => (await w.db.sql(`select * from public.checkins where employee_id = $1 and att_date = $2`, [emp.id, day]))[0];
 const times = (r) => [r.check_in, r.lunch_start, r.lunch_end, r.check_out].map(ms);
 const audit = (w) => w.db.sql(`select changed_by, action, employee_id, att_date::text, old_value, new_value from public.attendance_audit where action = 'checkin_change' order by id`);
+const labour = (w, ...who) => w.db.sql(`update public.profiles set worker_type = 'labour' where id = any($1::uuid[])`, [who.map((x) => x.id)]);
 const ask = (field, time, extra = {}) => ({ att_date: DAY, field, time, reason: 'Forgot to press the button', ...extra });
 
 describe('request_correction: who may ask, and for what', { skip: SKIP }, () => {
@@ -41,6 +42,7 @@ describe('request_correction: who may ask, and for what', { skip: SKIP }, () => 
 
   test('from today back to 31 days ago; a 32-day-old day, tomorrow and a time in the future are invalid_input', async (t) => {
     const w = await world(t);
+    await labour(w, w.e1); // staff can't add a Sunday check-in (sunday_closed), and these days include one
     for (const d of [DAY, addDays(DAY, -31)]) assert.equal((await req(w, w.e1, ask('check_in', '09:00', { att_date: d }))).att_date, d);
     for (const d of [addDays(DAY, -32), addDays(DAY, 1), '2020-01-01']) await rejectsWith(req(w, w.e1, ask('check_in', '09:00', { att_date: d })), 'invalid_input');
     await rejectsWith(req(w, w.e1, ask('check_out', '23:00'), Z('04:00')), 'invalid_input'); // 23:00 IST has not happened at 09:30 IST
@@ -80,7 +82,7 @@ describe('request_correction: who may ask, and for what', { skip: SKIP }, () => 
   test('once a request is decided the same day and field can be asked for again', async (t) => {
     const w = await world(t);
     const r = await req(w, w.e1, ask('check_in', '09:00'));
-    await decide(w, w.sup, r.id, false);
+    await decide(w, w.hr, r.id, false);
     assert.equal((await req(w, w.e1, ask('check_in', '09:05'))).status, 'pending');
   });
 
@@ -92,6 +94,7 @@ describe('request_correction: who may ask, and for what', { skip: SKIP }, () => 
 
   test('it uses the write budget: the 31st write in a minute is rate_limited', async (t) => {
     const w = await world(t);
+    await labour(w, w.e1); // staff can't add a Sunday check-in (sunday_closed), and these days include one
     let n = 0;
     for (let d = 0; d < 8 && n < 30; d++) for (const f of ['check_in', 'lunch_start', 'lunch_end', 'check_out']) {
       if (n < 30) { await req(w, w.e1, ask(f, '09:00', { att_date: addDays(DAY, -d) })); n++; }
@@ -110,12 +113,12 @@ describe('get_corrections', { skip: SKIP }, () => {
   });
   const ids = (rows) => rows.map((r) => r.id).sort((a, b) => a - b);
 
-  test('an employee sees only their own; a supervisor their team and themselves; HR everyone', async (t) => {
+  test('an employee and a supervisor see only their own (fix-my-times are HR only since 2026-12-16); HR everyone', async (t) => {
     const w = await world(t);
     const q = await seed(w);
     assert.deepEqual(ids(await list(w, w.e1)), [q.e1.id]);
-    assert.deepEqual(ids(await list(w, w.sup)), [q.e1.id, q.e2.id, q.sup.id].sort((a, b) => a - b));
-    assert.deepEqual(ids(await list(w, w.sup2)), [q.e4.id]);
+    assert.deepEqual(ids(await list(w, w.sup)), [q.sup.id]);
+    assert.deepEqual(ids(await list(w, w.sup2)), []);
     assert.deepEqual(ids(await list(w, w.hr)), Object.values(q).map((r) => r.id).sort((a, b) => a - b));
   });
 
@@ -136,17 +139,17 @@ describe('get_corrections', { skip: SKIP }, () => {
     const w = await world(t);
     const q = await seed(w);
     assert.deepEqual((await list(w, w.hr)).map((r) => r.id), Object.values(q).map((r) => r.id).sort((a, b) => b - a));
-    await decide(w, w.sup, q.e1.id, true, Z('13:30'));
+    await decide(w, w.hr, q.e1.id, true, Z('13:30'));
     const [d] = await list(w, w.hr, 'approved');
-    assert.deepEqual([d.status, d.decided_by_name, ms(d.decided_at)], ['approved', 'Sam Supervisor', ms(Z('13:30'))]);
+    assert.deepEqual([d.status, d.decided_by_name, ms(d.decided_at)], ['approved', 'Hana HR', ms(Z('13:30'))]);
   });
 
-  test('can_decide: HR any pending but their own, a supervisor their team only, an employee never, nothing once decided', async (t) => {
+  test('can_decide: HR any pending but their own, a supervisor and an employee never (they see only their own), nothing once decided', async (t) => {
     const w = await world(t);
     const q = await seed(w);
     const flags = (rows) => Object.fromEntries(rows.map((r) => [r.full_name, r.can_decide]));
     assert.deepEqual(flags(await list(w, w.hr)), { 'Eve One': true, 'Eli Two': true, 'Eva Four': true, 'Sam Supervisor': true, 'Hana HR': false });
-    assert.deepEqual(flags(await list(w, w.sup)), { 'Eve One': true, 'Eli Two': true, 'Sam Supervisor': false });
+    assert.deepEqual(flags(await list(w, w.sup)), { 'Sam Supervisor': false });
     assert.deepEqual(flags(await list(w, w.e1)), { 'Eve One': false });
     await decide(w, w.hr, q.e1.id, true);
     assert.equal((await list(w, w.hr, 'approved'))[0].can_decide, false);
@@ -162,12 +165,13 @@ describe('get_corrections', { skip: SKIP }, () => {
 });
 
 describe('decide_correction: who may decide', { skip: SKIP }, () => {
-  test('a supervisor decides for their team, HR for anyone', async (t) => {
+  test('HR only (2026-12-16): a supervisor is forbidden even for their own team, HR decides for anyone', async (t) => {
     const w = await world(t);
     const a = await req(w, w.e1, ask('check_in', '09:00'));
     const b = await req(w, w.e4, ask('check_in', '09:00'));
     const c = await req(w, w.sup, ask('check_in', '09:00'));
-    assert.equal((await decide(w, w.sup, a.id, true)).status, 'approved');
+    for (const approve of [true, false]) await rejectsWith(decide(w, w.sup, a.id, approve), 'forbidden');
+    assert.equal((await decide(w, w.hr, a.id, true)).status, 'approved');
     assert.equal((await decide(w, w.hr, b.id, false)).status, 'rejected');
     assert.equal((await decide(w, w.hr, c.id, true)).status, 'approved');
   });
@@ -190,12 +194,12 @@ describe('decide_correction: who may decide', { skip: SKIP }, () => {
     assert.equal((await decide(w, w.hr2, r.id, true)).status, 'approved');
   });
 
-  test('"their team" follows the team today: after a move the old supervisor cannot decide and the new one can', async (t) => {
+  test('a team move gives no supervisor the decision: the old and the new one are both forbidden', async (t) => {
     const w = await world(t);
     const r = await req(w, w.e1, ask('check_in', '09:00'));
     await w.db.rpc(w.hr, 'set_supervisor', { p_employee: w.e1.id, p_supervisor: w.sup2.id });
     await rejectsWith(decide(w, w.sup, r.id, true), 'forbidden');
-    assert.equal((await decide(w, w.sup2, r.id, true)).status, 'approved');
+    await rejectsWith(decide(w, w.sup2, r.id, true), 'forbidden');
   });
 
   test('a demoted supervisor keeps their old team links but can no longer decide or see their requests', async (t) => {
@@ -207,7 +211,7 @@ describe('decide_correction: who may decide', { skip: SKIP }, () => {
     assert.equal((await w.db.sql(`select status from public.correction_requests where id = $1`, [r.id]))[0].status, 'pending');
   });
 
-  describe('a supervisor decides only days save_day would let them mark (today back to 7 days); HR any day in the 31', () => {
+  describe('HR decides any day in the last 31; a supervisor no day at all, not even inside their 7-day marking window (2026-12-16)', () => {
     const EDGE = '2026-12-09';  // today - 7: the oldest day a supervisor may touch
     const OLD = '2026-12-08';   // today - 8: HR only
     const snap = async (w) => ({
@@ -217,21 +221,21 @@ describe('decide_correction: who may decide', { skip: SKIP }, () => {
       requests: await w.db.sql(`select * from public.correction_requests order by id`),
     });
 
-    test('the oldest allowed day: a supervisor approves one request and rejects another', async (t) => {
+    test('the oldest day a supervisor may mark: approve and reject are both forbidden and change nothing', async (t) => {
       const w = await world(t);
       const a = await req(w, w.e1, ask('check_in', '09:00', { att_date: EDGE }));
       const b = await req(w, w.e2, ask('check_in', '09:00', { att_date: EDGE }));
-      assert.equal((await decide(w, w.sup, a.id, true)).status, 'approved');
-      assert.equal((await decide(w, w.sup, b.id, false)).status, 'rejected');
-      assert.deepEqual((await w.db.attendanceOf(w.e1)).map((m) => [m.att_date, m.status]), [[EDGE, 'P']]);
+      const before = await snap(w);
+      for (const r of [a, b]) for (const approve of [true, false]) await rejectsWith(decide(w, w.sup, r.id, approve), 'forbidden');
+      assert.deepEqual(await snap(w), before);
     });
 
-    test('one day older: approve and reject both give date_locked and change nothing at all', async (t) => {
+    test('one day older: forbidden too (the role check comes before the window) and nothing changes', async (t) => {
       const w = await world(t);
       const a = await req(w, w.e1, ask('check_in', '09:00', { att_date: OLD }));
       const before = await snap(w);
-      await rejectsWith(decide(w, w.sup, a.id, true), 'date_locked');
-      await rejectsWith(decide(w, w.sup, a.id, false), 'date_locked');
+      await rejectsWith(decide(w, w.sup, a.id, true), 'forbidden');
+      await rejectsWith(decide(w, w.sup, a.id, false), 'forbidden');
       assert.deepEqual(await snap(w), before);
     });
 
@@ -240,7 +244,7 @@ describe('decide_correction: who may decide', { skip: SKIP }, () => {
       await dayRow(w, w.e1, { day: OLD, ci: Z('04:00', OLD) });
       for (const [field, hm] of [['check_in', '09:00'], ['lunch_start', '13:00'], ['lunch_end', '13:45'], ['check_out', '17:00']]) {
         const r = await req(w, w.e1, ask(field, hm, { att_date: OLD }));
-        await rejectsWith(decide(w, w.sup, r.id, true), 'date_locked');
+        await rejectsWith(decide(w, w.sup, r.id, true), 'forbidden');
       }
       assert.deepEqual((await w.db.sql(`select status from public.correction_requests`)).map((r) => r.status), ['pending', 'pending', 'pending', 'pending']);
     });
@@ -252,27 +256,27 @@ describe('decide_correction: who may decide', { skip: SKIP }, () => {
       assert.deepEqual((await w.db.attendanceOf(w.e1)).map((m) => [m.att_date, m.status, m.marked_by]), [[OLD, 'P', w.hr.id]]);
     });
 
-    test('can_decide matches: supervisor true on the edge day and false a day older; HR true on both', async (t) => {
+    test('can_decide: a supervisor does not even see their team\'s requests; HR true on both days', async (t) => {
       const w = await world(t);
       const edge = await req(w, w.e1, ask('check_in', '09:00', { att_date: EDGE }));
       const old = await req(w, w.e1, ask('check_in', '09:00', { att_date: OLD }));
       const flags = async (who) => Object.fromEntries((await list(w, who)).map((r) => [r.id, r.can_decide]));
-      assert.deepEqual(await flags(w.sup), { [edge.id]: true, [old.id]: false });
+      assert.deepEqual(await flags(w.sup), {});
       assert.deepEqual(await flags(w.hr), { [edge.id]: true, [old.id]: true });
     });
 
-    test('forbidden still comes first (another team), and date_locked comes before already_decided', async (t) => {
+    test('forbidden comes first for every supervisor, before date_locked and already_decided', async (t) => {
       const w = await world(t);
       const a = await req(w, w.e1, ask('check_in', '09:00', { att_date: OLD }));
       await rejectsWith(decide(w, w.sup2, a.id, true), 'forbidden');
       await decide(w, w.hr, a.id, true);
-      await rejectsWith(decide(w, w.sup, a.id, true), 'date_locked');
+      await rejectsWith(decide(w, w.sup, a.id, true), 'forbidden');
     });
 
-    test('the window moves with the day: a request that was in the window is locked a day later', async (t) => {
+    test('a day later a supervisor is still forbidden and HR approves', async (t) => {
       const w = await world(t);
       const a = await req(w, w.e1, ask('check_in', '09:00', { att_date: EDGE }));
-      await rejectsWith(decide(w, w.sup, a.id, true, '2026-12-17T13:00:00Z'), 'date_locked');
+      await rejectsWith(decide(w, w.sup, a.id, true, '2026-12-17T13:00:00Z'), 'forbidden');
       assert.equal((await decide(w, w.hr, a.id, true, '2026-12-17T13:00:00Z')).status, 'approved');
     });
   });
@@ -280,15 +284,15 @@ describe('decide_correction: who may decide', { skip: SKIP }, () => {
   test('a request that is no longer pending gives already_decided, whatever the second answer is, and nothing changes', async (t) => {
     const w = await world(t);
     const a = await req(w, w.e1, ask('check_in', '09:00'));
-    await decide(w, w.sup, a.id, true);
+    await decide(w, w.hr, a.id, true);
     const snap = await row(w, w.e1);
-    await rejectsWith(decide(w, w.sup, a.id, true), 'already_decided');
+    await rejectsWith(decide(w, w.hr2, a.id, true), 'already_decided');
     await rejectsWith(decide(w, w.hr, a.id, false), 'already_decided');
     assert.deepEqual(await row(w, w.e1), snap);
     assert.equal((await audit(w)).length, 1);
     const b = await req(w, w.e2, ask('check_in', '09:00'));
-    await decide(w, w.sup, b.id, false);
-    await rejectsWith(decide(w, w.hr, b.id, true), 'already_decided');
+    await decide(w, w.hr, b.id, false);
+    await rejectsWith(decide(w, w.hr2, b.id, true), 'already_decided');
     assert.equal(await row(w, w.e2), undefined);
   });
 
@@ -311,6 +315,7 @@ describe('decide_correction: who may decide', { skip: SKIP }, () => {
 
   test('it uses the write budget: the 31st decision in a minute is rate_limited', async (t) => {
     const w = await world(t);
+    await labour(w, w.e1); // staff can't add a Sunday check-in (sunday_closed), and these days include one
     const made = [];
     for (let d = 0; made.length < 31; d++) for (const f of ['check_in', 'check_out']) {
       if (made.length < 31) made.push(await req(w, w.e1, ask(f, '09:00', { att_date: addDays(DAY, -d) })));
@@ -327,8 +332,8 @@ describe('decide_correction: approving and rejecting', { skip: SKIP }, () => {
     const w = await world(t);
     await dayRow(w, w.e1, { ci: Z('04:00'), ls: Z('07:00'), le: Z('07:45'), co: Z('12:30') });
     const r = await req(w, w.e1, ask('check_in', '09:00')); // 03:30 UTC
-    const d = await decide(w, w.sup, r.id, true, Z('13:10'));
-    assert.deepEqual([d.status, d.decided_by_name, ms(d.decided_at)], ['approved', 'Sam Supervisor', ms(Z('13:10'))]);
+    const d = await decide(w, w.hr, r.id, true, Z('13:10'));
+    assert.deepEqual([d.status, d.decided_by_name, ms(d.decided_at)], ['approved', 'Hana HR', ms(Z('13:10'))]);
     assert.deepEqual(times(await row(w, w.e1)), [Z('03:30'), Z('07:00'), Z('07:45'), Z('12:30')].map(ms));
   });
 
@@ -348,7 +353,7 @@ describe('decide_correction: approving and rejecting', { skip: SKIP }, () => {
     const w = await world(t);
     const day = '2026-12-15';
     const r = await req(w, w.e1, ask('check_in', '09:30', { att_date: day }));
-    await decide(w, w.sup, r.id, true);
+    await decide(w, w.hr, r.id, true);
     const c = await row(w, w.e1, day);
     assert.deepEqual([ms(c.check_in), c.lunch_start, c.lunch_end, c.check_out, c.auto_out, c.in_zone_id], [ms(Z('04:00', day)), null, null, null, false, null]);
     assert.equal((await w.db.rpc(w.e1, 'get_checkins', { p_from: day, p_to: day })).length, 1);
@@ -422,10 +427,10 @@ describe('decide_correction: approving and rejecting', { skip: SKIP }, () => {
     const w = await world(t);
     await dayRow(w, w.e1, { ci: Z('04:00') });
     const r = await req(w, w.e1, ask('check_in', '09:00'));
-    await decide(w, w.sup, r.id, true);
+    await decide(w, w.hr, r.id, true);
     const [a, ...rest] = await audit(w);
     assert.equal(rest.length, 0);
-    assert.deepEqual([a.changed_by, a.employee_id, a.att_date], [w.sup.id, w.e1.id, DAY]);
+    assert.deepEqual([a.changed_by, a.employee_id, a.att_date], [w.hr.id, w.e1.id, DAY]);
     assert.deepEqual(JSON.parse(a.old_value), { field: 'check_in', time: '2026-12-16T04:00:00Z' });
     assert.deepEqual(JSON.parse(a.new_value), { field: 'check_in', time: '2026-12-16T03:30:00Z', request: r.id });
   });
@@ -446,9 +451,9 @@ describe('decide_correction: approving and rejecting', { skip: SKIP }, () => {
     const w = await world(t);
     const day = '2026-12-15'; // a Tuesday
     const r = await req(w, w.e1, ask('check_in', '09:30', { att_date: day }));
-    await decide(w, w.sup, r.id, true);
-    assert.deepEqual(await marks(w, w.e1), [{ att_date: day, status: 'P', marked_by: w.sup.id }]);
-    assert.deepEqual((await w.db.auditFor(w.e1, 'insert')).map((x) => [x.changed_by, x.new_value]), [[w.sup.id, 'P']]);
+    await decide(w, w.hr, r.id, true);
+    assert.deepEqual(await marks(w, w.e1), [{ att_date: day, status: 'P', marked_by: w.hr.id }]);
+    assert.deepEqual((await w.db.auditFor(w.e1, 'insert')).map((x) => [x.changed_by, x.new_value]), [[w.hr.id, 'P']]);
   });
 
   test('an approved check_in on a weekday that already has a mark leaves that mark alone', async (t) => {
@@ -462,6 +467,7 @@ describe('decide_correction: approving and rejecting', { skip: SKIP }, () => {
   test('a Sunday check-in marks nothing and the comp-off balance does not move', async (t) => {
     const w = await world(t);
     const sunday = '2026-12-13';
+    await labour(w, w.e1, w.e2); // staff can't add a Sunday check-in (sunday_closed); a labourer's goes to HR as a request
     const before = await w.db.rpc(w.hr, 'get_comp_off', { p_employee: w.e1.id });
     await decide(w, w.hr, (await req(w, w.e1, ask('check_in', '09:30', { att_date: sunday }))).id, true);
     assert.deepEqual(await marks(w, w.e1), []);
@@ -525,7 +531,7 @@ describe('correction_requests table, grants and re-running', { skip: SKIP }, () 
     const w = await world(t);
     await dayRow(w, w.e1);
     const a = await req(w, w.e1, ask('check_in', '09:00'));
-    await decide(w, w.sup, a.id, true);
+    await decide(w, w.hr, a.id, true);
     await req(w, w.e2, ask('check_in', '09:00'));
     const snap = async () => ({
       requests: await w.db.sql(`select * from public.correction_requests order by id`),
@@ -540,7 +546,7 @@ describe('correction_requests table, grants and re-running', { skip: SKIP }, () 
     assert.equal(defs.length, 1);
     assert.match(defs[0].d, /zone_change/);
     assert.match(defs[0].d, /checkin_change/);
-    assert.equal((await decide(w, w.sup, (await list(w, w.sup))[0].id, true)).status, 'approved');
+    assert.equal((await decide(w, w.hr, (await list(w, w.hr))[0].id, true)).status, 'approved');
   });
 
   test('a database from before this feature (audit list without checkin_change, no table) upgrades in place', async (t) => {
@@ -567,11 +573,11 @@ describe('review fixes: p_mine, HR window, promoted supervisor, deactivated pers
     const c = await req(w, w.sup, ask('check_out', '17:00'));
     await decide(w, w.hr, c.id, false);
     const mine = (who, p) => at(w, NOW, () => w.db.rpc(who, 'get_corrections', p));
-    assert.deepEqual((await mine(w.sup, { p_status: 'all' })).map((r) => r.id).sort(), [a.id, b.id, c.id].sort());
+    assert.deepEqual((await mine(w.sup, { p_status: 'all' })).map((r) => r.id).sort(), [b.id, c.id].sort());
     assert.deepEqual((await mine(w.sup, { p_status: 'all', p_mine: true })).map((r) => r.id).sort(), [b.id, c.id].sort());
     assert.deepEqual((await mine(w.sup, { p_status: 'pending', p_mine: true })).map((r) => r.id), [b.id]);
     assert.deepEqual((await mine(w.hr, { p_mine: true })), []);
-    assert.deepEqual((await mine(w.sup, { p_status: 'all', p_mine: false })).length, 3);
+    assert.deepEqual((await mine(w.hr, { p_status: 'all', p_mine: false })).length, 3);
     assert.equal((await w.db.sql(`select count(*)::int as n from pg_proc where proname = 'get_corrections'`))[0].n, 1);
   });
 
@@ -581,6 +587,7 @@ describe('review fixes: p_mine, HR window, promoted supervisor, deactivated pers
 
     test('today - 31 works', async (t) => {
       const w = await world(t);
+      await labour(w, w.e1); // staff can't add a Sunday check-in (sunday_closed), and these days include one
       const a = await askOld(w, D31);
       assert.equal((await decide(w, w.hr, a.id, true)).status, 'approved');
     });
@@ -597,6 +604,7 @@ describe('review fixes: p_mine, HR window, promoted supervisor, deactivated pers
 
     test('can_decide for HR follows the window; forbidden still comes first and date_locked before already_decided', async (t) => {
       const w = await world(t);
+      await labour(w, w.e1); // staff can't add a Sunday check-in (sunday_closed), and these days include one
       const a = await askOld(w, D31);
       const b = await askOld(w, D32);
       const flags = Object.fromEntries((await list(w, w.hr)).map((r) => [r.id, r.can_decide]));

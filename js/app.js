@@ -1,6 +1,6 @@
 // Shell: Google sign-in, role gating, hash routing. Each section module exports init() (once) and show() (on every visit).
-import { configured, sb, state, rpc, loadCodes, loadProfiles } from './api.js';
-import { $, ROLES, clearMsg, fail, on, run, say, today, weekday, fmtDate } from './dom.js';
+import { configured, sb, state, rpc, loadCodes, loadProfiles, loadWorkRules, loadHolidays } from './api.js';
+import { $, ROLES, clearMsg, fail, on, run, say, today, weekday, fmtDate, fmtTime } from './dom.js';
 import * as session from './session.js';
 import * as gate from './gate.js';
 import * as dashboard from './dashboard.js';
@@ -12,6 +12,13 @@ import * as codes from './codes.js';
 import * as zones from './zones.js';
 import * as requests from './requests.js';
 import * as audit from './audit.js';
+import * as workhours from './workhours.js';
+import * as payroll from './payroll.js';
+import * as late from './late.js';
+import * as holidays from './holidays.js';
+import * as balances from './balances.js';
+import * as policies from './policies.js';
+import * as historyPage from './history.js'; // not `history`: that would hide the browser's history.replaceState below
 
 const ALL = ['employee', 'supervisor', 'hr'];
 const SECTIONS = {
@@ -19,10 +26,17 @@ const SECTIONS = {
   my: { title: 'My attendance', roles: ALL, mod: my },
   mark: { title: 'Mark attendance', roles: ['supervisor', 'hr'], mod: mark },
   reports: { title: 'Reports', roles: ['hr'], mod: reports },
+  payroll: { title: 'Payroll summary', roles: ['hr'], mod: payroll },
+  late: { title: 'Late and absent', roles: ['supervisor', 'hr'], mod: late },
   people: { title: 'People', roles: ['hr'], mod: people },
   codes: { title: 'Status codes', roles: ['hr'], mod: codes },
+  workhours: { title: 'Work hours', roles: ['hr'], mod: workhours },
   requests: { title: 'Requests', roles: ['supervisor', 'hr'], mod: requests },
   zones: { title: 'Zones', roles: ['supervisor', 'hr'], mod: zones },
+  history: { title: 'Attendance history', roles: ALL, mod: historyPage },
+  holidays: { title: 'Holidays', roles: ALL, mod: holidays },
+  balances: { title: 'Leave balances', roles: ['supervisor', 'hr'], mod: balances },
+  policies: { title: 'Policies', roles: ALL, mod: policies },
   audit: { title: 'Audit log', roles: ['hr'], mod: audit },
 };
 const IDS = Object.keys(SECTIONS);
@@ -144,7 +158,7 @@ function start() {
   $('#who-role').textContent = ROLES[me.role];
   allowed = IDS.filter((id) => SECTIONS[id].roles.includes(me.role));
   for (const id of IDS) $(`#nav-${id}`).parentElement.hidden = !allowed.includes(id);
-  $('#nav-general').hidden = $('#nav-more').hidden = !['people', 'codes', 'requests', 'zones', 'audit'].some((id) => allowed.includes(id));
+  $('#nav-general').hidden = $('#nav-more').hidden = !['people', 'codes', 'workhours', 'requests', 'balances', 'zones', 'audit'].some((id) => allowed.includes(id));
   $('#swirl-date').textContent = `${weekday(today())}, ${fmtDate(today())}`;
   for (const id of allowed) SECTIONS[id].mod.init();
   screen('app');
@@ -169,12 +183,12 @@ async function route(focusHeading) {
   clearMsg();
   if (focusHeading) $(`#h-${id}`).focus();
   // Roster and codes are re-read on every visit so a long-open tab never shows a stale team.
-  const fresh = await run(() => Promise.all([loadCodes(), loadProfiles()]).then(() => true), $('#main'));
+  const fresh = await run(() => Promise.all([loadCodes(), loadProfiles(), loadWorkRules(), loadHolidays()]).then(() => true), $('#main'));
   if (fresh) await Promise.resolve(SECTIONS[id].mod.show()).catch(fail);
 }
 
 addEventListener('beforeprint', () => {
-  $('#print-meta').textContent = `${state.me?.full_name ?? ''} · printed ${new Date().toLocaleString('en-GB')}`;
+  $('#print-meta').textContent = `${state.me?.full_name ?? ''} · printed ${fmtTime(new Date())}`;
 });
 
 boot().catch(fail);

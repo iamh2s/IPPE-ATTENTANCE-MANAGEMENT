@@ -2,6 +2,8 @@
 
 // Parsed as UTC so the weekday never depends on the viewer's time zone.
 export const isSunday = (date) => new Date(date + 'T00:00:00Z').getUTCDay() === 0;
+// A day off the calendar: a Sunday or a company holiday. holidays is a Set of 'YYYY-MM-DD' dates (the same rule as private.is_off_day on the server).
+export const isOffDay = (date, holidays = new Set()) => isSunday(date) || holidays.has(date);
 
 const byCode = (codes) => new Map(codes.map((c) => [c.code, c]));
 const pv = (c) => Number(c?.present_value) || 0; // Postgres numeric may arrive as a string; unknown code = 0
@@ -17,7 +19,7 @@ export function summarizeMonth(records, codes) {
   return { counts, present, marked: records.length };
 }
 
-export function compOffBalance(records, codes) {
+export function compOffBalance(records, codes, holidays = new Set()) {
   const map = byCode(codes);
   let earned = 0;
   let used = 0;
@@ -25,7 +27,7 @@ export function compOffBalance(records, codes) {
     const c = map.get(r.status);
     if (!c) continue;
     if (c.is_comp_off) used++;
-    if (isSunday(r.att_date) && pv(c) > 0) earned++;
+    if (isOffDay(r.att_date, holidays) && pv(c) > 0) earned++;
   }
   return { earned, used, balance: earned - used };
 }

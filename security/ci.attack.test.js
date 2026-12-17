@@ -697,11 +697,15 @@ async function startServe(t) {
   const src = read('scripts/serve.mjs');
   assert.match(src, /const PORT = 5173;/, 'serve.mjs changed: update this test');
   writeFileSync(join(site, 'scripts/serve.mjs'), src.replace('const PORT = 5173;', `const PORT = ${PORT};`));
-  for (const f of ['package.json', '.env', '.git/config', 'js/a.js']) writeFileSync(join(site, f), 'x');
+  // serve.mjs imports these, so the copy cannot start without them
+  for (const f of ['scripts/serve-test-mode.mjs', 'js/config.js']) writeFileSync(join(site, f), read(f));
+  for (const f of ['.env', '.git/config', 'js/a.js']) writeFileSync(join(site, f), 'x');
+  writeFileSync(join(site, 'package.json'), '{"type":"module"}'); // must parse: node reads it to load js/config.js
   writeFileSync(join(tmp, 'outside.txt'), 'SECRET');
   const srv = spawn(process.execPath, [join(site, 'scripts/serve.mjs')], { stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(async () => {
-    const gone = new Promise((ok) => srv.once('exit', ok));
+    // an exit that already happened would never fire again and hang the suite
+    const gone = srv.exitCode !== null || srv.signalCode !== null ? null : new Promise((ok) => srv.once('exit', ok));
     srv.kill(); await gone; // free the port before the next test
     rmSync(tmp, { recursive: true, force: true });
   });

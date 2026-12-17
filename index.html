@@ -24,6 +24,11 @@
         <li><a id="nav-my" href="#my">My attendance</a></li>
         <li><a id="nav-mark" href="#mark">Mark attendance</a></li>
         <li><a id="nav-reports" href="#reports">Reports</a></li>
+        <li><a id="nav-payroll" href="#payroll">Payroll summary</a></li>
+        <li><a id="nav-late" href="#late">Late and absent</a></li>
+        <li><a id="nav-history" href="#history">Attendance history</a></li>
+        <li><a id="nav-holidays" href="#holidays">Holidays</a></li>
+        <li><a id="nav-policies" href="#policies">Policies</a></li>
       </ul>
     </div>
     <div class="nav-group" id="nav-general">
@@ -31,7 +36,9 @@
       <ul aria-labelledby="nav-h-general">
         <li><a id="nav-people" href="#people">People</a></li>
         <li><a id="nav-codes" href="#codes">Status codes</a></li>
+        <li><a id="nav-workhours" href="#workhours">Work hours</a></li>
         <li><a id="nav-requests" href="#requests">Requests</a></li>
+        <li><a id="nav-balances" href="#balances">Leave balances</a></li>
         <li><a id="nav-zones" href="#zones">Zones</a></li>
         <li><a id="nav-audit" href="#audit">Audit log</a></li>
       </ul>
@@ -94,6 +101,7 @@
       <div>
         <h2 id="h-dashboard" tabindex="-1">Dashboard</h2>
         <p id="dash-sub" class="note"></p>
+        <p id="dash-tenure" class="note"></p>
       </div>
       <button id="dash-refresh" type="button" class="btn small no-print">Refresh</button>
     </div>
@@ -107,6 +115,12 @@
       </div>
       <button id="ci-lunch" type="button" class="btn" hidden></button>
     </section>
+    <section id="bal-card" class="card" aria-labelledby="h-bal" hidden>
+      <h3 id="h-bal">My leave balance, <span id="bal-year"></span></h3>
+      <dl id="bal-list" class="bal"></dl>
+      <ul id="bal-adj" class="note"></ul>
+    </section>
+    <p id="hw-card" class="note" hidden><a id="hw-link" href="#requests"></a></p>
     <p id="dash-live" class="sr-only" role="status"></p>
     <dl id="dash-stats" class="stats">
       <div class="stat hero" data-fam="green"><dt><span class="key" aria-hidden="true"></span>Present today</dt><dd class="big" data-k="present"></dd><dd class="sub" data-s="present"></dd></div>
@@ -181,11 +195,11 @@
 
     <form id="fix-form" class="card no-print" autocomplete="off">
       <h3 id="fix-h" tabindex="-1">Fix my times</h3>
-      <p class="note">A time is wrong or missing? Ask for the right one for any day in the last 31 days. Your supervisor or HR decides. Nothing changes until they approve.</p>
+      <p class="note">A time is wrong or missing? Ask for the right one for any day in the last 31 days. HR decides. Nothing changes until they approve.</p>
       <div class="grid">
         <label class="field"><span>Day</span><input id="fix-date" type="date" required></label>
         <label class="field"><span>Which time</span><select id="fix-field" required></select></label>
-        <label class="field"><span>Correct time (24-hour, for example 09:05)</span><input id="fix-time" type="time" required></label>
+        <label class="field"><span>Correct time</span><input id="fix-time" type="time" required></label>
         <label class="field"><span>Reason</span><input id="fix-reason" type="text" required maxlength="300" aria-describedby="fix-hint"></label>
       </div>
       <p id="fix-hint" class="note">Do not write medical details. Your supervisor and HR can read the reason.</p>
@@ -199,6 +213,72 @@
       </table>
     </div>
     <p id="fix-note" class="note no-print" role="status"></p>
+
+    <form id="leave-form" class="card no-print" autocomplete="off">
+      <h3 id="leave-h" tabindex="-1">Ask for leave</h3>
+      <p class="note">Pick the type and the days. HR decides. When HR approves, the leave is marked on each working day that is not marked yet. Sundays and holidays are not counted.</p>
+      <div class="grid">
+        <label class="field"><span>Type of leave</span><select id="leave-code" required></select></label>
+        <label class="field"><span>First day</span><input id="leave-from" type="date" required></label>
+        <label class="field"><span>Last day</span><input id="leave-to" type="date" required></label>
+        <label class="field"><span>Reason</span><input id="leave-reason" type="text" required maxlength="300" aria-describedby="leave-hint"></label>
+      </div>
+      <p id="leave-hint" class="note">Do not write medical details. Your supervisor and HR can read the reason. Half-day leave is for one day.</p>
+      <div class="actions"><button type="submit" class="btn primary">Send request</button></div>
+    </form>
+    <div class="table-wrap no-print" tabindex="0" role="region" aria-label="My leave requests table">
+      <table id="leave-table">
+        <caption>My leave requests</caption>
+        <thead><tr><th scope="col">Days</th><th scope="col">Leave</th><th scope="col">Reason</th><th scope="col">Status</th><th scope="col">Asked on</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <form id="od-form" class="card no-print" autocomplete="off">
+      <h3 id="od-h" tabindex="-1">On duty away from the office (OD)</h3>
+      <p class="note">Working at another site? Ask here (not for Sundays or company holidays). When it is approved, the day is marked OD and you can check in from the site.</p>
+      <div class="grid">
+        <label class="field" id="od-for-wrap" hidden><span>For</span><select id="od-for"></select></label>
+        <label class="field"><span>Day</span><input id="od-date" type="date" required></label>
+        <label class="field"><span>Place</span><input id="od-place" type="text" required maxlength="100"></label>
+        <label class="field"><span>Reason</span><input id="od-reason" type="text" required maxlength="300"></label>
+      </div>
+      <div class="actions"><button type="submit" class="btn primary">Send request</button></div>
+    </form>
+
+    <form id="ot-form" class="card no-print" autocomplete="off">
+      <h3 id="ot-h" tabindex="-1">Overtime</h3>
+      <p class="note">Worked extra time on a day in the last 31 days? Enter the hours here. Overtime must be after 6:00 PM on a day you checked in, and end by your check-out time (after the automatic 6:00 PM check-out, by 11:59 PM). Your supervisor or HR decides.</p>
+      <div class="grid">
+        <label class="field"><span>Day</span><input id="ot-date" type="date" required></label>
+        <label class="field"><span>From</span><input id="ot-from" type="time" required></label>
+        <label class="field"><span>To</span><input id="ot-to" type="time" required></label>
+        <label class="field"><span>Note</span><input id="ot-note" type="text" required maxlength="300"></label>
+      </div>
+      <div class="actions"><button type="submit" class="btn primary">Send</button></div>
+    </form>
+
+    <form id="pm-form" class="card no-print" autocomplete="off">
+      <h3 id="pm-h" tabindex="-1">Permission (a few hours off)</h3>
+      <p class="note">Need up to 2 hours off during a working day? Ask here. The first 2 each month are free. HR decides. Not for Sundays or company holidays.</p>
+      <div class="grid">
+        <label class="field"><span>Day</span><input id="pm-date" type="date" required></label>
+        <label class="field"><span>From</span><input id="pm-from" type="time" required></label>
+        <label class="field"><span>To</span><input id="pm-to" type="time" required></label>
+        <label class="field"><span>Reason</span><input id="pm-reason" type="text" required maxlength="300"></label>
+      </div>
+      <p id="pm-count" class="note" role="status"></p>
+      <p id="pm-warn" class="note warn" role="status"></p>
+      <div class="actions"><button type="submit" class="btn primary">Send request</button></div>
+    </form>
+    <div class="table-wrap no-print" tabindex="0" role="region" aria-label="My on-duty, overtime and permission requests table">
+      <table id="more-table">
+        <caption>My on-duty, overtime and permission requests</caption>
+        <thead><tr><th scope="col">Day</th><th scope="col">Request</th><th scope="col">Reason</th><th scope="col">Status</th><th scope="col">Asked on</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p id="ask-note" class="note no-print" role="status"></p>
   </section>
 
   <!-- Mark attendance: supervisor (own team) and HR (everyone) -->
@@ -256,7 +336,9 @@
         <label class="field"><span>Employee code</span><input id="ppl-code" type="text" required maxlength="20"></label>
         <label class="field"><span>Department</span><input id="ppl-dept" type="text" maxlength="100" list="dept-list"></label>
         <label class="field"><span>Date of joining</span><input id="ppl-doj" type="date"></label>
+        <label class="field"><span>Date of leaving (leave empty while they work here)</span><input id="ppl-dol" type="date"></label>
         <label class="field"><span>Phone</span><input id="ppl-phone" type="tel" maxlength="20" pattern="[0-9+\(\) \-]{5,20}" autocomplete="off"></label>
+        <label class="field"><span>Type of work</span><select id="ppl-worker"><option value="staff">Staff</option><option value="labour">Labour</option></select></label>
         <label class="field"><span>Role</span>
           <select id="ppl-role"><option value="employee">Employee</option><option value="supervisor">Supervisor</option><option value="hr">HR</option></select>
         </label>
@@ -273,12 +355,31 @@
       <label class="field grow"><span>Search</span><input id="ppl-q" type="search" autocomplete="off" placeholder="Name, code, email"></label>
       <button id="ppl-csv" type="button" class="btn">Download CSV</button>
     </div>
+    <details id="imp" class="card no-print">
+      <summary>Import people from Excel</summary>
+      <p class="note">Tip: press "Download current list", change it in Excel, and choose the file here. People are matched by employee code; a new code adds a person. The optional "worker type" column takes Staff or Labour; a blank cell keeps the current type and a new person becomes Staff. Roles, teams and who is active are set above, not here. Nothing is saved until you press Save.</p>
+      <div class="bar">
+        <button id="imp-template" type="button" class="btn small">Download current list</button>
+        <label class="field"><span>Excel (.xlsx) or CSV file</span><input id="imp-file" type="file" accept=".xlsx,.csv"></label>
+      </div>
+      <div id="imp-preview" hidden>
+        <div id="imp-banner"></div>
+        <div class="table-wrap tall" tabindex="0" role="region" aria-label="Import preview">
+          <table id="imp-table">
+            <caption id="imp-count"></caption>
+            <thead><tr><th scope="col">Row</th><th scope="col">Name</th><th scope="col">Code</th><th scope="col">Email</th><th scope="col">Result</th><th scope="col">Details</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <button id="imp-save" type="button" class="btn" hidden>Save</button>
+      </div>
+    </details>
     <div class="table-wrap tall" tabindex="0" role="region" aria-label="People table">
       <table id="ppl-table">
         <caption id="ppl-count"></caption>
         <thead><tr>
           <th scope="col">Name</th><th scope="col">Code</th><th scope="col">Email</th><th scope="col">Department</th>
-          <th scope="col">Role</th><th scope="col">Supervisor</th><th scope="col">WFH</th><th scope="col">Status</th>
+          <th scope="col">Joined</th><th scope="col">Left</th><th scope="col">Role</th><th scope="col">Type of work</th><th scope="col">Tenure</th><th scope="col">Supervisor</th><th scope="col">WFH</th><th scope="col">Status</th>
           <th scope="col"><span class="sr-only">Actions</span></th>
         </tr></thead>
         <tbody></tbody>
@@ -321,7 +422,7 @@
   <!-- Requests to fix times: supervisor (own team), HR -->
   <section id="sec-requests" hidden aria-labelledby="h-requests">
     <h2 id="h-requests" tabindex="-1">Requests</h2>
-    <p class="note no-print">People ask here to fix a wrong or missing time. Approve or reject each one.</p>
+    <p class="note no-print">People ask here to fix a wrong or missing time, for leave (a comp-off day is leave with code CO), on-duty (OD), overtime or a permission. HR decides every request. A supervisor decides on-duty and overtime for their own team. Approved leave is marked on each working day that is not marked yet; an approved on-duty or permission request marks that day.</p>
     <div class="bar no-print">
       <label class="field"><span>Show</span><select id="req-filter">
         <option value="pending">Waiting</option>
@@ -331,9 +432,9 @@
     </div>
     <div class="table-wrap tall" tabindex="0" role="region" aria-label="Requests table">
       <table id="req-table">
-        <caption>Requests to fix times</caption>
+        <caption>Requests</caption>
         <thead><tr>
-          <th scope="col">Person</th><th scope="col">Day</th><th scope="col">Change</th><th scope="col">Reason</th>
+          <th scope="col">Person</th><th scope="col">Day</th><th scope="col">Request</th><th scope="col">Reason</th>
           <th scope="col">Asked on</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th>
         </tr></thead>
         <tbody></tbody>
@@ -374,6 +475,178 @@
   </section>
 
   <!-- Audit log: HR -->
+  <!-- Work hours: HR (slice I) -->
+  <section id="sec-workhours" hidden aria-labelledby="h-workhours">
+    <h2 id="h-workhours" tabindex="-1">Work hours</h2>
+    <p id="wh-now"></p>
+    <form id="wh-form" class="card no-print" autocomplete="off">
+      <h3>Change the rules</h3>
+      <p>A change applies from the date you choose, today or later. Days before that date keep the rules they were worked under.</p>
+      <div class="grid">
+        <label class="field"><span>Takes effect on</span><input id="wh-from" type="date" required></label>
+        <label class="field"><span>Start of work</span><input id="wh-start" type="time" required value="09:00"></label>
+        <label class="field"><span>Grace after start, minutes</span><input id="wh-grace" type="number" min="0" max="120" step="1" required value="15"></label>
+        <label class="field"><span>Full day, minutes</span><input id="wh-full" type="number" min="60" max="720" step="1" required value="480"></label>
+        <label class="field"><span>Lunch allowance, minutes</span><input id="wh-lunch" type="number" min="0" max="240" step="1" required value="60"></label>
+      </div>
+      <p><button type="submit" class="btn primary">Save rules</button></p>
+    </form>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Work-hour rules table">
+      <table id="wh-table">
+        <caption>Rules by date</caption>
+        <thead><tr>
+          <th scope="col">Takes effect</th><th scope="col">Start</th><th scope="col">Grace after start</th>
+          <th scope="col">Full day</th><th scope="col">Lunch allowance</th><th scope="col">Changed by</th><th scope="col">Changed at</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Holidays: everyone sees the list, HR keeps it (slice F) -->
+  <section id="sec-holidays" hidden aria-labelledby="h-holidays">
+    <h2 id="h-holidays" tabindex="-1">Holidays</h2>
+    <p class="note no-print">Company holidays. A holiday is marked as a holiday. Someone who checks in on one sends their work to HR; when HR approves, the day becomes Present and they earn one comp-off day.</p>
+    <div class="bar no-print">
+      <label class="field"><span>Year</span><select id="hol-year"></select></label>
+    </div>
+    <form id="hol-form" class="card no-print" autocomplete="off" hidden>
+      <h3 id="hol-form-h">Add a holiday</h3>
+      <div class="grid">
+        <label class="field"><span>Date</span><input id="hol-date" type="date" required></label>
+        <label class="field"><span>Name (up to 60 characters)</span><input id="hol-name" type="text" required maxlength="60"></label>
+      </div>
+      <p class="note">Saving a date that is already a holiday renames it.</p>
+      <div class="actions">
+        <button id="hol-clear" type="button" class="btn">Clear</button>
+        <button type="submit" class="btn primary">Save holiday</button>
+      </div>
+    </form>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Holidays table">
+      <table id="hol-table">
+        <caption id="hol-cap">Holidays</caption>
+        <thead><tr>
+          <th scope="col">Date</th><th scope="col">Day</th><th scope="col">Holiday</th><th scope="col"><span class="sr-only">Actions</span></th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Payroll summary: HR (slice J) -->
+  <section id="sec-payroll" hidden aria-labelledby="h-payroll">
+    <h2 id="h-payroll" tabindex="-1">Payroll summary</h2>
+    <p>One row per person for the month, from the 1st to the last day. Overtime is shown as hours only; the app does not pay it.</p>
+    <div class="bar no-print">
+      <label class="field"><span>Month</span><input id="pay-month" type="month" required pattern="\d{4}-\d{2}" placeholder="YYYY-MM"></label>
+      <button id="pay-xlsx" type="button" class="btn">Download Excel</button>
+    </div>
+    <div class="table-wrap tall" tabindex="0" role="region" aria-label="Payroll summary table">
+      <table id="pay-table" class="frozen"><caption></caption><thead></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <!-- Late and absent: HR sees everyone, a supervisor their own team (slice M) -->
+  <section id="sec-late" hidden aria-labelledby="h-late">
+    <h2 id="h-late" tabindex="-1">Late and absent</h2>
+    <p>Active people only. Late days are check-ins after the grace time of that day's rule. Absences are days marked A. HR sees everyone; a supervisor sees their own team.</p>
+    <div class="bar no-print">
+      <label class="field"><span>Month</span><input id="late-month" type="month" required pattern="\d{4}-\d{2}" placeholder="YYYY-MM"></label>
+      <button id="late-xlsx" type="button" class="btn">Download Excel</button>
+    </div>
+    <h3>By team</h3>
+    <svg id="late-team-chart" role="img" class="chart"></svg>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Late and absent by team table">
+      <table id="late-team-table"><caption></caption><thead></thead><tbody></tbody></table>
+    </div>
+    <h3>By person</h3>
+    <svg id="late-person-chart" role="img" class="chart"></svg>
+    <div class="table-wrap tall" tabindex="0" role="region" aria-label="Late and absent by person table">
+      <table id="late-person-table"><caption></caption><thead></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <!-- Attendance history: every role (the server decides who is visible) -->
+  <section id="sec-history" hidden aria-labelledby="h-history">
+    <h2 id="h-history" tabindex="-1">Attendance history</h2>
+    <p id="hist-note" class="note no-print"></p>
+    <form id="hist-form" class="card no-print" autocomplete="off">
+      <div class="grid">
+        <label class="field"><span>Person</span><select id="hist-person"></select></label>
+        <label class="field"><span>Search name or code</span><input id="hist-q" type="search"></label>
+        <label class="field"><span>Department</span><select id="hist-dept"></select></label>
+        <label class="field"><span>Type of work</span><select id="hist-worker"><option value="">All</option><option value="staff">Staff</option><option value="labour">Labour</option></select></label>
+        <label class="field"><span>Status</span><select id="hist-status"></select></label>
+        <label class="field"><span>Range</span><select id="hist-range"><option value="month">This month</option><option value="last">Last month</option><option value="year">This year</option><option value="all">All time</option><option value="custom">Choose dates</option></select></label>
+        <label class="field"><span>From</span><input id="hist-from" type="date"></label>
+        <label class="field"><span>To</span><input id="hist-to" type="date"></label>
+      </div>
+      <div class="actions">
+        <button type="submit" class="btn primary">Show</button>
+        <button id="hist-xlsx" type="button" class="btn">Download Excel</button>
+        <button id="hist-csv" type="button" class="btn">Download CSV</button>
+        <button id="hist-pdf" type="button" class="btn">Save as PDF</button>
+      </div>
+    </form>
+    <p id="hist-limit" class="note" role="status"></p>
+    <section id="hist-head" class="card" aria-labelledby="hist-name" hidden>
+      <h3 id="hist-name"></h3>
+      <p id="hist-tenure"></p>
+      <dl id="hist-info" class="bal"></dl>
+      <h4>Leave balances this year</h4>
+      <dl id="hist-bal" class="bal"></dl>
+    </section>
+    <h3>Month by month</h3>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Month by month table">
+      <table id="hist-sum"><caption></caption>
+        <thead><tr><th scope="col">Person</th><th scope="col">Month</th><th scope="col" class="num">Present</th><th scope="col" class="num">Leave</th><th scope="col" class="num">Absent</th><th scope="col" class="num">Permission</th><th scope="col" class="num">Late days</th><th scope="col" class="num">Hours worked</th><th scope="col" class="num">Days deducted</th></tr></thead>
+        <tbody></tbody></table>
+    </div>
+    <p class="note">Present counts P, WFH and OD. Days deducted are absent days, loss of pay days and half a day for each permission beyond 2 in the month. Late minutes are counted from the start time.</p>
+    <h3>Day by day</h3>
+    <div class="table-wrap tall" tabindex="0" role="region" aria-label="Day by day table">
+      <table id="hist-table"><caption></caption>
+        <thead><tr><th scope="col">Person</th><th scope="col">Date</th><th scope="col">Day</th><th scope="col">Status</th><th scope="col">Check-in</th><th scope="col">Lunch out</th><th scope="col">Lunch in</th><th scope="col">Check-out</th><th scope="col">Hours worked</th><th scope="col">Late minutes</th><th scope="col">Auto check-out</th><th scope="col">Permission</th><th scope="col">Note</th><th scope="col" id="hist-by">Marked by</th></tr></thead>
+        <tbody></tbody></table>
+    </div>
+  </section>
+
+  <!-- Leave balances: HR adjusts, a supervisor reads the team -->
+  <section id="sec-balances" hidden aria-labelledby="h-balances">
+    <h2 id="h-balances" tabindex="-1">Leave balances</h2>
+    <p class="note no-print">Casual leave, sick leave, earned leave and comp-off for each person: days used and left this year. HR can add or remove days in steps of 0.5; the person sees every adjustment and its reason.</p>
+    <form id="bal-form" class="card no-print" autocomplete="off" hidden>
+      <h3>Adjust a balance</h3>
+      <div class="grid">
+        <label class="field"><span>Person</span><select id="bal-person"></select></label>
+        <label class="field"><span>Type</span><select id="bal-code"></select></label>
+        <label class="field"><span>Days (+ adds, - removes)</span><input id="bal-days" type="number" step="0.5" min="-31" max="31" value="1" required></label>
+        <label class="field"><span>Reason</span><input id="bal-reason" type="text" required maxlength="300"></label>
+      </div>
+      <div class="actions">
+        <button type="submit" class="btn primary">Save adjustment</button>
+        <button id="bal-joiner" type="button" class="btn">New joiner's month (CL +1, SL +1)</button>
+      </div>
+    </form>
+    <div class="bar no-print">
+      <label class="field"><span>Search</span><input id="bal-q" type="search" autocomplete="off"></label>
+      <button id="bal-csv" type="button" class="btn">Download CSV</button>
+    </div>
+    <div class="table-wrap tall" tabindex="0" role="region" aria-label="Leave balances table">
+      <table id="bal-table">
+        <caption id="bal-count"></caption>
+        <thead><tr><th scope="col">Person</th><th scope="col">Casual leave</th><th scope="col">Sick leave</th><th scope="col">Earned leave</th><th scope="col">Comp-off</th><th scope="col">Adjustments this year</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Policies: everyone reads, HR edits -->
+  <section id="sec-policies" hidden aria-labelledby="h-policies">
+    <h2 id="h-policies" tabindex="-1">Policies</h2>
+    <div id="pol-list"></div>
+  </section>
+
   <section id="sec-audit" hidden aria-labelledby="h-audit">
     <h2 id="h-audit" tabindex="-1">Audit log</h2>
     <form id="aud-form" class="bar no-print">
@@ -383,6 +656,10 @@
       <button type="submit" class="btn primary">Show</button>
       <button id="aud-csv" type="button" class="btn">Download CSV</button>
     </form>
+    <div class="bar no-print">
+      <button id="bk-btn" type="button" class="btn">Download full backup (Excel)</button>
+      <p class="note">Every table in one workbook, one sheet each. It holds everyone's data, so keep it private. Each download is recorded in this log.</p>
+    </div>
     <div class="table-wrap tall" tabindex="0" role="region" aria-label="Audit log table">
       <table id="aud-table">
         <caption></caption>

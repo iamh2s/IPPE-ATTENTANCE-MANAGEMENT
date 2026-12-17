@@ -3,6 +3,7 @@ import { summarizeMonth } from './report.js';
 import { family } from './dom.js';
 import { toXlsx } from './xlsx.js';
 import { netMinutes, lateDays } from './hours.js';
+import { isOffDay } from './holidays-rules.js';
 
 // One soft fill + dark text per colour family; the family of a code is decided once, in dom.js (the on-screen chips use it too).
 const TONE = {
@@ -22,7 +23,7 @@ export const STYLES = {
 };
 
 const dayCount = (ym) => new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5), 0)).getUTCDate();
-const isSun = (ym, d) => new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5) - 1, d)).getUTCDay() === 0;
+const isOff = (ym, d, holidays) => isOffDay(`${ym}-${String(d).padStart(2, '0')}`, holidays);
 
 // One person's month from their get_checkins rows: hours worked (decimal, 2 places) and late days (working days only, see lateDays). A day with no check-out counts no hours.
 export const workTotals = (checkins, marks = []) => ({
@@ -35,7 +36,8 @@ export const workTotals = (checkins, marks = []) => ({
 // checkins (optional, get_checkins rows): when any person has it, Hours worked and Late days columns are added.
 // notes: add a Notes column ("3: late; 9: site visit"). Returns { head, rows, legend, csv, columns }.
 // The CSV leaves phone out on purpose: Excel turns a phone in a CSV into 9.2E+11. The Excel file keeps it, as text.
-export function buildGrid({ ym, people, codes, notes = false }) {
+// holidays (optional, a Set of 'YYYY-MM-DD'): those day columns get the Sunday colour too.
+export function buildGrid({ ym, people, codes, notes = false, holidays }) {
   const n = dayCount(ym);
   const dayNums = Array.from({ length: n }, (_, i) => i + 1);
   const byCode = new Map(codes.map((c) => [c.code, c]));
@@ -46,7 +48,7 @@ export function buildGrid({ ym, people, codes, notes = false }) {
 
   const head = [
     ...['S.No', 'Employee Code', 'Employee Name', 'Department', 'DOJ', 'Phone No'].map((v) => ({ v, s: 'head' })),
-    ...dayNums.map((d) => ({ v: String(d), s: isSun(ym, d) ? 'sun' : 'head' })),
+    ...dayNums.map((d) => ({ v: String(d), s: isOff(ym, d, holidays) ? 'sun' : 'head' })),
     ...shown.map((v) => ({ v, s: 'sum' })),
     ...['Present days', 'Days marked', ...(withHours ? ['Hours worked', 'Late days'] : []), ...(withBalance ? ['Comp-off balance'] : [])].map((v) => ({ v, s: 'sum' })),
     ...(notes ? [{ v: 'Notes', s: 'sum' }] : []),

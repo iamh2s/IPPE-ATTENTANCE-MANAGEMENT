@@ -3,6 +3,9 @@
 import { rpc, state } from './api.js';
 import { $, el, family, initials, run, off, on, stamp, today, addDays, fmtDate, weekday } from './dom.js';
 import * as checkin from './checkin.js';
+import { tenureBadge } from './tenure.js';
+import * as balance from './balance.js';
+import * as holidayWork from './holiday-work.js';
 import * as todayCard from './today.js';
 import { rosterOf } from './today-rules.js';
 
@@ -66,6 +69,8 @@ export function init() {
     setTimeout(() => off($('#dash-refresh'), false), 10000);
     checkin.show(); // Refresh re-reads the check-in card too
     todayCard.refresh();
+    balance.show();
+    holidayWork.show();
     load(true);
   });
 }
@@ -73,6 +78,8 @@ export function init() {
 export async function show() {
   checkin.show();
   todayCard.show();
+  balance.show();
+  holidayWork.show();
   if (cache?.day === today()) render(false);
   else await load(false);
 }
@@ -107,6 +114,8 @@ function render(announce) {
   const solo = me.role === 'employee';
 
   $('#dash-sub').textContent = `${weekday(t)}, ${fmtDate(t)} · ${solo ? 'Your attendance' : me.role === 'hr' ? `Everyone (${team.length})` : `Your team (${team.length})`}`;
+
+  $('#dash-tenure').replaceChildren(...[tenureBadge(me.doj, me.date_of_leaving)].filter(Boolean)); // my own band, from my own date of joining
 
   // 1. Four stat cards
   const subs = {
@@ -184,7 +193,7 @@ function render(announce) {
   // 5. Comp-off, and who still has no mark today
   const { balance, earned, used } = cache.co;
   $('#co-big').textContent = String(balance);
-  $('#co-text').textContent = balance > 0 ? `comp-off day${balance === 1 ? '' : 's'} available. ${earned} earned on Sundays worked, ${used} used.` : `No comp-off days available. ${earned} earned on Sundays worked, ${used} used.`;
+  $('#co-text').textContent = balance > 0 ? `comp-off day${balance === 1 ? '' : 's'} available. ${earned} earned, ${used} used.` : `No comp-off days available. ${earned} earned, ${used} used.`;
 
   const missing = solo ? [] : team.filter((p) => !rowOf.has(p.id));
   $('#unmarked-card').hidden = solo;

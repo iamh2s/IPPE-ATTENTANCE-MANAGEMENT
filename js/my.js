@@ -2,13 +2,17 @@
 import { rpc, state } from './api.js';
 import { buildGrid, gridXlsx } from './grid.js';
 import { $, el, chip, run, say, fail, errorText, emptyRow, onExport, download, downloadXlsx, stamp, today, monthRange, monthName, isMonth, days, weekday, fmtDate, addDays } from './dom.js';
-import { isSunday, summarizeMonth, compOffBalance, toCsv } from './report.js';
+import { summarizeMonth, toCsv } from './report.js';
+import { isOffDay, holidayName } from './holidays-rules.js';
 import { FIELDS, WINDOW_DAYS, INVALID_REQUEST, canFix, fixProblem, fixArgs, changeText, statusLabel, askedOn } from './corrections.js';
-import { fmtTime, fmtHours, isLate, netMinutes, dayNotes } from './hours.js';
+import { holidayWorkStatus } from './extra-rules.js';
+import { fmtTime, showTime, fmtHours, isLate, netMinutes, dayNotes } from './hours.js';
+import * as ask from './ask.js';
+import * as askMore from './ask-more.js';
 
 const fresh = stamp();
 // One object, replaced whole only after a successful fetch: the month, its marks and the balance can never disagree.
-let view = { ym: '', records: [], balance: 0, times: new Map(), checkins: [] };
+let view = { ym: '', records: [], balance: 0, times: new Map(), checkins: [], work: new Map() };
 
 export function init() {
   $('#my-month').value = today().slice(0, 7);
@@ -19,9 +23,11 @@ export function init() {
   $('#fix-field').replaceChildren(...FIELDS.map(([k, label]) => el('option', { value: k }, label)));
   $('#fix-date').value = today();
   $('#fix-form').addEventListener('submit', sendFix);
+  ask.init();
+  askMore.init();
 }
 
-// "Fix my times": ask for a corrected time. Nothing changes until a supervisor or HR approves.
+// "Fix my times": ask for a corrected time. Nothing changes until HR approves.
 async function sendFix(ev) {
   ev.preventDefault();
   const f = { date: $('#fix-date').value, field: $('#fix-field').value, time: $('#fix-time').value, reason: $('#fix-reason').value };
@@ -39,7 +45,7 @@ async function sendFix(ev) {
     $('#fix-time').value = '';
     $('#fix-reason').value = '';
     await loadMine();
-    say('Request sent. Your supervisor or HR will decide.');
+    say('Request sent. HR will decide.');
   }, $('#fix-form'));
 }
 
@@ -84,28 +90,29 @@ export async function show() {
   const me = state.me.id;
   const ok = fresh();
   const res = await run(
-    () => Promise.all([rpc('get_attendance', { p_from, p_to, p_employee: me }), rpc('get_comp_off', { p_employee: me }), rpc('get_checkins', { p_from, p_to, p_employee: me })]),
+    () => Promise.all([rpc('get_attendance', { p_from, p_to, p_employee: me }), rpc('get_comp_off', { p_employee: me }), rpc('get_checkins', { p_from, p_to, p_employee: me }), rpc('get_holiday_work_requests', { p_status: 'all' }).catch(() => [])]),
     $('#sec-my'),
   );
   if (!res || !ok()) return;
-  view = { ym, records: res[0], balance: res[1][0]?.balance ?? 0, times: new Map(res[2].map((c) => [c.att_date, c])), checkins: res[2] };
-  render(res[1][0] ?? { balance: 0 });
+  view = { ym, records: res[0], balance: res[1][0]?.balance ?? 0, times: new Map(res[2].map((c) => [c.att_date, c])), checkins: res[2], work: new Map(res[3].filter((h) => h.employee_id === me).map((h) => [h.att_date, h])) }; // HR is sent everyone's: keep mine
+  render(res[1][0] ?? { earned: 0, used: 0, balance: 0 });
   loadMine();
+  ask.show();
+  askMore.show();
 }
 
 function render(allTime) {
   const { ym, records } = view;
   const { codes, codeOf, me } = state;
   const sum = summarizeMonth(records, codes);
-  const co = compOffBalance(records, codes);
   const byDate = new Map(records.map((r) => [r.att_date, r]));
 
   $('#my-sum').replaceChildren(
     ...[
       ['Present days', sum.present],
       ['Days marked', sum.marked],
-      ['Comp-off earned this month', co.earned],
-      ['Comp-off used this month', co.used],
+      ['Comp-off earned, all time', allTime.earned],
+      ['Comp-off used, all time', allTime.used],
       ['Comp-off balance, all time', allTime.balance],
     ].map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, String(v)))),
   );
@@ -129,8 +136,9 @@ function render(allTime) {
           const r = byDate.get(d);
           return el(
             'td',
-            { class: [isSunday(d) && 'sun', d === today() && 'today'].filter(Boolean).join(' ') || null },
+            { class: [isOffDay(d, state.holidays) && 'sun', d === today() && 'today'].filter(Boolean).join(' ') || null },
             el('span', { class: 'dn' }, String(Number(d.slice(8)))),
+            holidayName(d, state.holidayNames) && el('span', { class: 'hol' }, holidayName(d, state.holidayNames)),
             r && chip(r.status, codeOf.get(r.status)),
           );
         }),
@@ -144,20 +152,20 @@ function render(allTime) {
       const r = byDate.get(d);
       const c = r && codeOf.get(r.status);
       const t = view.times.get(d);
-      const at = (iso) => (iso ? fmtTime(iso) : '');
+      const at = (iso) => (iso ? showTime(iso) : '');
       const net = netMinutes(t);
       return el(
         'tr',
-        { class: isSunday(d) ? 'sun' : '' },
+        { class: isOffDay(d, state.holidays) ? 'sun' : '' },
         el('th', { scope: 'row' }, fmtDate(d)),
-        el('td', {}, weekday(d)),
+        el('td', {}, weekday(d), holidayName(d, state.holidayNames) && el('span', { class: 'muted block' }, `Holiday: ${holidayName(d, state.holidayNames)}`)),
         el('td', {}, r ? [chip(r.status, c), ` ${c?.label ?? ''}`] : el('span', { class: 'muted' }, 'Not marked')),
-        el('td', {}, at(t?.check_in), t && isLate(t.check_in) ? ' (late)' : ''),
+        el('td', {}, at(t?.check_in), t && !isOffDay(d, state.holidays) && isLate(t.check_in) ? ' (late)' : ''),
         el('td', {}, at(t?.lunch_start)),
         el('td', {}, at(t?.lunch_end)),
         el('td', {}, at(t?.check_out), t?.auto_out ? el('span', { class: 'muted' }, ' Auto') : ''),
         el('td', {}, net !== null ? fmtHours(net) : '', dayNotes(t, today()).map((n) => el('span', { class: 'muted block' }, n))),
-        el('td', {}, r?.note ?? ''),
+        el('td', {}, r?.note ?? '', view.work.has(d) && el('span', { class: 'muted block' }, `Holiday work: ${holidayWorkStatus(view.work.get(d))}`)),
         el('td', { class: 'no-print' }, canFix(d, today()) ? el('button', { type: 'button', class: 'btn small', 'aria-label': `Fix times for ${fmtDate(d)}`, onclick: () => startFix(d) }, 'Fix') : ''),
       );
     }),
@@ -168,7 +176,7 @@ function render(allTime) {
 const sheet = () => {
   const used = new Set(view.records.map((r) => r.status));
   const codes = state.codes.filter((c) => c.active || used.has(c.code));
-  return buildGrid({ ym: view.ym, codes, notes: true, people: [{ ...state.me, balance: view.balance, records: view.records, checkins: view.checkins }] });
+  return buildGrid({ ym: view.ym, codes, notes: true, holidays: state.holidays, people: [{ ...state.me, balance: view.balance, records: view.records, checkins: view.checkins }] });
 };
 
 function exportCsv() {

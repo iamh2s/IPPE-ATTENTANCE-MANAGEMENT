@@ -1,5 +1,5 @@
 // DOM helpers shared by every section. Untrusted text only enters through text nodes and textContent, never innerHTML.
-import { indiaDate } from './hours.js';
+import { indiaDate, showTime } from './hours.js';
 export const $ = (sel, root = document) => root.querySelector(sel);
 
 // el('td', { class: 'x', onclick: fn }, 'text', otherNode). Properties are set when the element has them, else attributes.
@@ -29,6 +29,7 @@ const ERRORS = {
   unknown_code: 'Unknown status code.',
   duplicate: 'Email or employee code already exists.',
   invalid_input: 'Invalid input.',
+  rules_past: 'A work-hour change must take effect today or later. Pick a later date.',
   already_decided: 'Someone has already decided this request.',
   date_locked: 'Supervisors can only mark the last 7 days. Ask HR for older dates.',
   already_checked_in: 'You have already checked in today.',
@@ -38,8 +39,19 @@ const ERRORS = {
   not_on_lunch: 'Your lunch has not started.',
   lunch_running: 'End your lunch first.',
   captcha_failed: 'The security check was not accepted. Please try again.',
-  out_of_zone: 'You are not at a place where check-in is allowed.',
+  out_of_zone: 'You are not at the office or work site. Please go there to check in.',
   location_unclear: 'Your location is not clear. Turn on location, go outside or near a window, and try again.',
+  overlap: 'You already have a waiting or approved request of this kind for one of these days.',
+  sunday_closed: 'Staff cannot check in on a Sunday, and a check-in cannot be added for one.', // the card says "Today is Sunday, a holiday. Check-in is not available."
+  no_comp_off: 'You do not have enough comp-off days for this.',
+  code_not_allowed: 'Supervisors can mark only P, A and OD. Ask HR for leave and other codes.',
+  day_marked: 'This day already has another mark. HR can change it first.',
+  el_not_allowed: 'Earned leave (EL) is for staff and supervisors only.',
+  el_locked: 'Earned leave (EL) starts the day after your first work anniversary.',
+  no_balance: 'You do not have enough leave left for this. Ask HR, or choose another leave type.',
+  permission_too_long: 'For more than 2 hours, ask for a half-day leave.',
+  off_day: 'That day is a Sunday or a company holiday. Only HR changes marks for those days, and OD or a permission cannot be asked or approved for them.',
+  overtime_outside: 'Overtime must start at 6:00 PM or later on a day you checked in, and end by your check-out time (an automatic check-out counts, except the 6:00 PM one, after which you may run to 11:59 PM).',
 };
 export const errorText = (e) =>
   typeof e === 'string' ? e : (ERRORS[e?.code] ?? 'Something went wrong. Check your connection, reload the page and try again.');
@@ -156,4 +168,4 @@ export const days = (ym) => {
 export const monthName = (ym) => utc(`${ym}-01`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 export const fmtDate = (d) => utc(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
 export const weekday = (d) => utc(d).toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' });
-export const fmtTime = (ts) => new Date(ts).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+export const fmtTime = (ts) => `${fmtDate(indiaDate(new Date(ts)))}, ${showTime(ts)}`; // a date and a 12-hour India time, for stamps

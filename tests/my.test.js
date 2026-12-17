@@ -9,7 +9,7 @@ import { today, addDays } from '../js/dom.js';
 register(
   'data:text/javascript,' +
     encodeURIComponent(`export async function resolve(s, c, next) {
-      if (c.parentURL.includes('/js/my.js') && s === './api.js') return { url: 'data:text/javascript,' + encodeURIComponent('export const state = globalThis.__my.state; export const rpc = (...a) => globalThis.__my.rpc(...a);'), shortCircuit: true };
+      if (c.parentURL.includes('/js/') && s === './api.js') return { url: 'data:text/javascript,' + encodeURIComponent('export const state = globalThis.__my.state; export const rpc = (...a) => globalThis.__my.rpc(...a);'), shortCircuit: true };
       return next(s, c);
     }`),
 );
@@ -36,15 +36,17 @@ const YM = TODAY.slice(0, 7);
 beforeEach(() => {
   page = new Proxy({}, { get: (o, k) => (o[k] ??= new N()) });
   globalThis.document = { querySelector: (s) => page[s], createElement: (t) => new N(t), body: new N('body') };
-  server = { fail: {}, calls: [] };
+  server = { fail: {}, calls: [], hw: [] };
+  delete (globalThis.__myState ??= {}).holidays; // one state object for every test: the api stub keeps the first one it sees
   globalThis.__my = {
-    state: { me: { id: 'u1', full_name: 'Asha K', emp_code: 'E1' }, codes: [{ code: 'P', label: 'Present', present_value: 1, active: true }], codeOf: new Map([['P', { code: 'P', label: 'Present', present_value: 1 }]]) },
+    state: Object.assign(globalThis.__myState, { me: { id: 'u1', full_name: 'Asha K', emp_code: 'E1' }, codes: [{ code: 'P', label: 'Present', present_value: 1, active: true }], codeOf: new Map([['P', { code: 'P', label: 'Present', present_value: 1 }]]) }),
     rpc: async (name, args) => {
       server.calls.push([name, args]);
       if (server.fail[name]) throw Object.assign(new Error(name), { code: server.fail[name] });
       if (name === 'get_attendance') return [{ employee_id: 'u1', att_date: `${YM}-02`, status: 'P' }];
       if (name === 'get_comp_off') return [{ balance: 0 }];
-      if (name === 'get_checkins') return [{ employee_id: 'u1', att_date: `${YM}-02`, check_in: `${YM}-02T03:30:00Z`, check_out: `${YM}-02T11:30:00Z` }]; // 8 h
+      if (name === 'get_holiday_work_requests') return structuredClone(server.hw);
+      if (name === 'get_checkins') return server.checkins ?? [{ employee_id: 'u1', att_date: `${YM}-02`, check_in: `${YM}-02T03:30:00Z`, check_out: `${YM}-02T11:30:00Z` }]; // 8 h
       return [];
     },
   };
@@ -125,4 +127,37 @@ test('M-06 plain-text samples from inside every refused range are refused; Tamil
   const refused = ['\u0001', '\u001F', '\u007F', '\u0085', '\u009F', '\u200B', '\u200F', '\u202A', '\u202C', '\u202E', '\u2060', '\u2062', '\u2064', '\u2066', '\u2067', '\u2069', '\uFEFF'];
   for (const ch of refused) assert.match(fixProblem({ ...ok, reason: `a${ch}b` }), /plain text/, `U+${ch.codePointAt(0).toString(16)}`);
   for (const good of ['\u00A0', '\u2065', '\u200A', '\u2070', 'வணக்கம்', 'ok 👍']) assert.equal(fixProblem({ ...ok, reason: `a${good}b` }), '', good);
+});
+
+const textOf = (n) => (typeof n === 'string' ? n : (n.textContent ?? '') + (n.kids ?? []).map(textOf).join(' '));
+
+test('M-10 the day of a holiday-work request shows its status in My attendance: waiting, approved with or without comp-off, not approved with the reason', async () => {
+  const w = (day, o) => ({ id: day, employee_id: 'u1', att_date: `${YM}-${String(day).padStart(2, '0')}`, status: 'pending', reason: null, earns: true, ...o });
+  server.hw = [w(3), w(4, { status: 'approved' }), w(5, { status: 'approved', earns: false }), w(6, { status: 'rejected', reason: 'Not on the roster' }), w(7, { employee_id: 'other' })];
+  await open();
+  const rows = page['#my-table tbody'].kids.map(textOf);
+  assert.match(rows[2], /Waiting for HR/);
+  assert.match(rows[3], /Approved: comp-off added/);
+  assert.match(rows[4], /Holiday work: Approved\s*$|Holiday work: Approved\b(?!:)/);
+  assert.match(rows[5], /Not approved: Not on the roster/);
+  assert.doesNotMatch(rows[6], /Holiday work/, "someone else's request is never shown (HR is sent everyone's)");
+});
+
+test('M-11 a failed holiday-work read leaves the month view working', async () => {
+  server.fail.get_holiday_work_requests = 'x';
+  await open();
+  assert.equal(page['#my-table tbody'].kids.length > 20, true);
+});
+
+test('M-12 "(late)" shows on a normal day and not on a Sunday or company holiday', async () => {
+  const sunday = ['03', '04', '05', '06', '07', '08', '09'].find((d) => new Date(`${YM}-${d}T00:00:00Z`).getUTCDay() === 0);
+  const workday = ['03', '04', '05', '06', '07', '08', '09'].find((d) => d !== sunday);
+  const late = (d) => ({ employee_id: 'u1', att_date: `${YM}-${d}`, check_in: `${YM}-${d}T04:30:00Z`, check_out: `${YM}-${d}T12:30:00Z` }); // 10:00 AM
+  server.checkins = [late('02'), late(sunday), late(workday)];
+  globalThis.__myState.holidays = new Set([`${YM}-02`]);
+  await open();
+  const rows = page['#my-table tbody'].kids.map(textOf);
+  assert.doesNotMatch(rows[1], /\(late\)/, 'a company holiday');
+  assert.doesNotMatch(rows[Number(sunday) - 1], /\(late\)/, 'a Sunday');
+  assert.match(rows[Number(workday) - 1], /10:00 AM\s+\(late\)/, 'a normal day');
 });

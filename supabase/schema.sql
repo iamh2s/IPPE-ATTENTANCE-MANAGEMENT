@@ -15,10 +15,14 @@ create or replace function private.link_limit()  returns int language sql immuta
 create or replace function private.max_rows()    returns int language sql immutable set search_path = '' as 'select 500';  -- rows per save_day call
 create or replace function private.max_days()    returns int language sql immutable set search_path = '' as 'select 366';  -- longest read range; how far HR's save_day may be from today
 create or replace function private.sup_days()    returns int language sql immutable set search_path = '' as 'select 7';    -- supervisors save only today - 7 .. today
+create or replace function private.sup_codes()   returns text[] language sql immutable set search_path = '' as $$ select '{P,A,OD}'::text[] $$;  -- the only codes a supervisor may set or replace (save_day)
 create or replace function private.max_page()    returns int language sql immutable set search_path = '' as 'select 1000'; -- largest get_audit p_limit
 create or replace function private.max_accuracy() returns int language sql immutable set search_path = '' as 'select 150';  -- a position worse than this many metres is location_unclear
 create or replace function private.out_secs()     returns int language sql immutable set search_path = '' as 'select 60';   -- ping_location: outside this long before the automatic check-out
 create or replace function private.corr_days()    returns int language sql immutable set search_path = '' as 'select 31';   -- request_correction: how many days back a day may be corrected
+-- Go-live dates: the master sets the final ones at release (one constant each; re-run this file after changing one).
+create or replace function private.sunday_rule_from() returns date language sql immutable set search_path = '' as $$ select date '2026-12-18' $$;  -- slice O's go-live: from this day a Sunday worked earns comp-off for labourers only
+create or replace function private.p_live_from() returns date language sql immutable set search_path = '' as $$ select date '2026-12-18' $$;  -- slice P's go-live (also the first day of the automatic Absent): part-year allowances for joiners from this day
 -- Free text is plain text: no control characters (newline and tab too), and no invisible or direction characters
 -- (zero-width space, bidi marks, overrides and isolates, line/paragraph separators, BOM, tag characters). ZWNJ and ZWJ (U+200C, U+200D) stay allowed: Hindi and Malayalam keyboards insert them. Null passes. Used by request_correction, save_day and upsert_zone.
 create or replace function private.plain(t text) returns boolean language sql immutable set search_path = '' as
@@ -351,7 +355,7 @@ begin
   ), '[]');
 end $$;
 
--- Earned = Sunday rows whose code counts as present; used = rows whose code is_comp_off (same rule as compOffBalance).
+-- Earned and used: private.comp_off_earned and private.comp_off_used (slice O's block, the owner's rule); used = rows whose code is_comp_off (same rule as compOffBalance).
 create or replace function public.get_comp_off(p_employee uuid default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 begin
@@ -362,21 +366,16 @@ begin
     select jsonb_agg(jsonb_build_object('employee_id', x.id, 'earned', x.earned, 'used', x.used,
                                         'balance', x.earned - x.used) order by x.id)
     from (
-      select p.id,
-             count(*) filter (where extract(dow from a.att_date) = 0 and s.present_value > 0) as earned,
-             count(*) filter (where s.is_comp_off) as used
+      select p.id, private.comp_off_earned(p.id) as earned, private.comp_off_used(p.id) as used  -- the rule: slice O's block
       from public.profiles p
-      left join public.attendance a on a.employee_id = p.id
-      left join public.status_codes s on s.code = a.status
       where (p_employee is null or p.id = p_employee) and private.can_see(p.id)
-      group by p.id
     ) x
   ), '[]');
 end $$;
 
 -- Check-in, lunch and check-out for the caller, today (Asia/Kolkata), by the server clock. Each returns today's row
 -- without its id (check_in and ping_location add zone_name).
--- check_in also marks P, unless that day already has a mark (a supervisor's mark stays) or it is a Sunday.
+-- check_in also marks P, unless that day already has a mark (a supervisor's mark stays) or it is a Sunday or a holiday.
 -- When a zone applies to the caller the position must be inside one, else out_of_zone and nothing is written.
 -- Someone allowed to work from home gets WFH instead of a refusal. The position is only compared, never stored.
 drop function if exists public.check_in();  -- step A's version; the one below has defaults, so a no-argument call still works
@@ -391,10 +390,12 @@ declare
   v_status text := 'P';
 begin
   perform private.check_rate('write', private.write_limit());
+  if private.sunday_closed(v_me.worker_type, private.today()) then raise exception 'sunday_closed'; end if;
   if exists (select 1 from public.checkins where employee_id = v_me.id and att_date = private.today()) then
     raise exception 'already_checked_in';
   end if;
-  if exists (select 1 from private.zones_for(v_me.id)) then
+  if exists (select 1 from private.zones_for(v_me.id)) and not private.on_od(v_me.id, private.today())  -- OD: at the site
+     and not private.on_permission(v_me.id) then  -- slice P: inside an approved permission window
     if v_ok then
       select z.* into v_zone from private.zones_for(v_me.id) z
        where private.dist_m(p_lat, p_lng, z.lat, z.lng) <= z.radius_m
@@ -410,9 +411,8 @@ begin
     values (v_me.id, private.today(), v_zone.id, case when v_zone.id is not null then now() end)
     on conflict (employee_id, att_date) do nothing returning * into v_row;
   if v_row.id is null then raise exception 'already_checked_in'; end if;
-  -- A Sunday P would earn a comp-off: on a Sunday only the times are kept, and the supervisor marks the day.
-  -- shortcut: holidays get the same rule when the holiday calendar exists.
-  if extract(dow from v_row.att_date) <> 0 then
+  -- On a Sunday or company holiday only the times are kept and the work waits for HR (private.off_day_work).
+  if not private.off_day_work(v_me.id, v_row.att_date) then
     insert into public.attendance (employee_id, att_date, status, marked_by)
       values (v_me.id, v_row.att_date, v_status, v_me.id) on conflict (employee_id, att_date) do nothing;
   end if;
@@ -436,7 +436,8 @@ begin
   select * into v_row from public.checkins where employee_id = v_me.id and att_date = private.today() for update;
   if not found then raise exception 'not_checked_in'; end if;
   if v_row.check_out is null and not (v_row.lunch_start is not null and v_row.lunch_end is null)
-     and not v_me.wfh_eligible and exists (select 1 from private.zones_for(v_me.id)) then
+     and not v_me.wfh_eligible and not private.on_od(v_me.id, private.today()) and not private.on_permission(v_me.id)
+     and exists (select 1 from private.zones_for(v_me.id)) then
     if not private.position_ok(p_lat, p_lng, p_accuracy) then raise exception 'location_unclear'; end if;
     select exists (select 1 from private.zones_for(v_me.id) z where private.dist_m(p_lat, p_lng, z.lat, z.lng) <= z.radius_m) into v_in;
     if v_in then
@@ -523,9 +524,7 @@ language sql stable security definer set search_path = '' as $$
     'att_date', r.att_date, 'field', r.field, 'new_time', r.new_time, 'reason', r.reason, 'status', r.status,
     'decided_by_name', (select p.full_name from public.profiles p where p.id = r.decided_by),
     'decided_at', r.decided_at, 'created_at', r.created_at,
-    'can_decide', r.status = 'pending' and r.employee_id <> p_me.id and ((p_me.role = 'hr' and r.att_date >= private.today() - private.corr_days()) or (p_me.role = 'supervisor'
-       and r.att_date between private.today() - private.sup_days() and private.today()  -- the same window as save_day
-       and exists (select 1 from public.profiles t where t.id = r.employee_id and t.supervisor_id = p_me.id and t.role <> 'hr'))))
+    'can_decide', r.status = 'pending' and r.employee_id <> p_me.id and p_me.role = 'hr' and r.att_date >= private.today() - private.corr_days())
 $$;
 
 -- p = {att_date 'YYYY-MM-DD', field, time 'HH:MM' (India time on that date), reason}. Always for the caller's own day,
@@ -549,6 +548,10 @@ begin
   if v_date not between private.today() - private.corr_days() and private.today() then raise exception 'invalid_input'; end if;
   v_time := ((p ->> 'att_date') || ' ' || (p ->> 'time'))::timestamp at time zone private.tz();
   if v_time > now() then raise exception 'invalid_input'; end if;
+  if p ->> 'field' = 'check_in' and private.sunday_closed(v_me.worker_type, v_date)  -- a fix that adds a Sunday check-in (the master, 2026-12-16)
+     and not exists (select 1 from public.checkins where employee_id = v_me.id and att_date = v_date) then
+    raise exception 'sunday_closed';
+  end if;
   insert into public.correction_requests (employee_id, att_date, field, new_time, reason)
   values (v_me.id, v_date, p ->> 'field', v_time, btrim(p ->> 'reason'))
   returning * into v_r;
@@ -570,17 +573,16 @@ begin
     select jsonb_agg(private.correction_json(r, v_me) order by r.id desc)
     from public.correction_requests r
     where r.id in (select q.id from public.correction_requests q
-                   where (p_status = 'all' or q.status = p_status) and private.can_see(q.employee_id)
+                   where (p_status = 'all' or q.status = p_status) and (v_me.role = 'hr' or q.employee_id = v_me.id)
                    and (not coalesce(p_mine, false) or q.employee_id = v_me.id)
                    order by q.id desc limit private.max_page())
   ), '[]');
 end $$;
 
--- A supervisor decides for their team, HR for anyone; nobody for themselves. A supervisor only for days save_day lets
--- them mark (date_locked otherwise); HR only within private.corr_days() days. Approving writes the time into that day's
+-- HR only (the owner, 2026-12-16); nobody decides their own. Only within private.corr_days() days (date_locked otherwise). Approving writes the time into that day's
 -- checkins row (check_in on a day with no row creates it), which must keep the table's time order, else invalid_input and
 -- nothing changes. An approved check_out clears auto_out: a person confirmed it. An approved check_in also marks P
--- (decider as marked_by) unless the day has a mark or is a Sunday, as check_in does.
+-- (decider as marked_by) unless the day has a mark or is a Sunday or holiday, as check_in does.
 create or replace function public.decide_correction(p_id bigint, p_approve boolean)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
@@ -590,18 +592,12 @@ declare
   v_old timestamptz;
   v_fmt constant text := 'YYYY-MM-DD"T"HH24:MI:SS"Z"';
 begin
-  if v_me.role not in ('hr', 'supervisor') then raise exception 'forbidden'; end if;
+  if v_me.role <> 'hr' then raise exception 'forbidden'; end if;
   perform private.check_rate('write', private.write_limit());
   select * into v_r from public.correction_requests where id = p_id for update;
   if not found or p_approve is null then raise exception 'invalid_input'; end if;
   if v_r.employee_id = v_me.id then raise exception 'forbidden'; end if;
-  if v_me.role <> 'hr' and not exists (select 1 from public.profiles t where t.id = v_r.employee_id and t.supervisor_id = v_me.id and t.role <> 'hr') then
-    raise exception 'forbidden';
-  end if;
-  if v_me.role = 'supervisor' and v_r.att_date not between private.today() - private.sup_days() and private.today() then
-    raise exception 'date_locked';  -- the window save_day gives a supervisor; older days are HR's
-  end if;
-  if v_me.role = 'hr' and v_r.att_date < private.today() - private.corr_days() then raise exception 'date_locked'; end if;  -- HR too: the request window
+  if v_r.att_date < private.today() - private.corr_days() then raise exception 'date_locked'; end if;  -- the request window
   if v_r.status <> 'pending' then raise exception 'already_decided'; end if;
   if p_approve and not (select active from public.profiles where id = v_r.employee_id) then raise exception 'invalid_input'; end if;
   if p_approve then
@@ -609,6 +605,7 @@ begin
     if not found then
       if v_r.field <> 'check_in' then raise exception 'invalid_input'; end if;
       insert into public.checkins (employee_id, att_date, check_in) values (v_r.employee_id, v_r.att_date, v_r.new_time);
+      perform private.off_day_work(v_r.employee_id, v_r.att_date);  -- as check_in: sunday_closed for staff, else a request on an off day
     else
       v_old := case v_r.field when 'check_in' then v_c.check_in when 'lunch_start' then v_c.lunch_start
                               when 'lunch_end' then v_c.lunch_end else v_c.check_out end;
@@ -624,9 +621,10 @@ begin
       v_me.id, 'checkin_change', v_r.employee_id, v_r.att_date,
       jsonb_build_object('field', v_r.field, 'time', to_char(v_old at time zone 'UTC', v_fmt))::text,
       jsonb_build_object('field', v_r.field, 'time', to_char(v_r.new_time at time zone 'UTC', v_fmt), 'request', v_r.id)::text);
-    if v_r.field = 'check_in' and extract(dow from v_r.att_date) <> 0 then
+    if v_r.field = 'check_in' and not private.is_off_day(v_r.att_date) then
       insert into public.attendance (employee_id, att_date, status, marked_by) values (v_r.employee_id, v_r.att_date, 'P', v_me.id)
-        on conflict (employee_id, att_date) do nothing;
+        on conflict (employee_id, att_date) do update set status = 'P', note = null, marked_by = excluded.marked_by, updated_at = now()
+        where private.is_auto_absent(public.attendance.status, public.attendance.note, public.attendance.marked_by);  -- an automatic A becomes P; any other mark stays
     end if;
   end if;
   update public.correction_requests set status = case when p_approve then 'approved' else 'rejected' end,
@@ -708,6 +706,7 @@ declare
   v_n       int;
   v_saved   int := 0;
   v_deleted int := 0;
+  v_old     text;
 begin
   v_me := private.me();
   if v_me.role not in ('hr', 'supervisor') then raise exception 'forbidden'; end if;
@@ -716,6 +715,7 @@ begin
   if v_me.role = 'supervisor' and p_date not between private.today() - private.sup_days() and private.today() then
     raise exception 'date_locked';
   end if;
+  if v_me.role = 'supervisor' and private.is_off_day(p_date) then raise exception 'off_day'; end if;  -- Sundays and holidays are HR's (the owner, 2026-12-16)
   if jsonb_typeof(p_rows) is distinct from 'array' or jsonb_array_length(p_rows) = 0 then
     raise exception 'invalid_input';
   end if;
@@ -743,6 +743,15 @@ begin
       if v_me.role <> 'hr' then raise exception 'forbidden'; end if;
       if not v_emp.wfh_eligible then raise exception 'wfh_not_allowed'; end if;
     end if;
+    if v_row.status = 'EL' and not private.el_eligible(v_emp.worker_type, v_emp.role) then raise exception 'el_not_allowed'; end if;
+    -- A supervisor changes a day only to and from P, A or OD: leave, holidays and the rest are HR's. An unchanged row passes.
+    if v_me.role = 'supervisor' then
+      select a.status into v_old from public.attendance a where a.employee_id = v_emp.id and a.att_date = p_date;
+      if v_old is distinct from v_row.status
+         and not (v_row.status = any (private.sup_codes()) and coalesce(v_old = any (private.sup_codes()), true)) then
+        raise exception 'code_not_allowed';
+      end if;
+    end if;
 
     -- only a changed note is checked: an old stored note must not block saving the day
     if nullif(btrim(v_row.note), '') is distinct from (select a.note from public.attendance a where a.employee_id = v_emp.id and a.att_date = p_date)
@@ -754,27 +763,34 @@ begin
       where (a.status, a.note) is distinct from (excluded.status, excluded.note);
     get diagnostics v_n = row_count;
     v_saved := v_saved + v_n;
+    if v_n > 0 and v_me.role = 'hr' then  -- HR marked the day by hand: a waiting holiday-work request closes itself
+      update public.holiday_work_requests set status = 'closed', decided_by = v_me.id, decided_at = now()
+       where employee_id = v_emp.id and att_date = p_date and status = 'pending';
+    end if;
   end loop;
   return jsonb_build_object('saved', v_saved, 'deleted', v_deleted);
 exception
   when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
 end $$;
 
--- Keys left out keep their value (a new profile needs email, full_name, emp_code).
-create or replace function public.upsert_employee(p jsonb)
+-- One profile write, shared by upsert_employee and import_employees (the caller checks HR and the rate). Keys left out keep
+-- their value (a new profile needs email, full_name, emp_code). Free text is plain text. Audit profile_change when anything changed.
+create or replace function private.save_profile(p jsonb, p_me public.profiles)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
-  v_me  public.profiles;
   v_id  uuid;
   v_old jsonb;  -- null when creating
   v_new jsonb;
 begin
-  v_me := private.require_hr();
-  perform private.check_rate('write', private.write_limit());
   if jsonb_typeof(p) is distinct from 'object' then raise exception 'invalid_input'; end if;
-  -- doj: ISO yyyy-mm-dd only (the cast alone would take 'infinity', 'today', '12/31/2024'), between 1950 and a year ahead; '' clears it.
-  if nullif(btrim(p ->> 'doj'), '') is not null
-     and (btrim(p ->> 'doj') !~ '^\d{4}-\d{2}-\d{2}$' or (btrim(p ->> 'doj'))::date not between date '1950-01-01' and current_date + 365) then
+  if not (private.plain(p ->> 'full_name') and private.plain(p ->> 'emp_code') and private.plain(p ->> 'department')) then
+    raise exception 'invalid_input';
+  end if;
+  -- doj and date_of_leaving: ISO yyyy-mm-dd only (the cast alone would take 'infinity', 'today', '12/31/2024'), between 1950
+  -- and a year ahead; '' clears. The table keeps date_of_leaving on or after doj.
+  if exists (select 1 from (values (p ->> 'doj'), (p ->> 'date_of_leaving')) d(v)
+             where nullif(btrim(d.v), '') is not null
+               and (btrim(d.v) !~ '^\d{4}-\d{2}-\d{2}$' or (btrim(d.v))::date not between date '1950-01-01' and current_date + 365)) then
     raise exception 'invalid_input';
   end if;
   if p ->> 'id' is null then
@@ -787,22 +803,33 @@ begin
     if v_id is null then raise exception 'invalid_input'; end if;
   end if;
   update public.profiles x set
-    email        = case when p ? 'email'        then lower(btrim(p ->> 'email'))           else email end,
-    full_name    = case when p ? 'full_name'    then btrim(p ->> 'full_name')              else full_name end,
-    emp_code     = case when p ? 'emp_code'     then btrim(p ->> 'emp_code')               else emp_code end,
-    department   = case when p ? 'department'   then nullif(btrim(p ->> 'department'), '') else department end,
-    wfh_eligible = case when p ? 'wfh_eligible' then (p ->> 'wfh_eligible')::boolean      else wfh_eligible end,
-    doj          = case when p ? 'doj'          then nullif(btrim(p ->> 'doj'), '')::date  else doj end,
-    phone        = case when p ? 'phone'        then nullif(btrim(p ->> 'phone'), '')      else phone end,
+    email           = case when p ? 'email'           then lower(btrim(p ->> 'email'))                 else email end,
+    full_name       = case when p ? 'full_name'       then btrim(p ->> 'full_name')                    else full_name end,
+    emp_code        = case when p ? 'emp_code'        then btrim(p ->> 'emp_code')                     else emp_code end,
+    department      = case when p ? 'department'      then nullif(btrim(p ->> 'department'), '')       else department end,
+    wfh_eligible    = case when p ? 'wfh_eligible'    then (p ->> 'wfh_eligible')::boolean            else wfh_eligible end,
+    doj             = case when p ? 'doj'             then nullif(btrim(p ->> 'doj'), '')::date        else doj end,
+    worker_type     = case when p ? 'worker_type'     then btrim(p ->> 'worker_type')                  else worker_type end,
+    date_of_leaving = case when p ? 'date_of_leaving' then nullif(btrim(p ->> 'date_of_leaving'), '')::date else date_of_leaving end,
+    phone           = case when p ? 'phone'           then nullif(btrim(p ->> 'phone'), '')            else phone end,
     -- the linked Google account belongs to the old email: unlink so the new email links on its first login
-    user_id      = case when p ? 'email' and lower(btrim(p ->> 'email')) is distinct from email then null else user_id end
+    user_id         = case when p ? 'email' and lower(btrim(p ->> 'email')) is distinct from email then null else user_id end
   where x.id = v_id
   returning to_jsonb(x) - 'user_id' - 'created_at' into v_new;
   if v_new is distinct from v_old then
     insert into public.attendance_audit (changed_by, action, employee_id, old_value, new_value)
-    values (v_me.id, 'profile_change', v_id, v_old::text, v_new::text);
+    values (p_me.id, 'profile_change', v_id, v_old::text, v_new::text);
   end if;
   return v_new;
+end $$;
+
+-- HR's People form: one profile (private.save_profile).
+create or replace function public.upsert_employee(p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_me public.profiles := private.require_hr();
+begin
+  perform private.check_rate('write', private.write_limit());
+  return private.save_profile(p, v_me);
 exception
   when unique_violation then raise exception 'duplicate';
   when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
@@ -937,7 +964,1403 @@ create policy profiles_read on public.profiles for select to authenticated using
 drop policy if exists status_codes_read on public.status_codes;
 create policy status_codes_read on public.status_codes for select to authenticated using (private.my_id() is not null);
 
+-- ===== Slice F: holidays =====
+-- The company holiday list, kept by HR. A holiday works like a Sunday: private.is_off_day(d) is the one test every rule uses.
+-- Defaults to confirm: company-wide, full-day holidays; working a holiday (P or OD) earns 1 comp-off, like a Sunday.
+create or replace function private.holiday_back_days()  returns int language sql immutable set search_path = '' as 'select 366';  -- upsert_holiday: how far back a date may be
+create or replace function private.holiday_ahead_days() returns int language sql immutable set search_path = '' as 'select 731';  -- and how far ahead
+
+create table if not exists public.holidays (
+  id           bigint generated always as identity primary key,
+  holiday_date date not null unique,
+  name         text not null check (name = btrim(name) and char_length(name) between 1 and 60),
+  created_by   uuid references public.profiles(id),
+  created_at   timestamptz not null default now()
+);
+alter table public.holidays enable row level security;  -- no policy: RPCs only
+
+-- Sunday, or a company holiday. check_in, decide_correction and get_comp_off ask this and nothing else.
+create or replace function private.is_off_day(d date) returns boolean language sql stable set search_path = '' as
+$$ select extract(dow from d) = 0 or exists (select 1 from public.holidays h where h.holiday_date = d) $$;
+
+-- The audit action list grows by slice F's action. Additive on purpose: it keeps every action already in the
+-- constraint, so slices that add their own actions in parallel never undo each other.
+do $$
+declare v_def text; v_list text;
+begin
+  select pg_get_constraintdef(oid) into v_def from pg_constraint
+   where conrelid = 'public.attendance_audit'::regclass and conname = 'attendance_audit_action_check';
+  if v_def is null or v_def not like '%holiday_change%' then
+    select string_agg(quote_literal(a), ', ' order by a) into v_list from (
+      select m[1] as a from regexp_matches(coalesce(v_def, ''), '''([a-z_]+)''', 'g') m
+      union select 'holiday_change') s;
+    alter table public.attendance_audit drop constraint if exists attendance_audit_action_check;
+    execute 'alter table public.attendance_audit add constraint attendance_audit_action_check check (action in (' || v_list || '))';
+  end if;
+end $$;
+
+-- Holidays in a range, oldest first: [{holiday_date, name}]. Every role.
+create or replace function public.get_holidays(p_from date, p_to date)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  perform private.me();
+  perform private.check_rate('read', private.read_limit());
+  if p_from is null or p_to is null then raise exception 'invalid_input'; end if;
+  if p_to < p_from or p_to - p_from > private.max_days() then raise exception 'range_too_large'; end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('holiday_date', h.holiday_date, 'name', h.name) order by h.holiday_date)
+    from public.holidays h where h.holiday_date between p_from and p_to
+  ), '[]');
+end $$;
+
+-- p = {holiday_date 'YYYY-MM-DD', name}. HR only. A date that already has a holiday is renamed. Audit holiday_change when the name changes.
+create or replace function public.upsert_holiday(p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me   public.profiles := private.me();
+  v_date date;
+  v_name text;
+  v_old  text;
+begin
+  if v_me.role <> 'hr' then raise exception 'forbidden'; end if;
+  perform private.check_rate('write', private.write_limit());
+  if jsonb_typeof(p) is distinct from 'object'
+     or coalesce(p ->> 'holiday_date', '') !~ '^\d{4}-\d{2}-\d{2}$'
+     or not private.plain(p ->> 'name') then
+    raise exception 'invalid_input';
+  end if;
+  v_date := (p ->> 'holiday_date')::date;
+  if v_date not between private.today() - private.holiday_back_days() and private.today() + private.holiday_ahead_days() then
+    raise exception 'invalid_input';
+  end if;
+  v_name := btrim(p ->> 'name');
+  select h.name into v_old from public.holidays h where h.holiday_date = v_date for update;
+  insert into public.holidays (holiday_date, name, created_by) values (v_date, v_name, v_me.id)
+    on conflict (holiday_date) do update set name = excluded.name;
+  if v_old is distinct from v_name then
+    insert into public.attendance_audit (changed_by, action, att_date, old_value, new_value) values (v_me.id, 'holiday_change', v_date, v_old, v_name);
+  end if;
+  update public.attendance set status = 'HOL', note = private.auto_hol_note(), updated_at = now()  -- a past day: the job's A becomes its HOL
+   where att_date = v_date and private.is_auto_absent(status, note, marked_by);
+  -- A late holiday (today or a past day from the go-live): the day's check-ins go to HR, and their own P waits as the automatic HOL.
+  if v_date between private.p_live_from() and private.today() then
+    insert into public.holiday_work_requests (employee_id, att_date)
+      select c.employee_id, v_date from public.checkins c
+        left join public.attendance a on a.employee_id = c.employee_id and a.att_date = v_date
+       where c.att_date = v_date and (a.id is null or a.marked_by is null or (a.marked_by = a.employee_id and a.status in ('P', 'WFH')))
+      on conflict do nothing;
+    update public.attendance a set status = 'HOL', note = private.auto_hol_note(), marked_by = null, updated_at = now()
+     where a.att_date = v_date and a.marked_by = a.employee_id and a.status in ('P', 'WFH')
+       and exists (select 1 from public.holiday_work_requests h where h.employee_id = a.employee_id and h.att_date = v_date and h.status = 'pending');
+  end if;
+  return jsonb_build_object('holiday_date', v_date, 'name', v_name);
+exception
+  when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
+end $$;
+
+create or replace function public.delete_holiday(p_date date)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  v_me   public.profiles := private.me();
+  v_name text;
+begin
+  if v_me.role <> 'hr' then raise exception 'forbidden'; end if;
+  perform private.check_rate('write', private.write_limit());
+  if p_date is null then raise exception 'invalid_input'; end if;
+  delete from public.holidays where holiday_date = p_date returning name into v_name;
+  if not found then raise exception 'invalid_input'; end if;
+  insert into public.attendance_audit (changed_by, action, att_date, old_value, new_value) values (v_me.id, 'holiday_change', p_date, v_name, null);
+  -- Today or a past day that is not a Sunday: undo what adding the holiday did (the master's ruling, 2026-12-16). Its
+  -- automatic HOL becomes the check-in's own P, else the nightly A on a past day where the job's rules hold, else no mark;
+  -- waiting holiday-work requests close. Marks a person set, an approved request's P included, stay.
+  if p_date <= private.today() and not private.is_off_day(p_date) then
+    update public.holiday_work_requests set status = 'closed', decided_by = v_me.id, decided_at = now()
+     where att_date = p_date and status = 'pending';
+    -- shortcut: a WFH check-in comes back as P (where the check-in was made is not stored); store it if HR minds
+    update public.attendance a set status = 'P', note = null, marked_by = a.employee_id, updated_at = now()
+     where a.att_date = p_date and a.status = 'HOL' and a.marked_by is null and a.note = private.auto_hol_note()
+       and exists (select 1 from public.checkins c where c.employee_id = a.employee_id and c.att_date = p_date);
+    update public.attendance a set status = 'A', note = private.auto_absent_note(), updated_at = now()
+      from public.profiles p
+     where p.id = a.employee_id and a.att_date = p_date and a.status = 'HOL' and a.marked_by is null and a.note = private.auto_hol_note()
+       and p_date between private.p_live_from() and private.today() - 1 and private.on_books(p, p_date);
+    delete from public.attendance a
+     where a.att_date = p_date and a.status = 'HOL' and a.marked_by is null and a.note = private.auto_hol_note();
+  end if;
+end $$;
+
+-- ===== Slice I: work-hours settings (docs/specs/I-work-hours.md) =====
+-- Rules by date: a day uses the row with the latest effective_from on or before it. Before the first row, js/hours.js uses its built-in rules.
+-- The ranges below are the only copy of the limits; set_work_rules raises invalid_input outside them.
+create table if not exists public.work_rules (
+  effective_from date primary key,  -- the India date the rule starts; one rule per start date
+  start_min      int not null check (start_min between 0 and 1439),
+  grace_min      int not null check (grace_min between 0 and 120),
+  full_min       int not null check (full_min between 60 and 720),
+  lunch_min      int not null check (lunch_min between 0 and 240),
+  updated_by     uuid references public.profiles(id),
+  updated_at     timestamptz not null default now()
+);
+alter table public.work_rules enable row level security;  -- no policy: RPCs only
+insert into public.work_rules (effective_from, start_min, grace_min, full_min, lunch_min)
+values ('2026-01-01', 540, 15, 480, 60) on conflict (effective_from) do nothing;
+
+-- The audit action 'rules_change' is added additively, as slice F does: the constraint keeps every action already in it.
+do $$
+declare v_def text; v_list text;
+begin
+  select pg_get_constraintdef(oid) into v_def from pg_constraint
+   where conrelid = 'public.attendance_audit'::regclass and conname = 'attendance_audit_action_check';
+  if v_def is null or v_def not like '%rules_change%' then
+    select string_agg(quote_literal(a), ', ' order by a) into v_list from (
+      select m[1] as a from regexp_matches(coalesce(v_def, ''), '''([a-z_]+)''', 'g') m
+      union select 'rules_change') s;
+    alter table public.attendance_audit drop constraint if exists attendance_audit_action_check;
+    execute 'alter table public.attendance_audit add constraint attendance_audit_action_check check (action in (' || v_list || '))';
+  end if;
+end $$;
+
+-- get_work_rules: every signed-in person reads the rules, oldest first (each screen works out the hours of each day from them).
+create or replace function public.get_work_rules()
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  perform private.me();
+  perform private.check_rate('read', private.read_limit());
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('effective_from', r.effective_from, 'start_min', r.start_min, 'grace_min', r.grace_min,
+                                        'full_min', r.full_min, 'lunch_min', r.lunch_min, 'updated_by', r.updated_by, 'updated_at', r.updated_at)
+                     order by r.effective_from)
+    from public.work_rules r
+  ), '[]');
+end $$;
+
+-- set_work_rules(p jsonb): HR only. The rule takes effect on an India date that is today or later. Saving the same date again replaces it. Audited.
+create or replace function public.set_work_rules(p jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v_me public.profiles; v_from date; v_start int; v_grace int; v_full int; v_lunch int; v_old text;
+begin
+  v_me := private.require_hr();
+  perform private.check_rate('write', private.write_limit());
+  if p is null or jsonb_typeof(p) <> 'object' then raise exception 'invalid_input'; end if;
+  -- Only YYYY-MM-DD: a date cast also reads words ('tomorrow', 'infinity') and other layouts.
+  if coalesce(p->>'effective_from', '') !~ '^\d{4}-\d{2}-\d{2}$' then raise exception 'invalid_input'; end if;
+  begin
+    v_from  := (p->>'effective_from')::date;
+    v_start := (p->>'start_min')::int;
+    v_grace := (p->>'grace_min')::int;
+    v_full  := (p->>'full_min')::int;
+    v_lunch := (p->>'lunch_min')::int;
+  exception when others then
+    raise exception 'invalid_input';
+  end;
+  if v_from is null or v_start is null or v_grace is null or v_full is null or v_lunch is null
+     or v_start not between 0 and 1439 or v_grace not between 0 and 120
+     or v_full not between 60 and 720 or v_lunch not between 0 and 240 then
+    raise exception 'invalid_input';
+  end if;
+  if v_from < private.today() then raise exception 'rules_past'; end if;
+
+  select jsonb_build_object('start_min', r.start_min, 'grace_min', r.grace_min, 'full_min', r.full_min, 'lunch_min', r.lunch_min)::text
+    into v_old from public.work_rules r where r.effective_from = v_from;
+  insert into public.work_rules (effective_from, start_min, grace_min, full_min, lunch_min, updated_by, updated_at)
+  values (v_from, v_start, v_grace, v_full, v_lunch, v_me.id, now())
+  on conflict (effective_from) do update set start_min = excluded.start_min, grace_min = excluded.grace_min,
+    full_min = excluded.full_min, lunch_min = excluded.lunch_min, updated_by = excluded.updated_by, updated_at = excluded.updated_at;
+  insert into public.attendance_audit (changed_by, action, att_date, old_value, new_value)
+  values (v_me.id, 'rules_change', v_from, v_old,
+          jsonb_build_object('start_min', v_start, 'grace_min', v_grace, 'full_min', v_full, 'lunch_min', v_lunch)::text);
+end $$;
+
+-- ===== Slice G: leave requests (docs/specs/G-leave.md) =====
+-- A person asks for leave on their own days; HR decides (the owner, 2026-12-16: not supervisors). Approving writes the leave code, as the
+-- decider, on each working day that has no mark yet; the attendance trigger writes the usual audit rows. A waiting request
+-- can be cancelled by its owner. Defaults to confirm: 7 days back to 90 ahead, at most 31 days; HL is one day and counts
+-- 0.5; CO needs the comp-off balance; no yearly limits (each request shows its "days").
+create or replace function private.leave_codes()      returns text[] language sql immutable set search_path = '' as $$ select '{CL,SL,HL,LOP,CO,EL}'::text[] $$;
+create or replace function private.leave_back_days()  returns int language sql immutable set search_path = '' as 'select 7';   -- request_leave: the first day at most this far back
+create or replace function private.leave_ahead_days() returns int language sql immutable set search_path = '' as 'select 90';  -- the last day at most this far ahead
+create or replace function private.leave_max_days()   returns int language sql immutable set search_path = '' as 'select 31';  -- calendar days in one request
+
+create table if not exists public.leave_requests (
+  id          bigint generated always as identity primary key,
+  employee_id uuid not null references public.profiles(id),
+  from_date   date not null,
+  to_date     date not null,
+  code        text not null references public.status_codes(code),
+  reason      text not null check (reason = btrim(reason) and char_length(reason) between 1 and 300),
+  status      text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'cancelled')),
+  decided_by  uuid references public.profiles(id),  -- the owner themselves for 'cancelled'
+  decided_at  timestamptz,
+  created_at  timestamptz not null default now(),
+  check (to_date >= from_date),
+  check ((status = 'pending' and decided_by is null and decided_at is null) or (status <> 'pending' and decided_by is not null and decided_at is not null))
+);
+create index if not exists leave_requests_employee_idx on public.leave_requests (employee_id, from_date);
+alter table public.leave_requests enable row level security;  -- no policy: RPCs only
+
+-- Leave days a request takes: its working days (not private.is_off_day), 0.5 each for HL.
+create or replace function private.leave_days(p_from date, p_to date, p_code text) returns numeric
+language sql stable set search_path = '' as $$
+  select count(*) * case when p_code = 'HL' then 0.5 else 1 end
+  from generate_series(0, p_to - p_from) i where not private.is_off_day(p_from + i)
+$$;
+
+-- private.comp_off_left (comp-off days left) is defined in slice O's block, with the rule for what earns.
+
+create or replace function private.leave_json(r public.leave_requests, p_me public.profiles) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object('id', r.id, 'employee_id', r.employee_id,
+    'full_name', (select p.full_name from public.profiles p where p.id = r.employee_id),
+    'code', r.code, 'from_date', r.from_date, 'to_date', r.to_date, 'days', private.leave_days(r.from_date, r.to_date, r.code),
+    'reason', r.reason, 'status', r.status,
+    'decided_by_name', (select p.full_name from public.profiles p where p.id = r.decided_by),
+    'decided_at', r.decided_at, 'created_at', r.created_at,
+    'can_decide', r.status = 'pending' and r.employee_id <> p_me.id and p_me.role = 'hr')  -- HR only (the owner, 2026-12-16)
+$$;
+
+-- p = {code, from_date, to_date 'YYYY-MM-DD', reason}. Always the caller's own leave, with at least one working day.
+-- overlap: a waiting or approved request already covers one of the days. CO: no_comp_off unless the balance covers
+-- this request and the caller's other waiting CO requests.
+create or replace function public.request_leave(p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me   public.profiles := private.me();
+  v_code text;
+  v_from date;
+  v_to   date;
+  v_r    public.leave_requests;
+begin
+  perform private.check_rate('write', private.write_limit());
+  if jsonb_typeof(p) is distinct from 'object' then raise exception 'invalid_input'; end if;
+  v_code := p ->> 'code';
+  if not coalesce(v_code = any (private.leave_codes()), false)
+     or coalesce(p ->> 'from_date', '') !~ '^\d{4}-\d{2}-\d{2}$' or coalesce(p ->> 'to_date', '') !~ '^\d{4}-\d{2}-\d{2}$'
+     or not private.plain(p ->> 'reason') then
+    raise exception 'invalid_input';
+  end if;
+  v_from := (p ->> 'from_date')::date;
+  v_to := (p ->> 'to_date')::date;
+  if v_to < v_from or v_to - v_from >= private.leave_max_days() or (v_code = 'HL' and v_to <> v_from)
+     or v_from < private.today() - private.leave_back_days() or v_to > private.today() + private.leave_ahead_days()
+     or private.leave_days(v_from, v_to, v_code) = 0 or extract(year from v_from) <> extract(year from v_to) then  -- one leave year
+    raise exception 'invalid_input';
+  end if;
+  if not exists (select 1 from public.status_codes where code = v_code and active) then raise exception 'unknown_code'; end if;
+  if v_code = 'EL' and not private.el_eligible(v_me.worker_type, v_me.role) then raise exception 'el_not_allowed'; end if;
+  if v_code = 'EL' and v_from < private.el_unlocks_on(v_me.doj) then raise exception 'el_locked'; end if;
+  perform 1 from public.profiles where id = v_me.id for update;  -- one request at a time per person, so the checks below cannot race
+  if exists (select 1 from public.leave_requests r where r.employee_id = v_me.id and r.status in ('pending', 'approved')
+             and r.from_date <= v_to and r.to_date >= v_from) then
+    raise exception 'overlap';
+  end if;
+  if v_code = 'CO' and private.comp_off_left(v_me.id) < private.leave_days(v_from, v_to, v_code) + coalesce((
+       select sum(private.leave_days(r.from_date, r.to_date, r.code)) from public.leave_requests r
+        where r.employee_id = v_me.id and r.status = 'pending' and r.code = 'CO'), 0) then
+    raise exception 'no_comp_off';
+  end if;
+  -- Slice P: CL (HL is 0.5 of it), SL and EL need the year's balance to cover this request and the caller's other waiting ones.
+  if v_code in ('CL', 'HL', 'SL', 'EL') and (private.leave_balance(v_me, extract(year from v_from)::int)
+       -> case v_code when 'HL' then 'cl' else lower(v_code) end ->> 'balance')::numeric
+     < private.leave_days(v_from, v_to, v_code) + coalesce((
+       select sum(private.leave_days(r.from_date, r.to_date, r.code)) from public.leave_requests r
+        where r.employee_id = v_me.id and r.status = 'pending' and extract(year from r.from_date) = extract(year from v_from)
+          and case r.code when 'HL' then 'CL' else r.code end = case v_code when 'HL' then 'CL' else v_code end), 0) then
+    raise exception 'no_balance';
+  end if;
+  insert into public.leave_requests (employee_id, from_date, to_date, code, reason)
+  values (v_me.id, v_from, v_to, v_code, btrim(p ->> 'reason'))
+  returning * into v_r;
+  return private.leave_json(v_r, v_me);
+exception
+  when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
+end $$;
+
+-- HR all; everyone else, supervisors too, their own (HR decides them). p_status: pending, approved, rejected,
+-- cancelled or all. Newest first, at most private.max_page().
+create or replace function public.get_leave_requests(p_status text default 'pending')
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_me public.profiles := private.me();
+begin
+  perform private.check_rate('read', private.read_limit());
+  if p_status is null or p_status not in ('pending', 'approved', 'rejected', 'cancelled', 'all') then raise exception 'invalid_input'; end if;
+  return coalesce((
+    select jsonb_agg(private.leave_json(r, v_me) order by r.id desc)
+    from public.leave_requests r
+    where r.id in (select q.id from public.leave_requests q
+                   where (p_status = 'all' or q.status = p_status) and (v_me.role = 'hr' or q.employee_id = v_me.id)
+                   order by q.id desc limit private.max_page())
+  ), '[]');
+end $$;
+
+-- HR only (the owner, 2026-12-16: a supervisor gets forbidden); nobody for themselves. Approving needs an active person and code and
+-- writes the code on each working day that has no mark; off days and marked days come back in skipped, as {date, why}.
+-- CO: no_comp_off, and nothing changes, unless the balance covers the days written. Returns the request plus written and skipped.
+create or replace function public.decide_leave(p_id bigint, p_approve boolean)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me      public.profiles := private.me();
+  v_r       public.leave_requests;
+  v_days    date[] := '{}';
+  v_skipped jsonb := '[]';
+  v_written int := 0;
+  d         date;
+begin
+  if v_me.role <> 'hr' then raise exception 'forbidden'; end if;
+  perform private.check_rate('write', private.write_limit());
+  select * into v_r from public.leave_requests where id = p_id for update;
+  if not found or p_approve is null then raise exception 'invalid_input'; end if;
+  if v_r.employee_id = v_me.id then raise exception 'forbidden'; end if;
+  if v_r.status <> 'pending' then raise exception 'already_decided'; end if;
+  if p_approve then
+    if not exists (select 1 from public.profiles where id = v_r.employee_id and active) then raise exception 'invalid_input'; end if;
+    if not exists (select 1 from public.status_codes where code = v_r.code and active) then raise exception 'unknown_code'; end if;
+    if v_r.code = 'EL' and not exists (select 1 from public.profiles e where e.id = v_r.employee_id and private.el_eligible(e.worker_type, e.role)) then
+      raise exception 'el_not_allowed';
+    end if;
+    perform 1 from public.profiles where id = v_r.employee_id for update;  -- the same per-person lock as request_leave
+    for d in select v_r.from_date + i from generate_series(0, v_r.to_date - v_r.from_date) i loop
+      if private.is_off_day(d) then
+        v_skipped := v_skipped || jsonb_build_object('date', d, 'why', 'off_day');
+      elsif exists (select 1 from public.attendance a where a.employee_id = v_r.employee_id and a.att_date = d and not private.is_auto_absent(a.status, a.note, a.marked_by)) then
+        v_skipped := v_skipped || jsonb_build_object('date', d, 'why', 'marked');
+      else
+        v_days := v_days || d;
+      end if;
+    end loop;
+    if v_r.code = 'CO' and private.comp_off_left(v_r.employee_id) < cardinality(v_days) then raise exception 'no_comp_off'; end if;
+    insert into public.attendance (employee_id, att_date, status, marked_by)
+    select v_r.employee_id, x, v_r.code, v_me.id from unnest(v_days) x
+    on conflict (employee_id, att_date) do update set status = excluded.status, note = null, marked_by = excluded.marked_by, updated_at = now()
+      where private.is_auto_absent(public.attendance.status, public.attendance.note, public.attendance.marked_by);  -- only an automatic A (the skip above)
+    get diagnostics v_written = row_count;
+  end if;
+  update public.leave_requests set status = case when p_approve then 'approved' else 'rejected' end,
+    decided_by = v_me.id, decided_at = now() where id = v_r.id returning * into v_r;
+  return private.leave_json(v_r, v_me) || jsonb_build_object('written', v_written, 'skipped', v_skipped);
+exception
+  when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
+end $$;
+
+-- The owner withdraws a waiting request. Nothing was written for it, so nothing is removed.
+create or replace function public.cancel_leave(p_id bigint)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me public.profiles := private.me();
+  v_r  public.leave_requests;
+begin
+  perform private.check_rate('write', private.write_limit());
+  select * into v_r from public.leave_requests where id = p_id for update;
+  if not found then raise exception 'invalid_input'; end if;
+  if v_r.employee_id <> v_me.id then raise exception 'forbidden'; end if;
+  if v_r.status <> 'pending' then raise exception 'already_decided'; end if;
+  update public.leave_requests set status = 'cancelled', decided_by = v_me.id, decided_at = now() where id = v_r.id returning * into v_r;
+  return private.leave_json(v_r, v_me);
+end $$;
+
+-- ===== Slice P (Thursday): date of leaving =====
+-- HR sets it through upsert_employee / import (audited there as profile_change). It deactivates nobody; HR still does that.
+alter table public.profiles add column if not exists date_of_leaving date;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.profiles'::regclass and conname = 'profiles_leaving_after_doj') then
+    alter table public.profiles add constraint profiles_leaving_after_doj check (date_of_leaving >= doj);
+  end if;
+end $$;
+
+-- ===== Slice H: import employees from Excel (docs/specs/H-import.md) =====
+-- p = [{row, emp_code, full_name, email, department, phone, doj, wfh_eligible, worker_type}], 1 to private.max_rows() rows. Rows match
+-- people by emp_code; a new code creates a person. A blank cell (missing, null or '') keeps the value. Role, team and active
+-- are never changed here, and an email change is refused (it would unlink the Google sign-in). One transaction and one
+-- write: the first bad row stops it with invalid_input or duplicate, detail 'row <n>'. Returns {created, updated, unchanged}.
+create or replace function public.import_employees(p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me      public.profiles := private.require_hr();
+  v_row     jsonb;
+  v_n       text;
+  v_q       jsonb;
+  v_was     jsonb;
+  v_now     jsonb;
+  v_codes   text[] := '{}';
+  v_emails  text[] := '{}';
+  v_created int := 0;
+  v_updated int := 0;
+  v_same    int := 0;
+begin
+  perform private.check_rate('write', private.write_limit());
+  if jsonb_typeof(p) is distinct from 'array' or jsonb_array_length(p) = 0 then raise exception 'invalid_input'; end if;
+  if jsonb_array_length(p) > private.max_rows() then raise exception 'too_many_rows'; end if;
+  for v_row in select value from jsonb_array_elements(p) loop
+    v_n := coalesce(v_row ->> 'row', '?');
+    begin
+      if jsonb_typeof(v_row) is distinct from 'object' then raise exception 'invalid_input'; end if;
+      select coalesce(jsonb_object_agg(key, value), '{}') into v_q from jsonb_each(v_row)
+       where key in ('emp_code', 'full_name', 'email', 'department', 'phone', 'doj', 'wfh_eligible', 'worker_type')
+         and jsonb_typeof(value) <> 'null' and btrim(value #>> '{}') <> '';
+      if (v_q ->> 'full_name') ~ '^[=+@-]' or (v_q ->> 'department') ~ '^[=+@-]' then raise exception 'invalid_input'; end if;  -- formula-looking
+      if v_q ? 'worker_type' then v_q := v_q || jsonb_build_object('worker_type', lower(btrim(v_q ->> 'worker_type'))); end if;  -- Staff or Labour, any case
+      if btrim(v_q ->> 'emp_code') = any (v_codes) or lower(btrim(v_q ->> 'email')) = any (v_emails) then raise exception 'duplicate'; end if;
+      v_codes := v_codes || btrim(v_q ->> 'emp_code');
+      v_emails := v_emails || lower(btrim(v_q ->> 'email'));
+      select to_jsonb(x) - 'user_id' - 'created_at' into v_was from public.profiles x where x.emp_code = btrim(v_q ->> 'emp_code');
+      if v_was is not null then
+        if v_q ? 'email' and lower(btrim(v_q ->> 'email')) <> v_was ->> 'email' then raise exception 'invalid_input'; end if;
+        v_q := (v_q - 'email' - 'emp_code') || jsonb_build_object('id', v_was ->> 'id');
+      end if;
+      v_now := private.save_profile(v_q, v_me);
+    exception
+      when unique_violation then raise exception 'duplicate' using detail = 'row ' || v_n;
+      when integrity_constraint_violation or data_exception then raise exception 'invalid_input' using detail = 'row ' || v_n;
+      when raise_exception then raise exception '%', sqlerrm using detail = 'row ' || v_n;
+    end;
+    if v_was is null then v_created := v_created + 1;
+    elsif v_now is distinct from v_was then v_updated := v_updated + 1;
+    else v_same := v_same + 1;
+    end if;
+  end loop;
+  return jsonb_build_object('created', v_created, 'updated', v_updated, 'unchanged', v_same);
+end $$;
+
+-- ===== Slice N: HR's full export =====
+-- The audit action export_all, added the same additive way as slice F's actions.
+do $$
+declare v_def text; v_list text;
+begin
+  select pg_get_constraintdef(oid) into v_def from pg_constraint
+   where conrelid = 'public.attendance_audit'::regclass and conname = 'attendance_audit_action_check';
+  if v_def is null or v_def not like '%''export_all''%' then
+    select string_agg(quote_literal(a), ', ' order by a) into v_list from (
+      select m[1] as a from regexp_matches(coalesce(v_def, ''), '''([a-z_]+)''', 'g') m union select 'export_all') s;
+    alter table public.attendance_audit drop constraint if exists attendance_audit_action_check;
+    execute 'alter table public.attendance_audit add constraint attendance_audit_action_check check (action in (' || v_list || '))';
+  end if;
+end $$;
+
+-- Every public table, as {table: [rows]}, for HR's one-workbook download; profiles without the Google link (user_id).
+-- Read budget; audit export_all with the row counts. A new table must be added here (tests/db/import_export.test.js checks).
+-- shortcut: one reply holds everything (fine for ~120 people and a few years); page it by table if the reply passes ~20 MB.
+create or replace function public.export_all()
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me  public.profiles := private.require_hr();
+  v_out jsonb;
+begin
+  perform private.check_rate('read', private.read_limit());
+  select jsonb_build_object(
+    'profiles',            (select coalesce(jsonb_agg(to_jsonb(x) - 'user_id' order by x.emp_code), '[]') from public.profiles x),
+    'status_codes',        (select coalesce(jsonb_agg(to_jsonb(x) order by x.sort, x.code), '[]') from public.status_codes x),
+    'attendance',          (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.attendance x),
+    'checkins',            (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.checkins x),
+    'zones',               (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.zones x),
+    'correction_requests', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.correction_requests x),
+    'holidays',            (select coalesce(jsonb_agg(to_jsonb(x) order by x.holiday_date), '[]') from public.holidays x),
+    'work_rules',          (select coalesce(jsonb_agg(to_jsonb(x) order by x.effective_from), '[]') from public.work_rules x),
+    'leave_requests',      (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.leave_requests x),
+    'overtime_requests',   (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.overtime_requests x),
+    'od_requests',         (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.od_requests x),
+    'leave_adjustments',   (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.leave_adjustments x),
+    'permission_requests', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.permission_requests x),
+    'policies',            (select coalesce(jsonb_agg(to_jsonb(x) order by x.key), '[]') from public.policies x),
+    'holiday_work_requests', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.holiday_work_requests x),
+    'attendance_audit',    (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.attendance_audit x)
+  ) into v_out;
+  insert into public.attendance_audit (changed_by, action, new_value)
+  values (v_me.id, 'export_all', (select jsonb_object_agg(key, jsonb_array_length(value)) from jsonb_each(v_out))::text);
+  return v_out;
+end $$;
+
+-- ===== Slice O: worker type, the comp-off rule, overtime, OD requests, the 18:00 automatic check-out =====
+-- The owner's rules, docs/orders/2026-12-17.md. No O spec exists: CONTRACT marks this interface as proposed by backend.
+create or replace function private.ot_day_min()   returns int language sql immutable set search_path = '' as 'select 480';   -- approved overtime minutes that earn a labourer 1 comp-off day
+create or replace function private.auto_out_min() returns int language sql immutable set search_path = '' as 'select 1080';  -- 18:00 India: the automatic check-out
+
+-- 'labour' or 'staff'; HR sets it in People or the import (audited there as profile_change).
+alter table public.profiles add column if not exists worker_type text not null default 'staff';
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.profiles'::regclass and conname = 'profiles_worker_type_check') then
+    alter table public.profiles add constraint profiles_worker_type_check check (worker_type in ('labour', 'staff'));
+  end if;
+end $$;
+
+create table if not exists public.overtime_requests (
+  id          bigint generated always as identity primary key,
+  employee_id uuid not null references public.profiles(id),
+  att_date    date not null,
+  from_min    int not null check (from_min between 0 and 1439),  -- India minutes after midnight, one day (no overnight entry)
+  to_min      int not null check (to_min between 1 and 1440),
+  note        text not null check (note = btrim(note) and char_length(note) between 1 and 300),
+  status      text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'cancelled')),
+  decided_by  uuid references public.profiles(id),
+  decided_at  timestamptz,
+  created_at  timestamptz not null default now(),
+  check (to_min > from_min),
+  check ((status = 'pending') = (decided_at is null))
+);
+create index if not exists overtime_requests_employee_idx on public.overtime_requests (employee_id, att_date);
+alter table public.overtime_requests enable row level security;
+
+create table if not exists public.od_requests (
+  id           bigint generated always as identity primary key,
+  employee_id  uuid not null references public.profiles(id),
+  att_date     date not null,
+  place        text not null check (place = btrim(place) and char_length(place) between 1 and 100),
+  reason       text not null check (reason = btrim(reason) and char_length(reason) between 1 and 300),
+  status       text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'cancelled')),
+  requested_by uuid not null references public.profiles(id),
+  decided_by   uuid references public.profiles(id),
+  decided_at   timestamptz,
+  created_at   timestamptz not null default now(),
+  check ((status = 'pending') = (decided_at is null))
+);
+create index if not exists od_requests_employee_idx on public.od_requests (employee_id, att_date);
+alter table public.od_requests enable row level security;
+
+-- A worked day (a mark with present_value > 0) earns 1 comp-off day when it is a company holiday (everyone, a Sunday too),
+-- or a Sunday: for everyone before private.sunday_rule_from(), from then for labourers only.
+create or replace function private.earns_day(p_day date, p_worker text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.holidays h where h.holiday_date = p_day)
+      or (extract(isodow from p_day) = 7 and (p_day < private.sunday_rule_from() or p_worker = 'labour'))
+$$;
+
+-- Comp-off earned, all time (it never expires): the worked days that earn (private.earns_day); and for a labourer one day per
+-- private.ot_day_min() minutes of approved overtime, summed over all time; plus HR's CO adjustments (slice P; plpgsql, as
+-- leave_adjustments is created further down).
+create or replace function private.comp_off_earned(p_employee uuid) returns numeric
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  return (with w as (select x.worker_type from public.profiles x where x.id = p_employee),
+  m as (select a.att_date from public.attendance a join public.status_codes s on s.code = a.status
+         where a.employee_id = p_employee and s.present_value > 0 and private.earns_day(a.att_date, (select worker_type from w)))
+  select (select count(*) from m)
+       + case when (select worker_type from w) = 'labour'
+              then floor(coalesce((select sum(o.to_min - o.from_min) from public.overtime_requests o
+                                    where o.employee_id = p_employee and o.status = 'approved'), 0)::numeric / private.ot_day_min())
+              else 0 end)
+       + coalesce((select sum(x.days) from public.leave_adjustments x where x.employee_id = p_employee and x.code = 'CO'), 0);
+end $$;
+
+create or replace function private.comp_off_used(p_employee uuid) returns numeric
+language sql stable security definer set search_path = '' as $$
+  select count(*)::numeric from public.attendance a join public.status_codes s on s.code = a.status
+   where a.employee_id = p_employee and s.is_comp_off
+$$;
+
+create or replace function private.comp_off_left(p_employee uuid) returns numeric
+language sql stable security definer set search_path = '' as $$
+  select private.comp_off_earned(p_employee) - private.comp_off_used(p_employee)
+$$;
+
+-- Team requests (overtime, OD): HR decides for anyone; a supervisor for their team while the day is at most
+-- private.sup_days() back (date_locked); nobody for themselves (forbidden).
+create or replace function private.team_can_decide(p_me public.profiles, p_emp uuid, p_day date) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select p_emp <> p_me.id and (p_me.role = 'hr' or (p_me.role = 'supervisor' and p_day >= private.today() - private.sup_days()
+     and exists (select 1 from public.profiles t where t.id = p_emp and t.supervisor_id = p_me.id)))
+$$;
+
+create or replace function private.check_team_decider(p_me public.profiles, p_emp uuid, p_day date) returns void
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if p_emp = p_me.id then raise exception 'forbidden'; end if;
+  if p_me.role = 'hr' then return; end if;
+  if p_me.role <> 'supervisor' or not exists (select 1 from public.profiles t where t.id = p_emp and t.supervisor_id = p_me.id) then
+    raise exception 'forbidden';
+  end if;
+  if p_day < private.today() - private.sup_days() then raise exception 'date_locked'; end if;
+end $$;
+
+create or replace function private.hhmm(p_min int) returns text language sql immutable set search_path = '' as $$
+  select lpad((p_min / 60)::text, 2, '0') || ':' || lpad((p_min % 60)::text, 2, '0')
+$$;
+
+create or replace function private.overtime_json(r public.overtime_requests, p_me public.profiles) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object('id', r.id, 'employee_id', r.employee_id, 'full_name', p.full_name,
+    'att_date', r.att_date, 'from', private.hhmm(r.from_min), 'to', private.hhmm(r.to_min), 'minutes', r.to_min - r.from_min,
+    'note', r.note, 'status', r.status,
+    'decided_by_name', (select d.full_name from public.profiles d where d.id = r.decided_by),
+    'decided_at', r.decided_at, 'created_at', r.created_at,
+    'check_in', c.check_in, 'check_out', c.check_out, 'auto_out', c.auto_out,  -- the day's times, read live (T-117)
+    'can_decide', r.status = 'pending' and private.team_can_decide(p_me, r.employee_id, r.att_date))
+  from public.profiles p left join public.checkins c on c.employee_id = r.employee_id and c.att_date = r.att_date
+  where p.id = r.employee_id
+$$;
+
+-- Overtime is backed by the day's check-in (T-117; the master's rule, 2026-12-16, from the owner's policy: "At 6:00 PM, anyone
+-- still checked in is checked out automatically. Labourers can ask for work after that as overtime."). Not on a Sunday or
+-- company holiday (off_day); labourers only (forbidden); a check-in that day, from private.auto_out_min() and not before the
+-- check-in, to the check-out, or to 23:59 after the 18:00 automatic one or with none yet (overtime_outside). A zone-exit
+-- automatic check-out is stamped when the person left the site, so it caps the entry like their own (T-132).
+-- request_overtime and decide_overtime (approving) both call it.
+create or replace function private.check_overtime(p_emp uuid, p_day date, p_from int, p_to int) returns void
+language plpgsql stable set search_path = '' as $$
+declare
+  v_c   public.checkins;
+  v_in  int;
+  v_out int;
+begin
+  if private.is_off_day(p_day) then raise exception 'off_day'; end if;
+  if (select worker_type from public.profiles where id = p_emp) is distinct from 'labour' then raise exception 'forbidden'; end if;
+  select * into v_c from public.checkins where employee_id = p_emp and att_date = p_day;
+  if v_c.check_in is null then raise exception 'overtime_outside'; end if;
+  v_in := extract(hour from v_c.check_in at time zone private.tz()) * 60 + extract(minute from v_c.check_in at time zone private.tz());
+  v_out := extract(hour from v_c.check_out at time zone private.tz()) * 60 + extract(minute from v_c.check_out at time zone private.tz());
+  if p_from < greatest(private.auto_out_min(), v_in)
+     or (v_c.check_out is not null and not (v_c.auto_out and v_out = private.auto_out_min()) and p_to > v_out) then
+    raise exception 'overtime_outside';
+  end if;
+end $$;
+
+-- p = {att_date 'YYYY-MM-DD', from 'HH:MM', to 'HH:MM', note}: the caller's own extra time on one day, India times, to after
+-- from, from today back to private.corr_days() days and not ahead of now. One waiting or approved entry per day (overlap).
+create or replace function public.request_overtime(p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me   public.profiles := private.me();
+  v_now  timestamp := now() at time zone private.tz();
+  v_day  date;
+  v_from int;
+  v_to   int;
+  v_r    public.overtime_requests;
+begin
+  perform private.check_rate('write', private.write_limit());
+  if jsonb_typeof(p) is distinct from 'object' or coalesce(p ->> 'att_date', '') !~ '^\d{4}-\d{2}-\d{2}$'
+     or coalesce(p ->> 'from', '') !~ '^([01]\d|2[0-3]):[0-5]\d$' or coalesce(p ->> 'to', '') !~ '^([01]\d|2[0-3]):[0-5]\d$'
+     or not private.plain(p ->> 'note') then
+    raise exception 'invalid_input';
+  end if;
+  v_day := (p ->> 'att_date')::date;
+  v_from := split_part(p ->> 'from', ':', 1)::int * 60 + split_part(p ->> 'from', ':', 2)::int;
+  v_to := split_part(p ->> 'to', ':', 1)::int * 60 + split_part(p ->> 'to', ':', 2)::int;
+  if v_to <= v_from or v_day > private.today() or v_day < private.today() - private.corr_days()
+     or (v_day = private.today() and v_to > extract(hour from v_now) * 60 + extract(minute from v_now)) then
+    raise exception 'invalid_input';
+  end if;
+  perform private.check_overtime(v_me.id, v_day, v_from, v_to);
+  perform 1 from public.profiles where id = v_me.id for update;  -- one request at a time per person, so the check below cannot race
+  if exists (select 1 from public.overtime_requests r where r.employee_id = v_me.id and r.att_date = v_day
+             and r.status in ('pending', 'approved')) then
+    raise exception 'overlap';
+  end if;
+  insert into public.overtime_requests (employee_id, att_date, from_min, to_min, note)
+  values (v_me.id, v_day, v_from, v_to, btrim(p ->> 'note')) returning * into v_r;
+  return private.overtime_json(v_r, v_me);
+exception
+  when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
+end $$;
+
+-- Own entries; a supervisor also their team's; HR all. p_status: pending, approved, rejected, cancelled or all. Newest first.
+create or replace function public.get_overtime(p_status text default 'pending')
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_me public.profiles := private.me();
+begin
+  perform private.check_rate('read', private.read_limit());
+  if p_status is null or p_status not in ('pending', 'approved', 'rejected', 'cancelled', 'all') then raise exception 'invalid_input'; end if;
+  return coalesce((
+    select jsonb_agg(private.overtime_json(r, v_me) order by r.id desc)
+    from public.overtime_requests r
+    where r.id in (select q.id from public.overtime_requests q
+                   where (p_status = 'all' or q.status = p_status) and private.can_see(q.employee_id)
+                   order by q.id desc limit private.max_page())
+  ), '[]');
+end $$;
+
+-- Approved minutes count towards a labourer's comp-off (private.comp_off_earned). Approving needs an active person.
+create or replace function public.decide_overtime(p_id bigint, p_approve boolean)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me public.profiles := private.me();
+  v_r  public.overtime_requests;
+begin
+  if v_me.role not in ('hr', 'supervisor') then raise exception 'forbidden'; end if;
+  perform private.check_rate('write', private.write_limit());
+  select * into v_r from public.overtime_requests where id = p_id for update;
+  if not found or p_approve is null then raise exception 'invalid_input'; end if;
+  perform private.check_team_decider(v_me, v_r.employee_id, v_r.att_date);
+  if v_r.status <> 'pending' then raise exception 'already_decided'; end if;
+  if p_approve and not exists (select 1 from public.profiles where id = v_r.employee_id and active) then raise exception 'invalid_input'; end if;
+  if p_approve then perform private.check_overtime(v_r.employee_id, v_r.att_date, v_r.from_min, v_r.to_min); end if;  -- again: times can change
+  update public.overtime_requests set status = case when p_approve then 'approved' else 'rejected' end,
+    decided_by = v_me.id, decided_at = now() where id = v_r.id returning * into v_r;
+  return private.overtime_json(v_r, v_me);
+end $$;
+
+create or replace function public.cancel_overtime(p_id bigint)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me public.profiles := private.me();
+  v_r  public.overtime_requests;
+begin
+  perform private.check_rate('write', private.write_limit());
+  select * into v_r from public.overtime_requests where id = p_id for update;
+  if not found then raise exception 'invalid_input'; end if;
+  if v_r.employee_id <> v_me.id then raise exception 'forbidden'; end if;
+  if v_r.status <> 'pending' then raise exception 'already_decided'; end if;
+  update public.overtime_requests set status = 'cancelled', decided_by = v_me.id, decided_at = now() where id = v_r.id returning * into v_r;
+  return private.overtime_json(v_r, v_me);
+end $$;
+
+-- An approved OD request: that day check-in skips the zone check and ping_location never checks out (they are at a site).
+create or replace function private.on_od(p_emp uuid, p_day date) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.od_requests r where r.employee_id = p_emp and r.att_date = p_day and r.status = 'approved')
+$$;
+
+create or replace function private.od_json(r public.od_requests, p_me public.profiles) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object('id', r.id, 'employee_id', r.employee_id,
+    'full_name', (select p.full_name from public.profiles p where p.id = r.employee_id),
+    'att_date', r.att_date, 'place', r.place, 'reason', r.reason, 'status', r.status,
+    'requested_by_name', (select p.full_name from public.profiles p where p.id = r.requested_by),
+    'decided_by_name', (select p.full_name from public.profiles p where p.id = r.decided_by),
+    'decided_at', r.decided_at, 'created_at', r.created_at,
+    'can_decide', r.status = 'pending' and private.team_can_decide(p_me, r.employee_id, r.att_date))
+$$;
+
+-- p = {employee_id (left out: the caller), att_date, place, reason}: for oneself, or a supervisor for their team. The day is
+-- today back to private.sup_days() days, up to private.leave_ahead_days() ahead; the person is active. One waiting or
+-- approved request per person and day (overlap).
+create or replace function public.request_od(p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me  public.profiles := private.me();
+  v_emp uuid;
+  v_day date;
+  v_r   public.od_requests;
+begin
+  perform private.check_rate('write', private.write_limit());
+  if jsonb_typeof(p) is distinct from 'object' or coalesce(p ->> 'att_date', '') !~ '^\d{4}-\d{2}-\d{2}$'
+     or not private.plain(p ->> 'place') or not private.plain(p ->> 'reason') then
+    raise exception 'invalid_input';
+  end if;
+  v_emp := coalesce((p ->> 'employee_id')::uuid, v_me.id);
+  if v_emp <> v_me.id and not (v_me.role = 'supervisor'
+     and exists (select 1 from public.profiles t where t.id = v_emp and t.supervisor_id = v_me.id)) then
+    raise exception 'forbidden';
+  end if;
+  if not exists (select 1 from public.profiles where id = v_emp and active) then raise exception 'invalid_input'; end if;
+  v_day := (p ->> 'att_date')::date;
+  if v_day < private.today() - private.sup_days() or v_day > private.today() + private.leave_ahead_days() then
+    raise exception 'invalid_input';
+  end if;
+  if private.is_off_day(v_day) then raise exception 'off_day'; end if;  -- no OD on a Sunday or company holiday (the owner, 2026-12-16)
+  perform 1 from public.profiles where id = v_emp for update;  -- one request at a time per person
+  if exists (select 1 from public.od_requests r where r.employee_id = v_emp and r.att_date = v_day and r.status in ('pending', 'approved')) then
+    raise exception 'overlap';
+  end if;
+  insert into public.od_requests (employee_id, att_date, place, reason, requested_by)
+  values (v_emp, v_day, btrim(p ->> 'place'), btrim(p ->> 'reason'), v_me.id) returning * into v_r;
+  return private.od_json(v_r, v_me);
+exception
+  when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
+end $$;
+
+-- Requests for or by the caller; a supervisor also their team's; HR all. Newest first.
+create or replace function public.get_od_requests(p_status text default 'pending')
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_me public.profiles := private.me();
+begin
+  perform private.check_rate('read', private.read_limit());
+  if p_status is null or p_status not in ('pending', 'approved', 'rejected', 'cancelled', 'all') then raise exception 'invalid_input'; end if;
+  return coalesce((
+    select jsonb_agg(private.od_json(r, v_me) order by r.id desc)
+    from public.od_requests r
+    where r.id in (select q.id from public.od_requests q
+                   where (p_status = 'all' or q.status = p_status) and (private.can_see(q.employee_id) or q.requested_by = v_me.id)
+                   order by q.id desc limit private.max_page())
+  ), '[]');
+end $$;
+
+-- Approving writes OD on the day when it is empty or P (marked_by the decider, audited by the attendance trigger); any other
+-- mark is day_marked and nothing changes. Approving needs an active person.
+create or replace function public.decide_od(p_id bigint, p_approve boolean)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me  public.profiles := private.me();
+  v_r   public.od_requests;
+  v_old text;
+begin
+  if v_me.role not in ('hr', 'supervisor') then raise exception 'forbidden'; end if;
+  perform private.check_rate('write', private.write_limit());
+  select * into v_r from public.od_requests where id = p_id for update;
+  if not found or p_approve is null then raise exception 'invalid_input'; end if;
+  perform private.check_team_decider(v_me, v_r.employee_id, v_r.att_date);
+  if v_r.status <> 'pending' then raise exception 'already_decided'; end if;
+  if p_approve then
+    if not exists (select 1 from public.profiles where id = v_r.employee_id and active) then raise exception 'invalid_input'; end if;
+    select case when private.is_auto_absent(a.status, a.note, a.marked_by) then null else a.status end into v_old  -- an automatic A counts as empty
+      from public.attendance a where a.employee_id = v_r.employee_id and a.att_date = v_r.att_date for update;
+    if private.is_off_day(v_r.att_date) then raise exception 'off_day'; end if;  -- the day became a holiday after the request
+    if v_old is not null and v_old not in ('P', 'OD') then raise exception 'day_marked'; end if;
+    insert into public.attendance (employee_id, att_date, status, marked_by) values (v_r.employee_id, v_r.att_date, 'OD', v_me.id)
+    on conflict (employee_id, att_date) do update set status = 'OD', marked_by = excluded.marked_by, updated_at = now(),
+      note = case when private.is_auto_absent(public.attendance.status, public.attendance.note, public.attendance.marked_by) then null else public.attendance.note end
+     where public.attendance.status <> 'OD';
+  end if;
+  update public.od_requests set status = case when p_approve then 'approved' else 'rejected' end,
+    decided_by = v_me.id, decided_at = now() where id = v_r.id returning * into v_r;
+  return private.od_json(v_r, v_me);
+end $$;
+
+-- The person it is for, or whoever asked, withdraws a waiting request. Nothing was written for it.
+create or replace function public.cancel_od(p_id bigint)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me public.profiles := private.me();
+  v_r  public.od_requests;
+begin
+  perform private.check_rate('write', private.write_limit());
+  select * into v_r from public.od_requests where id = p_id for update;
+  if not found then raise exception 'invalid_input'; end if;
+  if v_me.id not in (v_r.employee_id, v_r.requested_by) then raise exception 'forbidden'; end if;
+  if v_r.status <> 'pending' then raise exception 'already_decided'; end if;
+  update public.od_requests set status = 'cancelled', decided_by = v_me.id, decided_at = now() where id = v_r.id returning * into v_r;
+  return private.od_json(v_r, v_me);
+end $$;
+
+-- At private.auto_out_min() India time pg_cron checks out everyone still checked in today, stamped then (a running lunch ends
+-- then too), auto_out = true. Work after that is entered as overtime. A day opened after that time is left alone.
+-- Returns how many rows it closed.
+create or replace function private.auto_checkout() returns int
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_at timestamptz := (private.today() + make_interval(mins => private.auto_out_min())) at time zone private.tz();
+  v_n  int;
+begin
+  update public.checkins c set
+    lunch_end = case when c.lunch_start is not null and c.lunch_end is null then greatest(v_at, c.lunch_start) else c.lunch_end end,
+    check_out = greatest(v_at, c.lunch_start, c.lunch_end),
+    auto_out  = true
+  where c.att_date = private.today() and c.check_out is null and c.check_in <= v_at;
+  get diagnostics v_n = row_count;
+  return v_n;
+end $$;
+
+-- pg_cron runs the job daily at 12:30 UTC (18:00 India). Supabase: enable the pg_cron extension, then re-run this file.
+-- Without pg_cron (tests, a fresh project) nothing is scheduled. cron.schedule with the same name replaces the job.
+do $$
+begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    perform cron.schedule('auto-checkout', '30 12 * * *', 'select private.auto_checkout()');
+  end if;
+end $$;
+
 -- ===========================================================================
+-- ===== Slice P (Friday): leave balances, EL and HR adjustments =====
+-- The owner's rules, docs/orders/2026-12-17.md. The leave year is the calendar year, with no carry-forward. A balance is
+-- allowance + HR adjustments - days marked that year (HL is 0.5 CL), computed from the marks and never stored.
+-- Comp-off stays all-time (get_comp_off). HR may mark beyond a balance; an employee's own request may not (no_balance).
+
+insert into public.status_codes (code, label, present_value, is_comp_off, sort) values ('EL', 'Earned leave', 0, false, 85)
+on conflict (code) do nothing;
+
+-- The audit action leave_adjust, added the same additive way as slice F's actions.
+do $$
+declare v_def text; v_list text;
+begin
+  select pg_get_constraintdef(oid) into v_def from pg_constraint
+   where conrelid = 'public.attendance_audit'::regclass and conname = 'attendance_audit_action_check';
+  if v_def is null or v_def not like '%''leave_adjust''%' then
+    select string_agg(quote_literal(a), ', ' order by a) into v_list from (
+      select m[1] as a from regexp_matches(coalesce(v_def, ''), '''([a-z_]+)''', 'g') m union select 'leave_adjust') s;
+    alter table public.attendance_audit drop constraint if exists attendance_audit_action_check;
+    execute 'alter table public.attendance_audit add constraint attendance_audit_action_check check (action in (' || v_list || '))';
+  end if;
+end $$;
+
+-- HR's additions (+) and removals (-) to a person's CL, SL or EL for one leave year, or to their comp-off (CO, all-time).
+create table if not exists public.leave_adjustments (
+  id          bigint generated always as identity primary key,
+  employee_id uuid not null references public.profiles(id),
+  leave_year  int not null check (leave_year between 2020 and 2100),
+  code        text not null check (code in ('CL', 'SL', 'EL', 'CO')),
+  days        numeric not null check (days <> 0 and abs(days) <= 31 and days * 2 = trunc(days * 2)),  -- steps of 0.5
+  reason      text not null check (reason = btrim(reason) and char_length(reason) between 1 and 300),
+  created_by  uuid not null references public.profiles(id),
+  created_at  timestamptz not null default now()
+);
+create index if not exists leave_adjustments_employee_idx on public.leave_adjustments (employee_id, leave_year);
+alter table public.leave_adjustments enable row level security;  -- no policy: RPCs only
+
+-- CL (12) or SL (9) for a leave year. A joiner whose doj is in that year and on or after private.p_live_from() gets CL 1
+-- and SL 0.75 per counted month (the joining month counts when doj is the 1st to 3rd), rounded to the nearest half day,
+-- halves up. Nothing for a year before the joining year; the full year for everyone else and for no doj.
+create or replace function private.leave_allowance(p_doj date, p_year int, p_code text) returns numeric
+language sql immutable set search_path = '' as $$
+  select case
+    when p_doj is not null and extract(year from p_doj) > p_year then 0
+    when p_doj is null or extract(year from p_doj) < p_year or p_doj < private.p_live_from() then case p_code when 'CL' then 12 else 9 end
+    else round((12 - extract(month from p_doj) + case when extract(day from p_doj) <= 3 then 1 else 0 end)
+               * case p_code when 'CL' then 1 else 0.75 end * 2) / 2
+  end
+$$;
+
+-- EL (15 a year) is for staff and for every supervisor, a labour-type one too. It unlocks the day after the first work
+-- anniversary (no doj: unlocked); in the year it unlocks it is the full 15, and EL marked earlier that year counts against it.
+create or replace function private.el_eligible(p_worker text, p_role text) returns boolean
+language sql immutable set search_path = '' as $$ select p_worker = 'staff' or p_role = 'supervisor' $$;
+create or replace function private.el_unlocks_on(p_doj date) returns date
+language sql immutable set search_path = '' as $$ select (p_doj + interval '1 year')::date + 1 $$;
+
+create or replace function private.leave_balance(p public.profiles, p_year int) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  with m as (select a.status, count(*) as n from public.attendance a
+              where a.employee_id = p.id and a.status in ('CL', 'HL', 'SL', 'EL')
+                and a.att_date between make_date(p_year, 1, 1) and make_date(p_year, 12, 31) group by a.status),
+  j as (select x.code, sum(x.days) as d from public.leave_adjustments x where x.employee_id = p.id and x.leave_year = p_year group by x.code),
+  v as (select
+    private.leave_allowance(p.doj, p_year, 'CL') as cl_a, coalesce((select d from j where code = 'CL'), 0) as cl_j,
+    coalesce((select n from m where status = 'CL'), 0) + 0.5 * coalesce((select n from m where status = 'HL'), 0) as cl_u,
+    private.leave_allowance(p.doj, p_year, 'SL') as sl_a, coalesce((select d from j where code = 'SL'), 0) as sl_j,
+    coalesce((select n from m where status = 'SL'), 0) as sl_u,
+    private.el_eligible(p.worker_type, p.role) as el_ok, private.el_unlocks_on(p.doj) as el_on,
+    coalesce((select d from j where code = 'EL'), 0) as el_j, coalesce((select n from m where status = 'EL'), 0) as el_u,
+    private.comp_off_earned(p.id) as co_e, private.comp_off_used(p.id) as co_u),
+  e as (select v.*, case when el_ok and (el_on is null or extract(year from el_on) <= p_year) then 15 else 0 end as el_a from v)
+  select jsonb_build_object('employee_id', p.id, 'full_name', p.full_name, 'year', p_year,
+    'cl', jsonb_build_object('allowance', cl_a, 'adjusted', cl_j, 'used', cl_u, 'balance', cl_a + cl_j - cl_u),
+    'sl', jsonb_build_object('allowance', sl_a, 'adjusted', sl_j, 'used', sl_u, 'balance', sl_a + sl_j - sl_u),
+    'el', jsonb_build_object('eligible', el_ok, 'unlocks_on', el_on, 'allowance', el_a, 'adjusted', el_j, 'used', el_u,
+                             'balance', el_a + el_j - el_u),
+    'co', jsonb_build_object('earned', co_e, 'used', co_u, 'balance', co_e - co_u),
+    'adjustments', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'code', x.code, 'days', x.days, 'reason', x.reason,
+        'created_by_name', (select q.full_name from public.profiles q where q.id = x.created_by), 'created_at', x.created_at) order by x.id)
+      from public.leave_adjustments x where x.employee_id = p.id and x.leave_year = p_year), '[]'))
+  from e
+$$;
+
+-- Balances for a leave year (left out: this year), by name: p_employee, or everyone the caller may see (the visibility rule).
+create or replace function public.get_leave_balance(p_employee uuid default null, p_year int default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me   public.profiles := private.me();
+  v_year int := coalesce(p_year, extract(year from private.today())::int);
+begin
+  perform private.check_rate('read', private.read_limit());
+  if v_year not between 2020 and 2100 then raise exception 'invalid_input'; end if;
+  if p_employee is not null and not private.can_see(p_employee) then raise exception 'forbidden'; end if;
+  return coalesce((select jsonb_agg(private.leave_balance(p, v_year) order by p.full_name, p.id)
+    from public.profiles p where (p_employee is null or p.id = p_employee) and private.can_see(p.id)), '[]');
+end $$;
+
+-- p = {employee_id, code CL|SL|EL|CO, days (a non-zero multiple of 0.5, -31..31), reason, leave_year (left out: this year)}.
+-- HR only. Audited as leave_adjust; the person sees it in get_leave_balance. A CO adjustment counts in comp-off, all-time.
+create or replace function public.adjust_leave(p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me public.profiles := private.require_hr();
+  v_a  public.leave_adjustments;
+begin
+  perform private.check_rate('write', private.write_limit());
+  if jsonb_typeof(p) is distinct from 'object' or jsonb_typeof(p -> 'days') is distinct from 'number' or not private.plain(p ->> 'reason') then
+    raise exception 'invalid_input';
+  end if;
+  if (p ->> 'employee_id')::uuid = v_me.id then raise exception 'forbidden'; end if;  -- nobody adjusts their own balance (the owner, 2026-12-16)
+  insert into public.leave_adjustments (employee_id, leave_year, code, days, reason, created_by)
+  values ((p ->> 'employee_id')::uuid, coalesce((p ->> 'leave_year')::int, extract(year from private.today())::int),
+          p ->> 'code', (p ->> 'days')::numeric, btrim(p ->> 'reason'), v_me.id)
+  returning * into v_a;
+  insert into public.attendance_audit (changed_by, action, employee_id, new_value)
+  values (v_me.id, 'leave_adjust', v_a.employee_id,
+          jsonb_build_object('code', v_a.code, 'days', v_a.days, 'leave_year', v_a.leave_year, 'reason', v_a.reason)::text);
+  return jsonb_build_object('id', v_a.id, 'employee_id', v_a.employee_id, 'leave_year', v_a.leave_year, 'code', v_a.code,
+    'days', v_a.days, 'reason', v_a.reason, 'created_by_name', v_me.full_name, 'created_at', v_a.created_at);
+exception
+  when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
+end $$;
+
+-- ===== Slice P (Friday): permissions, the automatic Absent, the policies page =====
+-- The owner's rules, docs/orders/2026-12-17.md. PERM marks are the one source of truth for permissions: 2 free per calendar
+-- month, the 3rd and later show "0.5 day deducted" (counted by the screens from the marks, in days, never money).
+create or replace function private.perm_max_min() returns int language sql immutable set search_path = '' as 'select 120';  -- the longest permission, in minutes
+
+-- The audit action policy_edit, added the same additive way as slice F's actions.
+do $$
+declare v_def text; v_list text;
+begin
+  select pg_get_constraintdef(oid) into v_def from pg_constraint
+   where conrelid = 'public.attendance_audit'::regclass and conname = 'attendance_audit_action_check';
+  if v_def is null or v_def not like '%''policy_edit''%' then
+    select string_agg(quote_literal(a), ', ' order by a) into v_list from (
+      select m[1] as a from regexp_matches(coalesce(v_def, ''), '''([a-z_]+)''', 'g') m union select 'policy_edit') s;
+    alter table public.attendance_audit drop constraint if exists attendance_audit_action_check;
+    execute 'alter table public.attendance_audit add constraint attendance_audit_action_check check (action in (' || v_list || '))';
+  end if;
+end $$;
+
+create table if not exists public.permission_requests (
+  id          bigint generated always as identity primary key,
+  employee_id uuid not null references public.profiles(id),
+  att_date    date not null,
+  from_min    int not null check (from_min between 0 and 1439),  -- India minutes after midnight
+  to_min      int not null check (to_min between 1 and 1440),
+  reason      text not null check (reason = btrim(reason) and char_length(reason) between 1 and 300),
+  status      text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'cancelled')),
+  decided_by  uuid references public.profiles(id),
+  decided_at  timestamptz,
+  created_at  timestamptz not null default now(),
+  check (to_min > from_min and to_min - from_min <= 120),
+  check ((status = 'pending') = (decided_at is null))
+);
+create index if not exists permission_requests_employee_idx on public.permission_requests (employee_id, att_date);
+alter table public.permission_requests enable row level security;  -- no policy: RPCs only
+
+-- A day's work hours from the work rule in force (slice I): start, to start + full day + lunch. Null before the first rule.
+create or replace function private.work_hours(p_day date, out start_min int, out end_min int)
+language sql stable security definer set search_path = '' as $$
+  select r.start_min, r.start_min + r.full_min + r.lunch_min from public.work_rules r
+   where r.effective_from <= p_day order by r.effective_from desc limit 1
+$$;
+
+-- An approved permission covers this India minute: check-in skips the zone check and ping_location never checks out.
+-- Still outside when the window ends: the normal rule applies.
+create or replace function private.on_permission(p_emp uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.permission_requests r
+    where r.employee_id = p_emp and r.att_date = private.today() and r.status = 'approved'
+      and extract(hour from now() at time zone private.tz()) * 60 + extract(minute from now() at time zone private.tz())
+          between r.from_min and r.to_min)
+$$;
+
+create or replace function private.permission_json(r public.permission_requests, p_me public.profiles) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object('id', r.id, 'employee_id', r.employee_id,
+    'full_name', (select p.full_name from public.profiles p where p.id = r.employee_id),
+    'att_date', r.att_date, 'from', private.hhmm(r.from_min), 'to', private.hhmm(r.to_min), 'minutes', r.to_min - r.from_min,
+    'reason', r.reason, 'status', r.status,
+    'decided_by_name', (select p.full_name from public.profiles p where p.id = r.decided_by),
+    'decided_at', r.decided_at, 'created_at', r.created_at,
+    'can_decide', r.status = 'pending' and p_me.role = 'hr' and r.employee_id <> p_me.id)
+$$;
+
+-- p = {att_date 'YYYY-MM-DD', from 'HH:MM', to 'HH:MM', reason}: the caller's own time off on one working day, inside that
+-- day's work hours, at most private.perm_max_min() minutes (permission_too_long), on the leave request dates (today back
+-- private.leave_back_days(), ahead private.leave_ahead_days()). One waiting or approved permission per day (overlap).
+create or replace function public.request_permission(p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me   public.profiles := private.me();
+  v_day  date;
+  v_from int;
+  v_to   int;
+  v_h    record;
+  v_r    public.permission_requests;
+begin
+  perform private.check_rate('write', private.write_limit());
+  if jsonb_typeof(p) is distinct from 'object' or coalesce(p ->> 'att_date', '') !~ '^\d{4}-\d{2}-\d{2}$'
+     or coalesce(p ->> 'from', '') !~ '^([01]\d|2[0-3]):[0-5]\d$' or coalesce(p ->> 'to', '') !~ '^([01]\d|2[0-3]):[0-5]\d$'
+     or not private.plain(p ->> 'reason') then
+    raise exception 'invalid_input';
+  end if;
+  v_day := (p ->> 'att_date')::date;
+  v_from := split_part(p ->> 'from', ':', 1)::int * 60 + split_part(p ->> 'from', ':', 2)::int;
+  v_to := split_part(p ->> 'to', ':', 1)::int * 60 + split_part(p ->> 'to', ':', 2)::int;
+  if v_to <= v_from then raise exception 'invalid_input'; end if;
+  if v_to - v_from > private.perm_max_min() then raise exception 'permission_too_long'; end if;
+  select * into v_h from private.work_hours(v_day);
+  if v_h.start_min is null or v_from < v_h.start_min or v_to > v_h.end_min or private.is_off_day(v_day)
+     or v_day < private.today() - private.leave_back_days() or v_day > private.today() + private.leave_ahead_days() then
+    raise exception 'invalid_input';
+  end if;
+  perform 1 from public.profiles where id = v_me.id for update;  -- one request at a time per person
+  if exists (select 1 from public.permission_requests r where r.employee_id = v_me.id and r.att_date = v_day
+             and r.status in ('pending', 'approved')) then
+    raise exception 'overlap';
+  end if;
+  insert into public.permission_requests (employee_id, att_date, from_min, to_min, reason)
+  values (v_me.id, v_day, v_from, v_to, btrim(p ->> 'reason')) returning * into v_r;
+  return private.permission_json(v_r, v_me);
+exception
+  when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
+end $$;
+
+-- HR sees all; everyone else, supervisors too, their own. p_status as get_leave_requests. Newest first.
+create or replace function public.get_permissions(p_status text default 'pending')
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_me public.profiles := private.me();
+begin
+  perform private.check_rate('read', private.read_limit());
+  if p_status is null or p_status not in ('pending', 'approved', 'rejected', 'cancelled', 'all') then raise exception 'invalid_input'; end if;
+  return coalesce((
+    select jsonb_agg(private.permission_json(r, v_me) order by r.id desc)
+    from public.permission_requests r
+    where r.id in (select q.id from public.permission_requests q
+                   where (p_status = 'all' or q.status = p_status) and (v_me.role = 'hr' or q.employee_id = v_me.id)
+                   order by q.id desc limit private.max_page())
+  ), '[]');
+end $$;
+
+-- HR only, never their own. Approving writes PERM on the day when it is empty or P (marked_by HR, audited as a mark);
+-- any other mark is day_marked and nothing changes. Approving needs an active person.
+create or replace function public.decide_permission(p_id bigint, p_approve boolean)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me  public.profiles := private.me();
+  v_r   public.permission_requests;
+  v_old text;
+begin
+  if v_me.role <> 'hr' then raise exception 'forbidden'; end if;
+  perform private.check_rate('write', private.write_limit());
+  select * into v_r from public.permission_requests where id = p_id for update;
+  if not found or p_approve is null then raise exception 'invalid_input'; end if;
+  if v_r.employee_id = v_me.id then raise exception 'forbidden'; end if;
+  if v_r.status <> 'pending' then raise exception 'already_decided'; end if;
+  if p_approve then
+    if not exists (select 1 from public.profiles where id = v_r.employee_id and active) then raise exception 'invalid_input'; end if;
+    if private.is_off_day(v_r.att_date) then raise exception 'off_day'; end if;  -- the day became a holiday after the request
+    select case when private.is_auto_absent(a.status, a.note, a.marked_by) then null else a.status end into v_old  -- an automatic A counts as empty
+      from public.attendance a where a.employee_id = v_r.employee_id and a.att_date = v_r.att_date for update;
+    if v_old is not null and v_old not in ('P', 'PERM') then raise exception 'day_marked'; end if;
+    insert into public.attendance (employee_id, att_date, status, marked_by) values (v_r.employee_id, v_r.att_date, 'PERM', v_me.id)
+    on conflict (employee_id, att_date) do update set status = 'PERM', marked_by = excluded.marked_by, updated_at = now(),
+      note = case when private.is_auto_absent(public.attendance.status, public.attendance.note, public.attendance.marked_by) then null else public.attendance.note end
+     where public.attendance.status <> 'PERM';
+  end if;
+  update public.permission_requests set status = case when p_approve then 'approved' else 'rejected' end,
+    decided_by = v_me.id, decided_at = now() where id = v_r.id returning * into v_r;
+  return private.permission_json(v_r, v_me);
+end $$;
+
+-- The owner withdraws a waiting request. After approval HR changes the mark in the grid, as with leave.
+create or replace function public.cancel_permission(p_id bigint)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me public.profiles := private.me();
+  v_r  public.permission_requests;
+begin
+  perform private.check_rate('write', private.write_limit());
+  select * into v_r from public.permission_requests where id = p_id for update;
+  if not found then raise exception 'invalid_input'; end if;
+  if v_r.employee_id <> v_me.id then raise exception 'forbidden'; end if;
+  if v_r.status <> 'pending' then raise exception 'already_decided'; end if;
+  update public.permission_requests set status = 'cancelled', decided_by = v_me.id, decided_at = now() where id = v_r.id returning * into v_r;
+  return private.permission_json(v_r, v_me);
+end $$;
+
+-- pg_cron, 00:10 India: yesterday becomes A for every active person who had joined (doj on or before it, or no doj) and had
+-- not left (no date_of_leaving before it), with no mark and no check-in that day. A Sunday or company holiday becomes HOL
+-- instead, check-in or not (the owner, 2026-12-16). Nothing before private.p_live_from(); never over a mark. Nobody is
+-- signed in, so the audit rows have changed_by null and the note says it was automatic. Returns how many it marked.
+create or replace function private.auto_absent_note() returns text language sql immutable set search_path = '' as $$ select 'Marked automatically: no mark and no check-in' $$;
+-- The nightly job's own A, not a person's: an approved leave, OD or permission, or a fix that adds the check-in, writes over it
+-- (the owner, 2026-12-16). Any mark a person set, an HR-set A included, stays.
+create or replace function private.is_auto_absent(p_status text, p_note text, p_marked_by uuid) returns boolean language sql immutable set search_path = '' as
+$$ select coalesce(p_status = 'A' and p_marked_by is null and p_note = private.auto_absent_note(), false) $$;
+create or replace function private.auto_hol_note() returns text language sql immutable set search_path = '' as $$ select 'Marked automatically: Sunday or company holiday' $$;
+
+-- On the books that day: active, joined (no doj after it) and not left (no date_of_leaving before it).
+create or replace function private.on_books(p public.profiles, d date) returns boolean language sql immutable set search_path = '' as
+$$ select p.active and (p.doj is null or p.doj <= d) and (p.date_of_leaving is null or p.date_of_leaving >= d) $$;
+
+create or replace function private.auto_absent() returns int
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_day date := private.today() - 1;
+  v_off boolean := private.is_off_day(v_day);
+  v_n   int;
+begin
+  if v_day < private.p_live_from() then return 0; end if;
+  insert into public.attendance (employee_id, att_date, status, note)
+  select p.id, v_day, case when v_off then 'HOL' else 'A' end, case when v_off then private.auto_hol_note() else private.auto_absent_note() end
+    from public.profiles p
+   where private.on_books(p, v_day)
+     and (v_off or not exists (select 1 from public.checkins c where c.employee_id = p.id and c.att_date = v_day))
+  on conflict (employee_id, att_date) do nothing;
+  get diagnostics v_n = row_count;
+  return v_n;
+end $$;
+
+do $$
+begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    perform cron.schedule('auto-absent', '40 18 * * *', 'select private.auto_absent()');  -- 18:40 UTC = 00:10 India
+  end if;
+end $$;
+
+-- The policies page: the leave policy and the staff privacy notice, plain text that HR edits. Every signed-in person reads it.
+create table if not exists public.policies (
+  key        text primary key check (key in ('leave', 'privacy')),
+  body       text not null default '' check (char_length(body) <= 20000),
+  updated_by uuid references public.profiles(id),
+  updated_at timestamptz not null default now()
+);
+alter table public.policies enable row level security;  -- no policy: RPCs only
+insert into public.policies (key) values ('leave'), ('privacy') on conflict (key) do nothing;
+
+create or replace function private.policy_json(x public.policies) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object('key', x.key, 'body', x.body, 'updated_at', x.updated_at,
+    'updated_by_name', (select p.full_name from public.profiles p where p.id = x.updated_by))
+$$;
+
+create or replace function public.get_policies()
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  perform private.me();
+  perform private.check_rate('read', private.read_limit());
+  return coalesce((select jsonb_agg(private.policy_json(x) order by x.key) from public.policies x), '[]');
+end $$;
+
+-- HR only. p_key 'leave' or 'privacy'; p_body plain text with line breaks (\n; no \r, tab or other invisible characters),
+-- at most 20000 characters. Audited as policy_edit with the old and the new text.
+create or replace function public.save_policy(p_key text, p_body text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me  public.profiles := private.require_hr();
+  v_old public.policies;
+  v_new public.policies;
+begin
+  perform private.check_rate('write', private.write_limit());
+  if p_body is null or not private.plain(replace(p_body, E'\n', '')) then raise exception 'invalid_input'; end if;
+  select * into v_old from public.policies where key = p_key for update;
+  if not found then raise exception 'invalid_input'; end if;
+  update public.policies set body = p_body, updated_by = v_me.id, updated_at = now() where key = p_key returning * into v_new;
+  insert into public.attendance_audit (changed_by, action, old_value, new_value)
+  values (v_me.id, 'policy_edit', p_key || ': ' || v_old.body, p_key || ': ' || p_body);
+  return private.policy_json(v_new);
+exception
+  when integrity_constraint_violation then raise exception 'invalid_input';
+end $$;
+
+-- ===== Slice Q (Friday): attendance history =====
+-- The history screen's one read (docs/orders/2026-12-17.md, "Attendance history"). The screen works out hours worked, late
+-- minutes, the monthly summaries and 12-hour times from these rows, the work rules and get_leave_balance.
+-- p_person: one person (someone the caller may not see → forbidden), at most private.max_days() days. Left out: everyone the
+-- caller may see (the visibility rule), at most 31 days. Otherwise range_too_large. Returns {people, days}: people = the
+-- profiles in scope (the header, and the "-" days from doj); days = only the days with a mark, a check-in or an approved
+-- permission, oldest first. marked_by_name is HR's only. auto = the automatic Absent's mark.
+create or replace function public.get_history(p_from date, p_to date, p_person uuid default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me public.profiles := private.me();
+begin
+  perform private.check_rate('read', private.read_limit());
+  if p_from is null or p_to is null then raise exception 'invalid_input'; end if;
+  if p_to < p_from or p_to - p_from >= (case when p_person is null then 31 else private.max_days() end) then
+    raise exception 'range_too_large';
+  end if;
+  if p_person is not null and not private.can_see(p_person) then raise exception 'forbidden'; end if;
+  return (
+    with v as (select p.* from public.profiles p where (p_person is null or p.id = p_person) and private.can_see(p.id)),
+    k as (select a.employee_id, a.att_date from public.attendance a join v on v.id = a.employee_id where a.att_date between p_from and p_to
+          union select c.employee_id, c.att_date from public.checkins c join v on v.id = c.employee_id where c.att_date between p_from and p_to
+          union select r.employee_id, r.att_date from public.permission_requests r join v on v.id = r.employee_id
+                 where r.status = 'approved' and r.att_date between p_from and p_to)
+    select jsonb_build_object(
+      'people', coalesce((select jsonb_agg(jsonb_build_object('id', v.id, 'full_name', v.full_name, 'emp_code', v.emp_code,
+          'department', v.department, 'worker_type', v.worker_type, 'role', v.role,
+          'supervisor_name', (select s.full_name from public.profiles s where s.id = v.supervisor_id),
+          'doj', v.doj, 'date_of_leaving', v.date_of_leaving, 'phone', v.phone, 'wfh_eligible', v.wfh_eligible, 'active', v.active)
+          order by v.full_name, v.id) from v), '[]'),
+      'days', coalesce((select jsonb_agg(jsonb_build_object('employee_id', k.employee_id, 'att_date', k.att_date,
+          'status', a.status, 'note', a.note, 'auto', coalesce(a.marked_by is null and a.note in (private.auto_absent_note(), private.auto_hol_note()), false),
+          'marked_by_name', case when v_me.role = 'hr' then (select m.full_name from public.profiles m where m.id = a.marked_by) end,
+          'check_in', c.check_in, 'lunch_start', c.lunch_start, 'lunch_end', c.lunch_end, 'check_out', c.check_out,
+          'auto_out', coalesce(c.auto_out, false), 'perm_from', private.hhmm(r.from_min), 'perm_to', private.hhmm(r.to_min))
+          order by k.att_date, k.employee_id)
+        from k
+        left join public.attendance a on a.employee_id = k.employee_id and a.att_date = k.att_date
+        left join public.checkins c on c.employee_id = k.employee_id and c.att_date = k.att_date
+        left join public.permission_requests r on r.employee_id = k.employee_id and r.att_date = k.att_date and r.status = 'approved'), '[]')));
+end $$;
+
+-- ===== Slice HW (Friday): holiday work requests (docs/orders/2026-12-17.md, the owner, 2026-12-16) =====
+-- A check-in on a Sunday (labourers) or a company holiday (everyone) waits here for HR; only HR's approval makes the day P.
+-- check_in and upsert_holiday create the rows; save_day closes a waiting one when HR marks the day by hand.
+create table if not exists public.holiday_work_requests (
+  id          bigint generated always as identity primary key,
+  employee_id uuid not null references public.profiles(id),
+  att_date    date not null,
+  status      text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'closed')),
+  reason      text check (reason = btrim(reason) and char_length(reason) between 1 and 300),
+  decided_by  uuid references public.profiles(id),
+  decided_at  timestamptz,
+  created_at  timestamptz not null default now(),
+  unique (employee_id, att_date),
+  check ((status = 'pending') = (decided_at is null)),
+  check ((status = 'rejected') = (reason is not null))
+);
+alter table public.holiday_work_requests enable row level security;
+
+-- Staff can't work a Sunday (the owner, 2026-12-16): check_in, and a time fix that adds a check-in, refuse with sunday_closed.
+create or replace function private.sunday_closed(p_worker_type text, p_day date) returns boolean language sql immutable set search_path = '' as
+$$ select extract(isodow from p_day) = 7 and p_worker_type = 'staff' $$;
+
+-- A check-in on a Sunday or company holiday, by check_in or an approved time fix: staff on a Sunday get sunday_closed;
+-- otherwise the work waits for HR as one holiday-work request per person and day, and no P is written. True on an off day.
+create or replace function private.off_day_work(p_emp uuid, p_day date) returns boolean
+language plpgsql security definer set search_path = '' as $$
+begin
+  if private.sunday_closed((select worker_type from public.profiles where id = p_emp), p_day) then raise exception 'sunday_closed'; end if;
+  if not private.is_off_day(p_day) then return false; end if;
+  insert into public.holiday_work_requests (employee_id, att_date) values (p_emp, p_day) on conflict do nothing;
+  return true;
+end $$;
+
+-- The times are read live from the day's check-ins; earns says whether a P on that day earns comp-off.
+create or replace function private.holiday_work_json(r public.holiday_work_requests, p_me public.profiles) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object('id', r.id, 'employee_id', r.employee_id, 'full_name', p.full_name, 'att_date', r.att_date,
+    'status', r.status, 'reason', r.reason,
+    'decided_by_name', (select d.full_name from public.profiles d where d.id = r.decided_by),
+    'decided_at', r.decided_at, 'created_at', r.created_at,
+    'check_in', c.check_in, 'lunch_start', c.lunch_start, 'lunch_end', c.lunch_end, 'check_out', c.check_out,
+    'earns', private.earns_day(r.att_date, p.worker_type),
+    'can_decide', r.status = 'pending' and p_me.role = 'hr' and r.employee_id <> p_me.id)
+  from public.profiles p left join public.checkins c on c.employee_id = r.employee_id and c.att_date = r.att_date
+  where p.id = r.employee_id
+$$;
+
+-- HR sees all; everyone else, supervisors too, only their own (supervisors never see their team's). Newest first.
+create or replace function public.get_holiday_work_requests(p_status text default 'pending')
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_me public.profiles := private.me();
+begin
+  perform private.check_rate('read', private.read_limit());
+  if p_status is null or p_status not in ('pending', 'approved', 'rejected', 'closed', 'all') then raise exception 'invalid_input'; end if;
+  return coalesce((
+    select jsonb_agg(private.holiday_work_json(r, v_me) order by r.id desc)
+    from public.holiday_work_requests r
+    where r.id in (select q.id from public.holiday_work_requests q
+                   where (p_status = 'all' or q.status = p_status) and (v_me.role = 'hr' or q.employee_id = v_me.id)
+                   order by q.id desc limit private.max_page())
+  ), '[]');
+end $$;
+
+-- HR only, never their own. Approve writes P (marked_by HR, audited by the attendance trigger) on an empty day or over the
+-- nightly job's own mark; a mark a person set is day_marked. The person must be active. Reject needs a plain reason
+-- (1..300) and leaves the day as it is.
+create or replace function public.decide_holiday_work(p_id bigint, p_approve boolean, p_reason text default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me public.profiles := private.me();
+  v_r  public.holiday_work_requests;
+begin
+  if v_me.role <> 'hr' then raise exception 'forbidden'; end if;
+  perform private.check_rate('write', private.write_limit());
+  select * into v_r from public.holiday_work_requests where id = p_id for update;
+  if not found or p_approve is null then raise exception 'invalid_input'; end if;
+  if v_r.employee_id = v_me.id then raise exception 'forbidden'; end if;
+  if v_r.status <> 'pending' then raise exception 'already_decided'; end if;
+  if p_approve then
+    if not (select active from public.profiles where id = v_r.employee_id) then raise exception 'invalid_input'; end if;
+    insert into public.attendance as a (employee_id, att_date, status, marked_by) values (v_r.employee_id, v_r.att_date, 'P', v_me.id)
+    on conflict (employee_id, att_date) do update set status = 'P', note = null, marked_by = excluded.marked_by, updated_at = now()
+      where a.marked_by is null and a.note in (private.auto_absent_note(), private.auto_hol_note());
+    if not found then raise exception 'day_marked'; end if;
+  elsif coalesce(btrim(p_reason), '') = '' or not private.plain(p_reason) then
+    raise exception 'invalid_input';
+  end if;
+  update public.holiday_work_requests set status = case when p_approve then 'approved' else 'rejected' end,
+    reason = case when p_approve then null else btrim(p_reason) end, decided_by = v_me.id, decided_at = now()
+   where id = v_r.id returning * into v_r;
+  return private.holiday_work_json(v_r, v_me);
+exception
+  when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
+end $$;
+
 -- Grants: replace Supabase's defaults (ALL to anon and authenticated)
 -- ===========================================================================
 revoke all on all tables    in schema public, private from anon, authenticated;
@@ -965,6 +2388,6 @@ begin
   end if;
 end $$;
 grant usage on schema public to backup_reader;
-grant select on public.profiles, public.status_codes, public.attendance, public.attendance_audit, public.checkins, public.zones, public.correction_requests to backup_reader;
+grant select on public.profiles, public.status_codes, public.attendance, public.attendance_audit, public.checkins, public.zones, public.correction_requests, public.holidays, public.work_rules, public.leave_requests, public.overtime_requests, public.od_requests, public.leave_adjustments, public.permission_requests, public.policies, public.holiday_work_requests to backup_reader;
 
 commit;

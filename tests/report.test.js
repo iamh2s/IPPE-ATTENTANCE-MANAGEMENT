@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { buildGrid } from '../js/grid.js';
-import { isSunday, summarizeMonth, compOffBalance, toCsv } from '../js/report.js';
+import { isSunday, isOffDay, summarizeMonth, compOffBalance, toCsv } from '../js/report.js';
 
 const REPORT_URL = new URL('../js/report.js', import.meta.url).href;
 
@@ -177,7 +177,40 @@ describe('summarizeMonth', () => {
   });
 });
 
+describe('isOffDay', () => {
+  const H = new Set(['2026-12-25', '2026-12-13']);
+  test('a Sunday is off with no holidays given, and a weekday is not', () => {
+    assert.equal(isOffDay('2026-12-13'), true);
+    assert.equal(isOffDay('2026-12-14'), false);
+    assert.equal(isOffDay('2026-12-14', new Set()), false);
+  });
+  test('a holiday on a weekday is off; a day next to it is not', () => {
+    assert.equal(isOffDay('2026-12-25', H), true); // a Friday
+    assert.equal(isOffDay('2026-12-24', H), false);
+    assert.equal(isOffDay('2026-12-26', H), false);
+  });
+  test('a holiday that falls on a Sunday is simply off, once', () => {
+    assert.equal(isOffDay('2026-12-13', H), true);
+  });
+});
+
 describe('compOffBalance', () => {
+  const HOLS = new Set(['2026-12-15', '2026-12-13']); // a Tuesday, and a Sunday
+  test('a holiday worked as P or OD earns one day each, like a Sunday', () => {
+    assert.deepEqual(compOffBalance([rec('2026-12-15', 'P'), rec('2026-12-15', 'OD')], CODES, HOLS), { earned: 2, used: 0, balance: 2 });
+  });
+  test('a holiday marked HOL or A earns nothing; the same weekday without a holiday earns nothing', () => {
+    assert.deepEqual(compOffBalance([rec('2026-12-15', 'HOL'), rec('2026-12-15', 'A')], CODES, HOLS), { earned: 0, used: 0, balance: 0 });
+    assert.deepEqual(compOffBalance([rec('2026-12-15', 'P')], CODES), { earned: 0, used: 0, balance: 0 });
+    assert.deepEqual(compOffBalance([rec('2026-12-15', 'P')], CODES, new Set(['2026-12-16'])), { earned: 0, used: 0, balance: 0 });
+  });
+  test('a holiday on a Sunday earns one day, not two, and a CO taken is still subtracted', () => {
+    assert.deepEqual(compOffBalance([rec('2026-12-13', 'P'), rec('2026-12-14', 'CO')], CODES, HOLS), { earned: 1, used: 1, balance: 0 });
+  });
+  test('the holidays argument is optional: Sundays still earn without it', () => {
+    assert.deepEqual(compOffBalance([rec(SUN[0], 'P')], CODES), { earned: 1, used: 0, balance: 1 });
+  });
+
   test('a Sunday worked as P or OD earns one day each', () => {
     const r = compOffBalance([rec(SUN[0], 'P'), rec(SUN[1], 'OD')], CODES);
     assert.deepEqual(r, { earned: 2, used: 0, balance: 2 });
