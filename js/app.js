@@ -41,6 +41,7 @@ const SECTIONS = {
 };
 const IDS = Object.keys(SECTIONS);
 let allowed = [];
+let jumpTo = '';
 
 // One of: loading, login, app.
 const screen = (name) => {
@@ -181,11 +182,16 @@ async function route(focusHeading) {
   setMore(false);
   $('#top-search').hidden = id !== 'dashboard' || state.me.role === 'hr'; // HR's dashboard has no team list to search
   clearMsg();
-  if (focusHeading) $(`#h-${id}`).focus();
+  const jump = jumpTo; // a quick button on the dashboard names the form heading to land on
+  jumpTo = '';
+  if (jump) $(`#${jump}`).focus();
+  else if (focusHeading) $(`#h-${id}`).focus();
   // Roster and codes are re-read on every visit so a long-open tab never shows a stale team.
   const fresh = await run(() => Promise.all([loadCodes(), loadProfiles(), loadWorkRules(), loadHolidays()]).then(() => true), $('#main'));
   if (fresh) await Promise.resolve(SECTIONS[id].mod.show()).catch(fail);
 }
+
+addEventListener('click', (e) => { jumpTo = e.target.closest?.('a[data-focus]')?.dataset.focus ?? ''; });
 
 addEventListener('beforeprint', () => {
   $('#print-meta').textContent = `${state.me?.full_name ?? ''} · printed ${fmtTime(new Date())}`;

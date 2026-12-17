@@ -72,7 +72,6 @@ test('DB-01 an employee and a supervisor keep the whole dashboard: week, month, 
     calls = [];
     await open(role, id);
     for (const c of OWN_CARDS) assert.equal(page[c].hidden, false, `${role} ${c}`);
-    assert.equal(page['#req-card'].hidden, true, `${role}: only HR has the Requests link`);
     assert.deepEqual(calls.map((c) => c[0]).sort(), ['get_attendance', 'get_comp_off']);
     assert.notEqual(calls.find((c) => c[0] === 'get_attendance')[1].p_from, T, 'the week and month, not just today');
   }
@@ -89,12 +88,11 @@ test('DB-03 HR keeps the four numbers and who is not marked, and gets one plain 
   assert.equal(page['#dash-stats'].hidden ?? false, false);
   assert.equal(page['#unmarked-card'].hidden, false);
   assert.equal(page['#unmarked-list'].kids.length, 2, 'Hema and Sam have no mark today');
-  assert.equal(page['#req-card'].hidden, false);
 });
 
 test('DB-04 the page has the HR-only hooks: ids on the four cards and the Requests link; the Search box is hidden for HR by the shell', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  for (const id of ['card-week', 'card-gauge', 'team-card', 'co-card', 'req-card']) assert.match(html, new RegExp(`id="${id}"`), id);
+  for (const id of ['card-week', 'card-gauge', 'team-card', 'co-card']) assert.match(html, new RegExp(`id="${id}"`), id);
   assert.match(readFileSync(new URL('../js/app.js', import.meta.url), 'utf8'), /top-search'\)\.hidden = id !== 'dashboard' \|\| state\.me\.role === 'hr'/);
 });
 
@@ -103,4 +101,54 @@ test('DB-05 .bal is two columns, a label column and a value column, so a label n
   const rule = css.match(/^\.bal \{([^}]*)\}/m)?.[1] ?? '';
   assert.match(rule, /grid-template-columns:\s*max-content\s+1fr/);
   assert.doesNotMatch(rule, /auto-fit|auto-fill/);
+});
+
+// Tips and quick buttons (owner's wording, docs/orders/2026-12-17-update2.md section 1)
+import { audience, compTip } from '../js/dash-tips.js';
+const PAGE = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const BUTTONS = [...PAGE.matchAll(/<li data-for="([^"]+)"><a class="btn" href="([^"]+)"(?: data-focus="([^"]+)")?[^>]*>([^<]+)<\/a>(?:<span id="q-[\w-]+" class="note">([^<]+)<\/span>)?<\/li>/g)].map(([, who, href, focus, label, tip]) => ({ who: who.split(' '), href, focus, label, tip }));
+const labels = (me) => BUTTONS.filter((b) => b.who.some((w) => audience(me).includes(w))).map((b) => b.label);
+
+test('DB-06 quick buttons per role: staff, labourer, supervisor, HR', () => {
+  const staff = ['Ask for leave', 'Ask for permission', 'On duty (OD)', 'Fix my times', 'My attendance', 'Policies'];
+  assert.equal(BUTTONS.length, 15, 'every <li> in #quick was read');
+  assert.deepEqual(labels({ role: 'employee', worker_type: 'staff' }), staff);
+  assert.deepEqual(labels({ role: 'employee', worker_type: 'labour' }), ['Ask for leave', 'Ask for permission', 'On duty (OD)', 'Fix my times', 'Overtime', 'My attendance', 'Policies']);
+  assert.deepEqual(labels({ role: 'supervisor', worker_type: 'staff' }), ['Mark my team', 'Requests waiting for you', ...staff]);
+  assert.deepEqual(labels({ role: 'hr' }), ['Mark attendance', 'Requests waiting', 'People', 'Reports', 'Attendance history', 'Leave balances']);
+});
+
+test('DB-07 each request button opens its form on My attendance and names the heading to focus; the tips are the owner\'s words', () => {
+  for (const b of BUTTONS.filter((x) => x.focus)) {
+    assert.equal(b.href, '#my');
+    assert.match(PAGE, new RegExp(`id="${b.focus}"`), b.focus);
+  }
+  const by = Object.fromEntries(BUTTONS.map((b) => [b.label, b]));
+  assert.equal(by['Ask for permission'].tip, 'Up to 2 hours. 2 free a month. From the 3rd, half a day is cut.');
+  assert.equal(by.Overtime.tip, 'After 6:00 PM, on a day you checked in. Your supervisor approves. Every 8 approved hours = 1 comp-off day.');
+  assert.equal(by['Requests waiting for you'].tip, 'Approve OD and overtime within 7 days. After that, HR decides.');
+});
+
+test('DB-08 comp-off and not-marked tips depend on the person; the four-numbers tip is HR\'s', async () => {
+  assert.equal(compTip({ worker_type: 'staff' }), 'Earned by working a company holiday.');
+  assert.match(compTip({ worker_type: 'labour' }), /company holiday or a Sunday.*8 approved overtime hours/);
+  await open('supervisor', 'sup');
+  assert.equal(page['#unmarked-tip'].textContent, 'Your team members with no mark today.');
+  assert.equal(page['#stats-tip'].hidden, true);
+  await open('hr', 'hr1');
+  assert.match(page['#unmarked-tip'].textContent, /^No check-in or mark today\. From 18 Dec/);
+  assert.equal(page['#stats-tip'].hidden, false);
+});
+
+test('DB-09 the check-in, balance and holiday tips are visible text on the page', () => {
+  for (const [id, start] of [['ci-tip', 'Switch ON when you start work'], ['bal-tip', 'CL = casual leave'], ['holiday-tip', 'Sundays and company holidays are holidays (HOL)'], ['stats-tip', 'Today, for everyone.']]) assert.match(PAGE, new RegExp(`id="${id}"[^>]*>${start.replace(/[()]/g, '\\$&')}`), id);
+  assert.match(PAGE, /id="co-tip"/);
+});
+
+test('DB-10 every id the dashboard script reads or writes exists on the page (the fake page above would hide a missing one)', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const js = readFileSync(new URL('../js/dashboard.js', import.meta.url), 'utf8');
+  const ids = [...js.matchAll(/\$\(\s*[`'"]#([\w-]+)/g)].map((m) => m[1]);
+  assert.ok(ids.length > 20);
+  for (const id of ids) assert.match(html, new RegExp(`id="${id}"`), id);
 });

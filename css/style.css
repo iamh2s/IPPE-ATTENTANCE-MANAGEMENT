@@ -291,6 +291,10 @@ select[data-fam] { background-color: var(--f-bg); color: var(--f-fg); box-shadow
 /* Dashboard */
 .dash-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--sp-2) var(--sp-3); margin-bottom: var(--sp-3); }
 .dash-head h2 { margin: 0; }
+.quick { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: var(--sp-3); margin: 0 0 var(--gap); padding: 0; }
+.quick li { display: grid; align-content: start; gap: var(--sp-1); }
+.quick .btn { width: 100%; white-space: normal; text-align: center; }
+.quick .note { margin: 0; font-size: .875rem; }
 .dash-head p { margin: 0; }
 .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); margin: 0 0 var(--gap); }
 .stat { margin: 0; padding: 18px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-l); box-shadow: var(--shadow-1); }

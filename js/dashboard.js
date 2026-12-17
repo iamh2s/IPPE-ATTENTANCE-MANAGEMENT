@@ -8,6 +8,7 @@ import * as balance from './balance.js';
 import * as holidayWork from './holiday-work.js';
 import * as todayCard from './today.js';
 import { rosterOf } from './today-rules.js';
+import { audience, compTip, UNMARKED_TIP } from './dash-tips.js';
 
 const fresh = stamp();
 let cache = null; // { day, rows, co }
@@ -75,7 +76,14 @@ export function init() {
   });
 }
 
+// The quick buttons are links in index.html; show the ones for this person.
+function quick() {
+  const who = audience(state.me);
+  for (const li of $('#quick').children) li.hidden = !li.dataset.for.split(' ').some((w) => who.includes(w));
+}
+
 export async function show() {
+  quick();
   checkin.show();
   todayCard.show();
   balance.show();
@@ -133,11 +141,12 @@ function render(announce) {
 
   const rowOf = new Map(todays.map((r) => [r.employee_id, r]));
   for (const id of ['card-week', 'card-gauge', 'team-card', 'co-card']) $(`#${id}`).hidden = hr;
-  $('#req-card').hidden = !hr;
   if (!hr) charts(byDate, todays, team, rowOf);
 
   const missing = solo ? [] : team.filter((p) => !rowOf.has(p.id));
   $('#unmarked-card').hidden = solo;
+  $('#unmarked-tip').textContent = UNMARKED_TIP[me.role] ?? '';
+  $('#stats-tip').hidden = !hr;
   $('#unmarked-list').replaceChildren(...missing.slice(0, 6).map((p) => el('li', {}, el('span', { class: 'av', 'aria-hidden': 'true' }, initials(p.full_name)), el('span', { class: 'nm' }, p.full_name))));
   $('#unmarked-more').hidden = missing.length > 0 && missing.length <= 6;
   $('#unmarked-more').textContent = missing.length ? `and ${missing.length - 6} more` : 'Everyone is marked for today.';
@@ -217,6 +226,7 @@ function charts(byDate, todays, team, rowOf) {
   // 5. Comp-off
   const { balance, earned, used } = cache.co;
   $('#co-big').textContent = String(balance);
+  $('#co-tip').textContent = compTip(me);
   $('#co-text').textContent = balance > 0 ? `comp-off day${balance === 1 ? '' : 's'} available. ${earned} earned, ${used} used.` : `No comp-off days available. ${earned} earned, ${used} used.`;
 }
 

@@ -112,6 +112,7 @@
         <p id="ci-text"></p>
         <p id="ci-note" class="note"></p>
         <p id="ci-loc" class="note" role="status"></p>
+        <p id="ci-tip" class="note">Switch ON when you start work and OFF when you finish. Forgot to switch OFF? The app does it at 6:00 PM. No check-in on a working day = Absent (A).</p>
       </div>
       <button id="ci-lunch" type="button" class="btn" hidden></button>
     </section>
@@ -119,10 +120,29 @@
       <h3 id="h-bal">My leave balance, <span id="bal-year"></span></h3>
       <dl id="bal-list" class="bal"></dl>
       <ul id="bal-adj" class="note"></ul>
+      <p id="bal-tip" class="note">CL = casual leave (a half day, HL, uses CL), SL = sick leave, EL = earned leave (after 1 year), Comp-off = a day off you earned. 'Left' = what you can still take this year.</p>
     </section>
+    <p id="holiday-tip" class="note">Sundays and company holidays are holidays (HOL). Worked one? Check in, and HR decides.</p>
+    <ul id="quick" class="quick no-print" aria-label="Quick buttons">
+      <li data-for="sup"><a class="btn" href="#mark">Mark my team</a></li>
+      <li data-for="sup"><a class="btn" href="#requests" aria-describedby="q-req-sup">Requests waiting for you</a><span id="q-req-sup" class="note">Approve OD and overtime within 7 days. After that, HR decides.</span></li>
+      <li data-for="own"><a class="btn" href="#my" data-focus="leave-h" aria-describedby="q-leave">Ask for leave</a><span id="q-leave" class="note">HR decides.</span></li>
+      <li data-for="own"><a class="btn" href="#my" data-focus="pm-h" aria-describedby="q-pm">Ask for permission</a><span id="q-pm" class="note">Up to 2 hours. 2 free a month. From the 3rd, half a day is cut.</span></li>
+      <li data-for="own"><a class="btn" href="#my" data-focus="od-h" aria-describedby="q-od">On duty (OD)</a><span id="q-od" class="note">Working at another site. Your supervisor approves.</span></li>
+      <li data-for="own"><a class="btn" href="#my" data-focus="fix-h" aria-describedby="q-fix">Fix my times</a><span id="q-fix" class="note">A wrong or missing time in the last 31 days. HR approves.</span></li>
+      <li data-for="labour"><a class="btn" href="#my" data-focus="ot-h" aria-describedby="q-ot">Overtime</a><span id="q-ot" class="note">After 6:00 PM, on a day you checked in. Your supervisor approves. Every 8 approved hours = 1 comp-off day.</span></li>
+      <li data-for="own"><a class="btn" href="#my">My attendance</a></li>
+      <li data-for="own"><a class="btn" href="#policies">Policies</a></li>
+      <li data-for="hr"><a class="btn" href="#mark">Mark attendance</a></li>
+      <li data-for="hr"><a class="btn" href="#requests" aria-describedby="q-req-hr">Requests waiting</a><span id="q-req-hr" class="note">Leave, permission, OD, overtime, time-fix and holiday-work requests wait here.</span></li>
+      <li data-for="hr"><a class="btn" href="#people">People</a></li>
+      <li data-for="hr"><a class="btn" href="#reports">Reports</a></li>
+      <li data-for="hr"><a class="btn" href="#history">Attendance history</a></li>
+      <li data-for="hr"><a class="btn" href="#balances">Leave balances</a></li>
+    </ul>
     <p id="hw-card" class="note" hidden><a id="hw-link" href="#requests"></a></p>
-    <p id="req-card" class="note" hidden><a href="#requests">Requests waiting for HR</a></p>
     <p id="dash-live" class="sr-only" role="status"></p>
+    <p id="stats-tip" class="note" hidden>Today, for everyone.</p>
     <dl id="dash-stats" class="stats">
       <div class="stat hero" data-fam="green"><dt><span class="key" aria-hidden="true"></span>Present today</dt><dd class="big" data-k="present"></dd><dd class="sub" data-s="present"></dd></div>
       <div class="stat" data-fam="red"><dt><span class="key" aria-hidden="true"></span>Absent today</dt><dd class="big" data-k="absent"></dd><dd class="sub" data-s="absent"></dd></div>
@@ -157,9 +177,11 @@
           <h3 id="h-co">Your comp-off balance</h3>
           <p id="co-big" class="big"></p>
           <p id="co-text"></p>
+          <p id="co-tip"></p>
         </section>
         <section id="unmarked-card" class="card" aria-labelledby="h-unmarked" hidden>
           <h3 id="h-unmarked">Not marked yet today</h3>
+          <p id="unmarked-tip" class="note"></p>
           <ul id="unmarked-list" class="plain"></ul>
           <p id="unmarked-more" class="note" hidden></p>
           <a id="unmarked-go" class="btn primary" href="#mark">Mark attendance</a>
