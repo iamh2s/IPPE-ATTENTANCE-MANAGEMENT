@@ -6,12 +6,11 @@ import { overtimeMinutes, netMinutes } from '../js/hours.js';
 
 const T = (hm) => `2026-12-16T${hm}:00Z`;
 
-test('Z-01 a ping goes out every 2 minutes, only while checked in and not on lunch', () => {
+test('Z-01 a ping goes out every 2 minutes, only while checked in', () => {
   assert.equal(PING_MS, 120_000);
   const base = { visible: true, last: 1_000_000, now: 1_000_000 + PING_MS };
   assert.equal(shouldPing({ ...base, stage: 'working' }), true);
-  assert.equal(shouldPing({ ...base, stage: 'out' }), true, 'back from lunch counts as checked in');
-  for (const stage of ['in', 'lunch', 'done']) assert.equal(shouldPing({ ...base, stage }), false, stage);
+  for (const stage of ['in', 'done']) assert.equal(shouldPing({ ...base, stage }), false, stage);
 });
 
 test('Z-02 not before 2 minutes have passed, and never while the page is hidden', () => {
@@ -24,10 +23,10 @@ test('Z-03 the first ping (none sent yet) is due at once', () => {
   assert.equal(shouldPing({ stage: 'working', visible: true, last: null, now: 5 }), true);
 });
 
-test('Z-04 coming back to the page forces one at once, still only when checked in and not on lunch', () => {
+test('Z-04 coming back to the page forces one at once, still only when checked in', () => {
   const now = 1_000_000;
   assert.equal(shouldPing({ stage: 'working', visible: true, last: now - 1000, now, force: true }), true);
-  assert.equal(shouldPing({ stage: 'lunch', visible: true, last: null, now, force: true }), false);
+  assert.equal(shouldPing({ stage: 'in', visible: true, last: null, now, force: true }), false);
   assert.equal(shouldPing({ stage: 'done', visible: true, last: null, now, force: true }), false);
   assert.equal(shouldPing({ stage: 'working', visible: false, last: null, now, force: true }), false);
 });

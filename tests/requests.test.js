@@ -348,7 +348,7 @@ test('R-23 holiday work: HR sees the person, the day, 12-hour times and hours wo
   STATE.me.role = 'hr';
   await open();
   assert.deepEqual(server.calls.find((c) => c[0] === 'get_holiday_work_requests')[1], { p_status: 'pending' });
-  assert.match(page['#req-table tbody'].text(), /Eli Two.*20 Dec 2026.*Holiday work: in 9:00 AM, lunch 1:00 PM to 1:45 PM, out 6:00 PM, worked 8 h 15 min/);
+  assert.match(page['#req-table tbody'].text(), /Eli Two.*20 Dec 2026.*Holiday work: in 9:00 AM, out 6:00 PM, worked 8 h 15 min/);
   assert.equal(button('Approve').attrs['aria-label'], 'Approve Eli Two, holiday work on 20 Dec 2026');
 });
 

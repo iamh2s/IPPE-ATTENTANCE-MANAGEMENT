@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isLate, lateDays, netMinutes, lunchMinutes, isShort, overtimeMinutes, lunchOverMinutes, fmtHours, fmtTime, stage, isMissed, dayNotes, actionText, indiaDate, RULES } from '../js/hours.js';
+import { isLate, lateDays, netMinutes, lunchMinutes, isShort, overtimeMinutes, fmtHours, fmtTime, stage, isMissed, dayNotes, actionText, indiaDate, RULES } from '../js/hours.js';
 
 // India is UTC+5:30, so 09:15 IST is 03:45 UTC.
 const T = (hm, day = '2026-12-16') => `${day}T${hm}:00Z`;
@@ -21,7 +21,7 @@ test('times show in India time (the formatter pins Asia/Kolkata, whatever zone t
   assert.equal(fmtTime(T('18:31')), '00:01');
 });
 
-test('net hours: lunch at 12:30, 13:00 or 14:00 gives the same day', () => {
+test('net hours of an old day: a lunch at 12:30, 13:00 or 14:00 gives the same day', () => {
   for (const start of ['07:00', '07:30', '08:30']) {
     const [h, m] = start.split(':').map(Number);
     const end = `${String(h + 1).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
@@ -31,17 +31,16 @@ test('net hours: lunch at 12:30, 13:00 or 14:00 gives the same day', () => {
   }
 });
 
-test('no lunch deducts nothing; a running lunch deducts nothing; no check-out gives null', () => {
+test('no lunch deducts nothing; an unfinished lunch deducts nothing; no check-out gives null', () => {
   assert.equal(netMinutes({ check_in: T('03:30'), check_out: T('12:30') }), 540);
   assert.equal(lunchMinutes({ lunch_start: T('07:00'), lunch_end: null }), 0);
   assert.equal(netMinutes({ check_in: T('03:30') }), null);
   assert.equal(netMinutes(undefined), null);
 });
 
-test('short, overtime and a lunch longer than the 60 minute allowance', () => {
+test('short and overtime; an old day with a long lunch still deducts all of it', () => {
   const day = { check_in: T('03:30'), lunch_start: T('07:00'), lunch_end: T('08:25'), check_out: T('12:30') };
   assert.equal(lunchMinutes(day), 85);
-  assert.equal(lunchOverMinutes(day), 25);
   assert.equal(netMinutes(day), 455);
   assert.equal(isShort(455), true);
   assert.equal(isShort(480), false);
@@ -69,12 +68,11 @@ test('hours text', () => {
   assert.equal(fmtHours(0), '0 min');
 });
 
-test('stage names the next button', () => {
+test('stage is in, working or done', () => {
   const base = { check_in: T('03:30') };
   assert.equal(stage(undefined), 'in');
   assert.equal(stage(base), 'working');
-  assert.equal(stage({ ...base, lunch_start: T('07:00') }), 'lunch');
-  assert.equal(stage({ ...base, lunch_start: T('07:00'), lunch_end: T('08:00') }), 'out');
+  assert.equal(stage({ ...base, lunch_start: T('07:00') }), 'working', 'an old lunch row changes nothing');
   assert.equal(stage({ ...base, check_out: T('12:30') }), 'done');
 });
 
@@ -102,11 +100,11 @@ test('H-04 a normal day has no notes', () => {
   assert.deepEqual(dayNotes(undefined, '2026-12-16'), []);
 });
 
-test('H-05 notes: short, overtime, no lunch, lunch over, auto, missed — one wording for the card and the My page', () => {
+test('H-05 notes: short, overtime, auto, missed, and nothing about lunch — one wording for the card and the My page', () => {
   assert.deepEqual(dayNotes({ ...full, check_out: '2026-12-15T12:00:00Z' }, '2026-12-16'), ['Short by 30 min']);
   assert.deepEqual(dayNotes({ ...full, check_out: '2026-12-15T13:30:00Z' }, '2026-12-16'), ['Overtime 1 h 00 min']);
-  assert.deepEqual(dayNotes({ ...full, lunch_start: null, lunch_end: null, check_out: '2026-12-15T11:30:00Z' }, '2026-12-16'), ['No lunch taken']);
-  assert.deepEqual(dayNotes({ ...full, lunch_end: '2026-12-15T08:25:00Z', check_out: '2026-12-15T12:55:00Z' }, '2026-12-16'), ['Lunch 25 min over']);
+  assert.deepEqual(dayNotes({ ...full, lunch_start: null, lunch_end: null, check_out: '2026-12-15T12:30:00Z' }, '2026-12-16'), ['Overtime 1 h 00 min'], 'no lunch is not a note');
+  assert.deepEqual(dayNotes({ ...full, lunch_end: '2026-12-15T08:25:00Z', check_out: '2026-12-15T12:55:00Z' }, '2026-12-16'), [], 'a long old lunch is not a note either');
   assert.deepEqual(dayNotes({ ...full, check_out: '2026-12-15T13:30:00Z', auto_out: true }, '2026-12-16'), ['Auto check-out, no overtime']);
   assert.deepEqual(dayNotes({ att_date: '2026-12-15', check_in: full.check_in }, '2026-12-16'), ['Missed check-out']);
   assert.deepEqual(dayNotes({ att_date: '2026-12-16', check_in: full.check_in }, '2026-12-16'), [], 'today is still open');
@@ -116,8 +114,7 @@ test('H-06 the status line after an action carries the result', () => {
   const r = { check_in: '2026-12-16T03:50:00Z', lunch_start: '2026-12-16T07:00:00Z', lunch_end: '2026-12-16T07:50:00Z', check_out: '2026-12-16T12:25:00Z' };
   assert.equal(actionText('check_in', r), 'Checked in at 9:20 AM (late).');
   assert.equal(actionText('check_in', { check_in: '2026-12-16T03:30:00Z' }), 'Checked in at 9:00 AM.');
-  assert.equal(actionText('start_lunch', r), 'Lunch started at 12:30 PM.');
-  assert.equal(actionText('end_lunch', r), 'Lunch ended. 50 min taken.');
+  assert.throws(() => actionText('start_lunch', r), 'no lunch action any more');
   assert.equal(actionText('check_out', r), 'Checked out at 5:55 PM. Worked 7 h 45 min.');
 });
 

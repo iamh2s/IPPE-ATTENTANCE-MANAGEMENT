@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { setWorkRules, ruleOn, isLate, isShort, overtimeMinutes, lunchOverMinutes, dayNotes, dayRuleText, RULES } from '../js/hours.js';
+import { setWorkRules, ruleOn, isLate, isShort, overtimeMinutes, dayNotes, dayRuleText, RULES } from '../js/hours.js';
 
 // India is UTC+5:30, so an offset-stamped string is the India clock time.
 const at = (day, hm) => `${day}T${hm}:00+05:30`;
@@ -33,19 +33,16 @@ test('overtime is measured against the full day in force that day', () => {
   assert.equal(overtimeMinutes(500, { att_date: '2027-01-03' }), 20, 'full day is 480 before 4 Jan');
 });
 
-test('a short day and the lunch allowance use the rule of that day', () => {
+test('a short day uses the rule of that day', () => {
   setWorkRules(ROWS);
   assert.equal(isShort(500, '2027-01-04'), true);
   assert.equal(isShort(500, '2027-01-03'), false);
-  const lunch = { att_date: '2027-01-04', lunch_start: at('2027-01-04', '13:00'), lunch_end: at('2027-01-04', '13:50') };
-  assert.equal(lunchOverMinutes(lunch), 5, 'allowance 45 from 4 Jan');
-  assert.equal(lunchOverMinutes({ ...lunch, att_date: '2027-01-03' }), 0, 'allowance 60 before 4 Jan');
 });
 
 test('the day notes read the rule of that day', () => {
   setWorkRules(ROWS);
   const row = { att_date: '2027-01-04', check_in: at('2027-01-04', '10:00'), check_out: at('2027-01-04', '17:30') };
-  assert.deepEqual(dayNotes(row, '2027-01-05'), ['Short by 1 h 30 min', 'No lunch taken'], '450 net against a 540 full day');
+  assert.deepEqual(dayNotes(row, '2027-01-05'), ['Short by 1 h 30 min'], '450 net against a 540 full day');
 });
 
 test('the card text states the rules of the day, with the end of work worked out', () => {

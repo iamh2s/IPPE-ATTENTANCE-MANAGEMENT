@@ -26,7 +26,11 @@ const ERRORS = {
   range_too_large: 'Pick a range of 12 months or less.',
   wfh_not_allowed: 'WFH is not allowed for this employee.',
   last_hr: 'At least one HR must stay active.',
+  checkin_closed: 'Check-in is not allowed for you.',
   owner_only: 'Only an owner can change HR accounts or owners.',
+  lunch_taken: 'You have already taken your lunch today.', // the server still raises these until check-in v2 removes lunch
+  not_on_lunch: 'Your lunch has not started.',
+  lunch_running: 'End your lunch first.',
   last_owner: 'There must always be at least one owner. Make someone else an owner first.',
   not_linked: 'This person has not signed in yet. Ask them to sign in once with their Google account, then try again.',
   unknown_department: 'Pick a department from the list. HR can add departments on the Departments screen.',
@@ -39,9 +43,6 @@ const ERRORS = {
   already_checked_in: 'You have already checked in today.',
   not_checked_in: 'Check in first.',
   already_checked_out: 'You have already checked out today.',
-  lunch_taken: 'You have already taken your lunch today.',
-  not_on_lunch: 'Your lunch has not started.',
-  lunch_running: 'End your lunch first.',
   captcha_failed: 'The security check was not accepted. Please try again.',
   out_of_zone: 'You are not at the office or work site. Please go there to check in.',
   location_unclear: 'Your location is not clear. Turn on location, go outside or near a window, and try again.',
@@ -55,7 +56,7 @@ const ERRORS = {
   no_balance: 'You do not have enough leave left for this. Ask HR, or choose another leave type.',
   permission_too_long: 'For more than 2 hours, ask for a half-day leave.',
   off_day: 'That day is a Sunday or a company holiday. Only HR changes marks for those days, and OD or a permission cannot be asked or approved for them.',
-  overtime_outside: 'Overtime must start at 6:00 PM or later on a day you checked in, and end by your check-out time (an automatic check-out counts, except the 6:00 PM one, after which you may run to 11:59 PM).',
+  overtime_outside: 'Overtime must start at 6:30 PM or later on a day you checked in, and end by your check-out time (an automatic check-out counts, except the 6:30 PM one, after which you may run to 11:59 PM).',
 };
 export const errorText = (e) =>
   typeof e === 'string' ? e : (ERRORS[e?.code] ?? 'Something went wrong. Check your connection, reload the page and try again.');

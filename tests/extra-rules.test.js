@@ -25,12 +25,12 @@ test('EX-02 OD: a day from 7 back to 90 ahead, a place and a reason in plain tex
 });
 
 test('EX-03 overtime: today back 31 days, not ahead of now, to after from, plain note', () => {
-  const ok = { date: T, from: '18:00', to: '20:00', note: 'Slab casting', today: T, now: '21:00' };
+  const ok = { date: T, from: '18:30', to: '20:00', note: 'Slab casting', today: T, now: '21:00' };
   assert.equal(overtimeProblem(ok), '');
   assert.match(overtimeProblem({ ...ok, date: '2026-11-15' }), /31 days/);
   assert.match(overtimeProblem({ ...ok, date: '2026-12-18' }), /not happened|future|ahead/i);
   assert.match(overtimeProblem({ ...ok, to: '21:30' }), /not happened/i); // later than now today
-  assert.match(overtimeProblem({ ...ok, to: '18:00' }), /after/i);
+  assert.match(overtimeProblem({ ...ok, to: '18:30' }), /after/i);
   assert.match(overtimeProblem({ ...ok, from: '' }), /from/i);
   assert.match(overtimeProblem({ ...ok, note: '' }), /note/i);
   assert.equal(overtimeProblem({ ...ok, date: '2026-12-16', to: '23:00' }), ''); // an earlier day: any time
@@ -82,7 +82,7 @@ const HW = { id: 9, att_date: '2026-12-20', status: 'pending', reason: null, ear
 
 test('EX-08 holiday work reads as 12-hour times and hours worked; a missing check-out says so', async () => {
   const { holidayWorkText } = await import('../js/extra-rules.js');
-  assert.equal(holidayWorkText(HW), 'Holiday work: in 9:00 AM, lunch 1:00 PM to 1:45 PM, out 6:00 PM, worked 8 h 15 min');
+  assert.equal(holidayWorkText(HW), 'Holiday work: in 9:00 AM, out 6:00 PM, worked 8 h 15 min');
   assert.equal(holidayWorkText({ ...HW, lunch_start: null, lunch_end: null, check_out: null }), 'Holiday work: in 9:00 AM, no check-out yet');
   assert.equal(holidayWorkText({ ...HW, check_in: null, check_out: null, lunch_start: null, lunch_end: null }), 'Holiday work: no check-in time on record');
 });
@@ -113,16 +113,16 @@ test('EX-20 overtimeDayText shows the day\'s check-in and check-out in 12-hour f
   assert.equal(overtimeDayText({}), 'No check-in on record for this day', 'an older reply without the fields');
 });
 
-test('EX-21 the overtime form refuses a start before 6:00 PM before sending anything', () => {
-  const ok = { date: '2026-12-16', from: '18:00', to: '20:00', note: 'Slab', today: T, now: '12:00' };
+test('EX-21 the overtime form refuses a start before 6:30 PM before sending anything', () => {
+  const ok = { date: '2026-12-16', from: '18:30', to: '20:00', note: 'Slab', today: T, now: '12:00' };
   assert.equal(overtimeProblem(ok), '');
-  assert.match(overtimeProblem({ ...ok, from: '17:59' }), /6:00 PM or later/);
+  assert.match(overtimeProblem({ ...ok, from: '18:29' }), /6:30 PM or later/);
 });
 
 test('EX-22 overtime_outside says "check-out time", which fits a zone-exit automatic check-out as well as the person\'s own', async () => {
   const { errorText } = await import('../js/dom.js');
   const ERRORS = { overtime_outside: errorText({ code: 'overtime_outside' }) };
-  assert.match(ERRORS.overtime_outside, /6:00 PM or later/);
+  assert.match(ERRORS.overtime_outside, /6:30 PM or later/);
   assert.match(ERRORS.overtime_outside, /check-out time/);
   assert.doesNotMatch(ERRORS.overtime_outside, /yourself/);
 });

@@ -143,8 +143,6 @@ function render() {
         cell(r.day),
         cell(r.recorded && r.status ? [chip(r.status, state.codeOf.get(r.status)), r.auto ? el('span', { class: 'muted' }, ' Auto') : ''] : el('span', { class: 'muted' }, '-')),
         cell(r.checkIn, r.lateMin ? el('span', { class: 'muted block' }, `Late ${r.lateMin} min`) : ''),
-        cell(r.lunchOut),
-        cell(r.lunchIn),
         cell(r.checkOut),
         cell(hours(r.net)),
         cell(r.lateMin ? String(r.lateMin) : ''),
@@ -173,7 +171,7 @@ async function exportData() {
   return { people, rows, from, to, clipped, sum: monthSummary(rows, state.codeOf) };
 }
 
-const COLS = ['Person', 'Code', 'Date', 'Day', 'Status', 'Check-in', 'Lunch out', 'Lunch in', 'Check-out', 'Hours worked', 'Late minutes', 'Auto check-out', 'Permission', 'Note', 'Auto mark'];
+const COLS = ['Person', 'Code', 'Date', 'Day', 'Status', 'Check-in', 'Check-out', 'Hours worked', 'Late minutes', 'Auto check-out', 'Permission', 'Note', 'Auto mark'];
 
 async function exportFile(kind) {
   const ok = fresh();
@@ -185,7 +183,7 @@ async function exportFile(kind) {
   const by = hr();
   const cols = by ? [...COLS, 'Marked by'] : COLS;
   if (kind === 'csv') {
-    const line = (r) => [r.name, r.code, r.date, r.day, r.recorded ? r.status : '-', r.checkIn, r.lunchOut, r.lunchIn, r.checkOut, decimal(r.net), r.lateMin || '', r.checkOut ? yes(r.autoOut) : '', r.perm, r.note, r.auto ? 'Auto' : '', ...(by ? [r.by] : [])];
+    const line = (r) => [r.name, r.code, r.date, r.day, r.recorded ? r.status : '-', r.checkIn, r.checkOut, decimal(r.net), r.lateMin || '', r.checkOut ? yes(r.autoOut) : '', r.perm, r.note, r.auto ? 'Auto' : '', ...(by ? [r.by] : [])];
     download(`${base}.csv`, toCsv(data.rows.map((r) => Object.fromEntries(line(r).map((v, i) => [cols[i], v]))), cols));
   } else {
     const styles = { ...STYLES, time: { align: 'center', fmt: 'h:mm AM/PM' }, num: { align: 'center', fmt: '0.00' } };
@@ -193,7 +191,7 @@ async function exportFile(kind) {
     const body = data.rows.map((r) => [
       { v: r.name, s: 'text' }, { v: r.code, s: 'mid' }, { v: fmtDate(r.date), s: 'mid' }, { v: r.day, s: 'mid' },
       { v: r.recorded ? r.status : '-', s: STYLES[family(r.status, state.codeOf.get(r.status))] && r.recorded && r.status ? family(r.status, state.codeOf.get(r.status)) : 'mid' },
-      t(r.raw.in), t(r.raw.lo), t(r.raw.li), t(r.raw.out), { v: decimal(r.net), s: 'num' }, { v: r.lateMin || '', s: 'mid' },
+      t(r.raw.in), t(r.raw.out), { v: decimal(r.net), s: 'num' }, { v: r.lateMin || '', s: 'mid' },
       { v: r.checkOut ? yes(r.autoOut) : '', s: 'mid' }, { v: r.perm, s: 'mid' }, { v: r.note, s: 'text' }, { v: r.auto ? 'Auto' : '', s: 'mid' }, ...(by ? [{ v: r.by, s: 'text' }] : []),
     ]);
     const sumCols = ['Person', 'Month', 'Present', 'Leave', 'Absent', 'Permission', 'Late days', 'Hours worked', 'Days deducted'];

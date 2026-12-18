@@ -39,7 +39,7 @@ test('HR-04 one row per day from the joining date to today, newest first, "-" da
   assert.equal(rows[0].date, TODAY);
   assert.equal(rows.at(-1).date, '2026-12-10');
   const r = rows.find((x) => x.date === '2026-12-15');
-  assert.deepEqual([r.status, r.checkIn, r.lunchOut, r.lunchIn, r.checkOut, r.net, r.lateMin, r.recorded], ['P', '9:00 AM', '1:00 PM', '1:45 PM', '6:00 PM', 495, 0, true]);
+  assert.deepEqual([r.status, r.checkIn, r.checkOut, r.net, r.lateMin, r.recorded], ['P', '9:00 AM', '6:00 PM', 495, 0, true]);
   assert.equal(rows.find((x) => x.date === '2026-12-16').recorded, false);
   const left = historyRows({ people: [{ ...eve, date_of_leaving: '2026-12-12' }], days: [], from: '2026-12-01', to: TODAY, today: TODAY });
   assert.deepEqual([left[0].date, left.at(-1).date], ['2026-12-12', '2026-12-10']);

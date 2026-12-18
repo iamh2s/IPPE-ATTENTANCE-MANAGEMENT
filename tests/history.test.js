@@ -133,9 +133,9 @@ test('HS-05 the CSV download: BOM, 12-hour times, a formula-looking name neutral
   assert.equal(blobs.length, 1);
   assert.deepEqual([...new Uint8Array(await blobs[0].arrayBuffer()).slice(0, 3)], [0xef, 0xbb, 0xbf]); // the UTF-8 byte order mark
   const lines = (await blobs[0].text()).split('\r\n');
-  assert.equal(lines[0], 'Person,Code,Date,Day,Status,Check-in,Lunch out,Lunch in,Check-out,Hours worked,Late minutes,Auto check-out,Permission,Note,Auto mark,Marked by');
+  assert.equal(lines[0], 'Person,Code,Date,Day,Status,Check-in,Check-out,Hours worked,Late minutes,Auto check-out,Permission,Note,Auto mark,Marked by');
   assert.ok(lines.some((l) => l.startsWith("'=Raj Two,R2,") && l.includes(',A,')));
-  assert.ok(lines.some((l) => /^Eve One,E1,.*,P,9:00 AM,,,5:00 PM,8,,No,/.test(l)));
+  assert.ok(lines.some((l) => /^Eve One,E1,.*,P,9:00 AM,5:00 PM,8,,No,/.test(l)));
   assert.equal(history().length, 12); // everyone: 12 calendar months, one call each
   assert.match(page['#status'].textContent, /limited to 12 months/);
 });

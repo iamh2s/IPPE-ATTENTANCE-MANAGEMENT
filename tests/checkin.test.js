@@ -34,7 +34,7 @@ const row = (o = {}) => ({ employee_id: 'u1', att_date: T, check_in: `${T}T03:30
 
 beforeEach(() => {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
-  page = Object.fromEntries(['#ci-card', '#ci-sw', '#ci-sw-t', '#ci-lunch', '#ci-text', '#ci-note', '#ci-loc', '#h-ci', '#alert', '#status'].map((id) => [id, new Node_(id)]));
+  page = Object.fromEntries(['#ci-card', '#ci-sw', '#ci-sw-t', '#ci-text', '#ci-note', '#ci-loc', '#h-ci', '#alert', '#status'].map((id) => [id, new Node_(id)]));
   const listeners = [];
   globalThis.document = { visibilityState: 'visible', activeElement: null, querySelector: (s) => page[s], addEventListener: (t, f) => t === 'visibilitychange' && listeners.push(f), fire: () => listeners.forEach((f) => f()) };
   calls = [];
@@ -69,39 +69,23 @@ async function card({ rows = [], onChange } = {}) {
   return m;
 }
 
-test('K-01 a second tap just after "Check in" does not start lunch; after 1.5 s the button works', async () => {
+test('K-01 a second tap just after "Check in" does not ask to check out; after 1.5 s the switch works', async () => {
   await card();
   server.reply.check_in = row();
-  server.reply.start_lunch = row({ lunch_start: `${T}T07:00:00Z` });
-  page['#ci-sw'].click();
-  await flush();
-  assert.equal(page['#ci-lunch'].textContent, 'Start lunch', 'the lunch button appeared');
-  assert.equal(page['#ci-lunch'].getAttribute('aria-disabled'), 'true');
-  assert.equal(page['#ci-sw'].getAttribute('aria-disabled'), 'true', 'the switch is locked too');
-  page['#ci-lunch'].click();
-  await flush();
-  assert.ok(!calls.includes('start_lunch'), 'the second tap did nothing');
-  mock.timers.tick(1500);
-  assert.equal(page['#ci-lunch'].getAttribute('aria-disabled'), null);
-  page['#ci-lunch'].click();
-  await flush();
-  assert.ok(calls.includes('start_lunch'));
-});
-
-test('K-02 a second tap just after "End lunch" does not check out', async () => {
-  await card({ rows: [row({ lunch_start: `${T}T07:00:00Z` })] });
-  assert.equal(page['#ci-lunch'].textContent, 'End lunch');
-  server.reply.end_lunch = row({ lunch_start: `${T}T07:00:00Z`, lunch_end: `${T}T08:00:00Z` });
   server.reply.check_out = row({ check_out: `${T}T12:30:00Z` });
-  page['#ci-lunch'].click();
-  await flush();
-  assert.equal(page['#ci-lunch'].hidden, true, 'one lunch a day');
-  assert.equal(page['#ci-sw'].getAttribute('aria-checked'), 'true');
   page['#ci-sw'].click();
   await flush();
-  assert.ok(!calls.includes('check_out'));
+  assert.equal(page['#ci-sw'].getAttribute('aria-checked'), 'true');
+  assert.equal(page['#ci-sw'].getAttribute('aria-disabled'), 'true', 'the switch is locked');
+  page['#ci-sw'].click();
+  await flush();
   assert.deepEqual(confirms, [], 'the locked switch does not even ask');
-  assert.equal(page['#ci-sw'].getAttribute('aria-disabled'), 'true');
+  assert.ok(!calls.includes('check_out'), 'the second tap did nothing');
+  mock.timers.tick(1500);
+  assert.equal(page['#ci-sw'].getAttribute('aria-disabled'), null);
+  page['#ci-sw'].click();
+  await flush();
+  assert.ok(calls.includes('check_out'));
 });
 
 test('K-03 the lock survives a render in between (a ping) and ends by itself', async () => {
@@ -112,10 +96,8 @@ test('K-03 the lock survives a render in between (a ping) and ends by itself', a
   server.rows = [row()];
   document.fire(); // coming back to the page re-reads the card and renders again
   await flush();
-  assert.equal(page['#ci-lunch'].getAttribute('aria-disabled'), 'true');
   assert.equal(page['#ci-sw'].getAttribute('aria-disabled'), 'true');
   mock.timers.tick(1500);
-  assert.equal(page['#ci-lunch'].getAttribute('aria-disabled'), null);
   assert.equal(page['#ci-sw'].getAttribute('aria-disabled'), null);
   assert.ok(m);
 });
@@ -139,12 +121,12 @@ test('K-04 a successful action tells the dashboard (onChange); a failed one does
 
 test('K-05 after a refused action the card re-reads today and keeps the alert', async () => {
   await card();
-  server.rows = [row({ lunch_start: `${T}T07:00:00Z` })]; // done on another device
+  server.rows = [row()]; // done on another device
   server.fail = { check_in: 'already_checked_in' };
   page['#ci-sw'].click();
   await flush();
   assert.ok(page['#alert'].textContent.length > 0, 'the refusal is shown');
-  assert.equal(page['#ci-lunch'].textContent, 'End lunch', 'the card caught up with the server');
+  assert.match(page['#ci-text'].textContent, /^Checked in at /, 'the card caught up with the server');
   assert.equal(page['#ci-sw'].getAttribute('aria-checked'), 'true');
 });
 
@@ -154,36 +136,26 @@ test('K-06 coming back to the page picks up a check-in made elsewhere, without t
   server.rows = [row()];
   document.fire();
   await flush();
-  assert.equal(page['#ci-lunch'].textContent, 'Start lunch');
+  assert.equal(page['#ci-sw'].getAttribute('aria-checked'), 'true');
   assert.equal(page['#alert'].textContent, 'kept');
 });
 
-test('K-07 when the pressed lunch button hides (end lunch), focus goes to the switch', async () => {
-  await card({ rows: [row({ lunch_start: `${T}T07:00:00Z` })] });
-  server.reply.end_lunch = row({ lunch_start: `${T}T07:00:00Z`, lunch_end: `${T}T08:00:00Z` });
-  page['#ci-lunch'].focus();
-  page['#ci-lunch'].click();
-  await flush();
-  assert.equal(page['#ci-lunch'].hidden, true);
-  assert.equal(document.activeElement, page['#ci-sw']);
-});
-
-test('K-08 the pressed button is busy while the request runs', async () => {
-  await card({ rows: [row()] });
+test('K-08 the pressed switch is busy while the request runs', async () => {
+  await card();
   let release;
-  globalThis.__ci.rpc = (name) => (name === 'start_lunch' ? new Promise((r) => (release = () => r(row({ lunch_start: `${T}T07:00:00Z` })))) : Promise.resolve([]));
-  page['#ci-lunch'].click();
+  globalThis.__ci.rpc = (name) => (name === 'check_in' ? new Promise((r) => (release = () => r(row()))) : Promise.resolve([]));
+  page['#ci-sw'].click();
   await flush();
-  assert.equal(page['#ci-lunch'].getAttribute('aria-busy'), 'true');
+  assert.equal(page['#ci-sw'].getAttribute('aria-busy'), 'true');
   release();
   await flush();
-  assert.equal(page['#ci-lunch'].getAttribute('aria-busy'), null);
+  assert.equal(page['#ci-sw'].getAttribute('aria-busy'), null);
 });
 
 test('K-09 the status line carries the result, and the notes use the shared wording', async () => {
   await card({ rows: [row({ lunch_start: `${T}T07:00:00Z`, lunch_end: `${T}T08:00:00Z` })] });
   server.reply.check_out = row({ lunch_start: `${T}T07:00:00Z`, lunch_end: `${T}T08:00:00Z`, check_out: `${T}T12:00:00Z` });
-  page['#ci-sw'].click(); // after lunch the switch is ON: turning it OFF checks out
+  page['#ci-sw'].click(); // an old day with a lunch: the lunch is still taken off the hours
   await flush();
   assert.equal(page['#status'].textContent, 'Checked out at 5:30 PM. Worked 7 h 30 min.');
   assert.match(page['#ci-note'].textContent, /Short by 30 min/);
@@ -257,20 +229,6 @@ test('K-14 inside:false tells the person to go back; a missing inside keeps "Ins
   assert.doesNotMatch(page['#ci-text'].textContent, /outside the zone/);
 });
 
-test('K-15 a ping that checks the person out moves focus from the hidden lunch button to the switch', async (t) => {
-  withPosition(t);
-  server.reply.ping_location = row({ check_out: `${T}T08:40:00Z`, auto_out: true });
-  await card({ rows: [row()] });
-  page['#ci-lunch'].hidden = false;
-  document.activeElement = page['#ci-lunch'];
-  server.rows = [row()];
-  document.fire(); // re-read, then a forced ping
-  await flush();
-  await flush();
-  assert.equal(page['#ci-lunch'].hidden, true);
-  assert.equal(document.activeElement, page['#ci-sw']);
-});
-
 test('K-16 "Finding your location..." shows in #ci-loc while the position is awaited', async (t) => {
   await card();
   let answer;
@@ -300,11 +258,11 @@ test('K-17 the "not checked in" note is built from RULES', async () => {
 
 // ---- the ON/OFF switch ----
 const sw = () => page['#ci-sw'];
-const state = () => [sw().getAttribute('aria-checked'), sw().getAttribute('aria-disabled'), page['#ci-sw-t'].textContent, page['#ci-lunch'].hidden];
+const state = () => [sw().getAttribute('aria-checked'), sw().getAttribute('aria-disabled'), page['#ci-sw-t'].textContent];
 
-test('K-18 not checked in: switch OFF and enabled, no lunch button; it is a labelled switch in the real page', async () => {
+test('K-18 not checked in: switch OFF and enabled, it is a labelled switch in the real page', async () => {
   await card();
-  assert.deepEqual(state(), ['false', null, 'OFF', true]);
+  assert.deepEqual(state(), ['false', null, 'OFF']);
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const tag = html.match(/<button id="ci-sw"[^>]*>/)[0];
   assert.match(tag, /type="button"/);
@@ -318,13 +276,13 @@ test('K-18 not checked in: switch OFF and enabled, no lunch button; it is a labe
 
 test('K-19 turning the switch OFF asks first; Cancel does nothing and it stays ON', async () => {
   await card({ rows: [row()] });
-  assert.deepEqual(state(), ['true', null, 'ON', false]);
+  assert.deepEqual(state(), ['true', null, 'ON']);
   answerYes = false;
   sw().click();
   await flush();
   assert.deepEqual(confirms, ["Check out now? You can't check in again today."]);
   assert.ok(!calls.includes('check_out'));
-  assert.deepEqual(state(), ['true', null, 'ON', false]);
+  assert.deepEqual(state(), ['true', null, 'ON']);
   assert.equal(page['#alert'].textContent, '');
 });
 
@@ -340,7 +298,7 @@ test('K-20 OK on the question checks out; the switch flips only after success an
   release();
   await flush();
   assert.equal(sw().getAttribute('aria-busy'), null);
-  assert.deepEqual(state(), ['false', 'true', 'OFF', true]);
+  assert.deepEqual(state(), ['false', 'true', 'OFF']);
 });
 
 test('K-21 checking in shows "Checking in…" and flips only after success', async () => {
@@ -354,30 +312,18 @@ test('K-21 checking in shows "Checking in…" and flips only after success', asy
   assert.equal(page['#ci-text'].textContent, 'Checking in…');
   release();
   await flush();
-  assert.deepEqual(state().slice(0, 3), ['true', 'true', 'ON']); // locked for 1.5 s
+  assert.deepEqual(state(), ['true', 'true', 'ON']); // locked for 1.5 s
   assert.match(page['#ci-text'].textContent, /^Checked in at /);
 });
 
 test('K-22 done: switch OFF and disabled; status says done with the time and hours; clicks do nothing', async () => {
   await card({ rows: [row({ check_out: `${T}T12:30:00Z` })] });
-  assert.deepEqual(state(), ['false', 'true', 'OFF', true]);
+  assert.deepEqual(state(), ['false', 'true', 'OFF']);
   assert.equal(page['#ci-text'].textContent, 'Done for today. Checked out at 6:00 PM. Worked 9 h 00 min.');
   sw().click();
   await flush();
   assert.deepEqual(confirms, []);
   assert.ok(!calls.includes('check_in'));
-});
-
-test('K-23 lunch: switch ON but disabled, note says end lunch first, End lunch shown', async () => {
-  await card({ rows: [row({ lunch_start: `${T}T07:00:00Z` })] });
-  assert.deepEqual(state(), ['true', 'true', 'ON', false]);
-  assert.equal(page['#ci-lunch'].textContent, 'End lunch');
-  assert.match(page['#ci-note'].textContent, /End your lunch first\./);
-});
-
-test('K-24 back from lunch: switch ON and enabled, no lunch button', async () => {
-  await card({ rows: [row({ lunch_start: `${T}T07:00:00Z`, lunch_end: `${T}T08:00:00Z` })] });
-  assert.deepEqual(state(), ['true', null, 'ON', true]);
 });
 
 test('K-25 a refused check-in leaves the switch OFF with aria-checked="false" and the message shown', async () => {
@@ -386,7 +332,7 @@ test('K-25 a refused check-in leaves the switch OFF with aria-checked="false" an
     server.fail = { check_in: code };
     sw().click();
     await flush();
-    assert.deepEqual(state().slice(0, 3), ['false', null, 'OFF'], code);
+    assert.deepEqual(state(), ['false', null, 'OFF'], code);
     assert.ok(page['#alert'].textContent.length > 0, code);
     assert.equal(sw().getAttribute('aria-busy'), null);
   }
@@ -397,7 +343,7 @@ test('K-26 a network error on check-out keeps the switch ON', async () => {
   server.fail = { check_out: 'network' };
   sw().click();
   await flush();
-  assert.deepEqual(state().slice(0, 3), ['true', null, 'ON']);
+  assert.deepEqual(state(), ['true', null, 'ON']);
   assert.ok(page['#alert'].textContent.length > 0);
 });
 
@@ -405,7 +351,7 @@ test('K-27 an automatic check-out shows the switch OFF with the reason', async (
   withPosition(t);
   server.reply.ping_location = row({ check_out: `${T}T08:40:00Z`, auto_out: true });
   await card({ rows: [row()] });
-  assert.deepEqual(state().slice(0, 3), ['false', 'true', 'OFF']);
+  assert.deepEqual(state(), ['false', 'true', 'OFF']);
   assert.equal(page['#ci-loc'].textContent, 'You left the zone at 2:10 PM and were checked out.');
 });
 
@@ -420,7 +366,7 @@ test('K-28 a second tap while the check-out runs does not ask again', async () =
   assert.equal(confirms.length, 1, 'asked once');
   release();
   await flush();
-  assert.deepEqual(state(), ['false', 'true', 'OFF', true]);
+  assert.deepEqual(state(), ['false', 'true', 'OFF']);
 });
 
 // ---- Sundays and company holidays ----

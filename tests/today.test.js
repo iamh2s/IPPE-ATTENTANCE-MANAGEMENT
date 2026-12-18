@@ -6,7 +6,6 @@ import { todayState, groupToday, labelOf, rosterOf, STATES, LABEL } from '../js/
 const WEEKDAY = false;
 const SUNDAY = true;
 const open = { check_in: '2026-12-16T03:45:00Z', check_out: null, lunch_start: null, lunch_end: null, auto_out: false };
-const lunching = { ...open, lunch_start: '2026-12-16T07:00:00Z', lunch_end: null };
 const back = { ...open, lunch_start: '2026-12-16T07:00:00Z', lunch_end: '2026-12-16T08:00:00Z' };
 const done = { ...back, check_out: '2026-12-16T12:30:00Z' };
 const autoOut = { ...done, auto_out: true };
@@ -54,15 +53,11 @@ describe('no check-in row', () => {
 });
 
 describe('a check-in row', () => {
-  test('in the office, no lunch yet: In', () => {
+  test('in the office: In', () => {
     assert.equal(todayState({ check: open, sunday: WEEKDAY }), 'in');
   });
 
-  test('lunch started and not ended: On lunch', () => {
-    assert.equal(todayState({ check: lunching, sunday: WEEKDAY }), 'lunch');
-  });
-
-  test('back from lunch, not checked out: In', () => {
+  test('an old row with a lunch taken, not checked out: In', () => {
     assert.equal(todayState({ check: back, sunday: WEEKDAY }), 'in');
   });
 

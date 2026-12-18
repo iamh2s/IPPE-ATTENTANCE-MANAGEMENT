@@ -27,6 +27,7 @@ export const ACTIONS = {
   leave_adjust: 'Leave balance adjustment',
   policy_edit: 'Policy change',
   owner_change: 'Owner change',
+  overtime_change: 'Overtime change',
   department_change: 'Department change',
 };
 export const auditTime = askedOn; // the India date and a 12-hour time

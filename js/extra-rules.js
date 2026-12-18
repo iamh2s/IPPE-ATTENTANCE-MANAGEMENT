@@ -36,7 +36,7 @@ export function odProblem({ date, place, reason, today, holidays = new Set() }) 
   return window7to90(date, today) || off || text('place', place, 100) || text('reason', reason, REASON_MAX);
 }
 
-const OT_START = 18 * 60; // the work day ends at 6:00 PM; request_overtime refuses an earlier start (overtime_outside)
+const OT_START = 18 * 60 + 30; // the work day ends at 6:30 PM; request_overtime refuses an earlier start (overtime_outside)
 
 export function overtimeProblem({ date, from, to, note, today, now }) {
   if (!real(date)) return 'Pick the day.';
@@ -44,7 +44,7 @@ export function overtimeProblem({ date, from, to, note, today, now }) {
   if (gap(today, date) > OT_BACK) return `The day can be at most ${OT_BACK} days ago.`;
   if (hm(from) === null) return 'Enter the time you started the extra work (From).';
   if (hm(to) === null) return 'Enter the time you finished the extra work (To).';
-  if (hm(from) < OT_START) return 'Overtime starts at 6:00 PM or later.';
+  if (hm(from) < OT_START) return 'Overtime starts at 6:30 PM or later.';
   if (hm(to) <= hm(from)) return 'To must be after From, on the same day.';
   if (date === today && to > now) return 'That time has not happened yet today.';
   return text('note', note, REASON_MAX);
@@ -83,7 +83,6 @@ export const permissionText = (r) => `Permission ${hm12(r.from)} to ${hm12(r.to)
 export function holidayWorkText(r) {
   if (!r.check_in) return 'Holiday work: no check-in time on record';
   const parts = [`in ${showTime(r.check_in)}`];
-  if (r.lunch_start && r.lunch_end) parts.push(`lunch ${showTime(r.lunch_start)} to ${showTime(r.lunch_end)}`);
   if (!r.check_out) return `Holiday work: ${parts.join(', ')}, no check-out yet`;
   parts.push(`out ${showTime(r.check_out)}`, `worked ${fmtHours(netMinutes(r))}`);
   return `Holiday work: ${parts.join(', ')}`;

@@ -113,9 +113,8 @@
         <p id="ci-text"></p>
         <p id="ci-note" class="note"></p>
         <p id="ci-loc" class="note" role="status"></p>
-        <p id="ci-tip" class="note">Switch ON when you start work and OFF when you finish. Forgot to switch OFF? The app does it at 6:00 PM. No check-in on a working day = Absent (A).</p>
+        <p id="ci-tip" class="note">Switch ON when you start work and OFF when you finish. Forgot to switch OFF? The app does it at 6:30 PM. No check-in on a working day = Absent (A).</p>
       </div>
-      <button id="ci-lunch" type="button" class="btn" hidden></button>
     </section>
     <section id="bal-card" class="card" aria-labelledby="h-bal" hidden>
       <h3 id="h-bal">My leave balance, <span id="bal-year"></span></h3>
@@ -131,7 +130,7 @@
       <li data-for="own"><a class="btn" href="#my" data-focus="pm-h" aria-describedby="q-pm">Ask for permission</a><span id="q-pm" class="note">Up to 2 hours. 2 free a month. From the 3rd, half a day is cut.</span></li>
       <li data-for="own"><a class="btn" href="#my" data-focus="od-h" aria-describedby="q-od">On duty (OD)</a><span id="q-od" class="note">Working at another site. Your supervisor approves.</span></li>
       <li data-for="own"><a class="btn" href="#my" data-focus="fix-h" aria-describedby="q-fix">Fix my times</a><span id="q-fix" class="note">A wrong or missing time in the last 31 days. HR approves.</span></li>
-      <li data-for="labour"><a class="btn" href="#my" data-focus="ot-h" aria-describedby="q-ot">Overtime</a><span id="q-ot" class="note">After 6:00 PM, on a day you checked in. Your supervisor approves. Every 8 approved hours = 1 comp-off day.</span></li>
+      <li data-for="labour"><a class="btn" href="#my" data-focus="more-wrap" aria-describedby="q-ot">My overtime</a><span id="q-ot" class="note">After 6:30 PM your switch time is overtime. Your supervisor approves. Every 8 approved hours = 1 comp-off day.</span></li>
       <li data-for="own"><a class="btn" href="#my">My attendance</a></li>
       <li data-for="own"><a class="btn" href="#policies">Policies</a></li>
       <li data-for="hr"><a class="btn" href="#mark">Mark attendance</a></li>
@@ -212,7 +211,7 @@
     <div class="table-wrap" tabindex="0" role="region" aria-label="My attendance table">
       <table id="my-table">
         <caption></caption>
-        <thead><tr><th scope="col">Date</th><th scope="col">Day</th><th scope="col">Status</th><th scope="col">In</th><th scope="col">Lunch out</th><th scope="col">Lunch in</th><th scope="col">Out</th><th scope="col">Hours</th><th scope="col">Note</th><th scope="col" class="no-print"><span class="sr-only">Fix</span></th></tr></thead>
+        <thead><tr><th scope="col">Date</th><th scope="col">Day</th><th scope="col">Status</th><th scope="col">In</th><th scope="col">Out</th><th scope="col">Hours</th><th scope="col">Note</th><th scope="col" class="no-print"><span class="sr-only">Fix</span></th></tr></thead>
         <tbody></tbody>
       </table>
     </div>
@@ -272,7 +271,7 @@
 
     <form id="ot-form" class="card no-print" autocomplete="off">
       <h3 id="ot-h" tabindex="-1">Overtime</h3>
-      <p class="note">Worked extra time on a day in the last 31 days? Enter the hours here. Overtime must be after 6:00 PM on a day you checked in, and end by your check-out time (after the automatic 6:00 PM check-out, by 11:59 PM). Your supervisor or HR decides.</p>
+      <p class="note">Worked extra time on a day in the last 31 days? Enter the hours here. Overtime must be after 6:30 PM on a day you checked in, and end by your check-out time (after the automatic 6:30 PM check-out, by 11:59 PM). Your supervisor or HR decides.</p>
       <div class="grid">
         <label class="field"><span>Day</span><input id="ot-date" type="date" required></label>
         <label class="field"><span>From</span><input id="ot-from" type="time" required></label>
@@ -295,7 +294,7 @@
       <p id="pm-warn" class="note warn" role="status"></p>
       <div class="actions"><button type="submit" class="btn primary">Send request</button></div>
     </form>
-    <div class="table-wrap no-print" tabindex="0" role="region" aria-label="My on-duty, overtime and permission requests table">
+    <div id="more-wrap" class="table-wrap no-print" tabindex="0" role="region" aria-label="My on-duty, overtime and permission requests table">
       <table id="more-table">
         <caption>My on-duty, overtime and permission requests</caption>
         <thead><tr><th scope="col">Day</th><th scope="col">Request</th><th scope="col">Reason</th><th scope="col">Status</th><th scope="col">Asked on</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
@@ -652,7 +651,7 @@
     <h3>Day by day</h3>
     <div class="table-wrap tall" tabindex="0" role="region" aria-label="Day by day table">
       <table id="hist-table"><caption></caption>
-        <thead><tr><th scope="col">Person</th><th scope="col">Date</th><th scope="col">Day</th><th scope="col">Status</th><th scope="col">Check-in</th><th scope="col">Lunch out</th><th scope="col">Lunch in</th><th scope="col">Check-out</th><th scope="col">Hours worked</th><th scope="col">Late minutes</th><th scope="col">Auto check-out</th><th scope="col">Permission</th><th scope="col">Note</th><th scope="col" id="hist-by">Marked by</th></tr></thead>
+        <thead><tr><th scope="col">Person</th><th scope="col">Date</th><th scope="col">Day</th><th scope="col">Status</th><th scope="col">Check-in</th><th scope="col">Check-out</th><th scope="col">Hours worked</th><th scope="col">Late minutes</th><th scope="col">Auto check-out</th><th scope="col">Permission</th><th scope="col">Note</th><th scope="col" id="hist-by">Marked by</th></tr></thead>
         <tbody></tbody></table>
     </div>
   </section>

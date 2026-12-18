@@ -4,10 +4,10 @@ export const PING_MS = 2 * 60 * 1000;
 export const MAX_ACCURACY_M = 150; // a worse fix is not used to place a zone
 export const RADIUS = { min: 100, max: 2000, def: 150 }; // indoor GPS is rough, so zones are never tiny
 
-// Send a location ping now? Only while checked in and not on lunch, and only while the page is visible.
+// Send a location ping now? Only while checked in, and only while the page is visible.
 // force: the page just became visible again, so send one at once instead of waiting out the 2 minutes.
 export const shouldPing = ({ stage, visible, last, now, force = false }) =>
-  (stage === 'working' || stage === 'out') && visible && (force || last == null || now - last >= PING_MS);
+  stage === 'working' && visible && (force || last == null || now - last >= PING_MS);
 
 export const accuracyOk = (m) => Number.isFinite(m) && m >= 0 && m <= MAX_ACCURACY_M;
 

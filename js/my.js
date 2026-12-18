@@ -161,8 +161,6 @@ function render(allTime) {
         el('td', {}, weekday(d), holidayName(d, state.holidayNames) && el('span', { class: 'muted block' }, `Holiday: ${holidayName(d, state.holidayNames)}`)),
         el('td', {}, r ? [chip(r.status, c), ` ${c?.label ?? ''}`] : el('span', { class: 'muted' }, 'Not marked')),
         el('td', {}, at(t?.check_in), t && !isOffDay(d, state.holidays) && isLate(t.check_in) ? ' (late)' : ''),
-        el('td', {}, at(t?.lunch_start)),
-        el('td', {}, at(t?.lunch_end)),
         el('td', {}, at(t?.check_out), t?.auto_out ? el('span', { class: 'muted' }, ' Auto') : ''),
         el('td', {}, net !== null ? fmtHours(net) : '', dayNotes(t, today()).map((n) => el('span', { class: 'muted block' }, n))),
         el('td', {}, r?.note ?? '', view.work.has(d) && el('span', { class: 'muted block' }, `Holiday work: ${holidayWorkStatus(view.work.get(d))}`)),

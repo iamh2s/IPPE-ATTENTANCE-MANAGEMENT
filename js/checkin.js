@@ -1,12 +1,12 @@
-// Dashboard card: an ON/OFF switch (ON = checked in) for check in and check out, and a lunch button, for myself. Times come from the server; this only shows them.
+// Dashboard card: an ON/OFF switch (ON = checked in) for check in and check out,, for myself. Times come from the server; this only shows them.
 // Check-in sends the device position (if any) and the server decides whether it is inside a zone. While checked in, a ping every 2 minutes
-// (page visible, not on lunch) lets the server check the person out when they leave the zone. Honest limit: a fake-location app can fool this.
+// (page visible) lets the server check the person out when they leave the zone. Honest limit: a fake-location app can fool this.
 import { rpc, state } from './api.js';
 import { $, run, say, on, off, today, addDays, stamp, errorText } from './dom.js';
 import { here, shouldPing, whereError } from './geo.js';
 import { holidayCard } from './checkin-rules.js';
 import { isOffDay } from './holidays-rules.js';
-import { showTime, fmtHours, isLate, netMinutes, lunchMinutes, isMissed, dayNotes, dayRuleText, actionText, stage } from './hours.js';
+import { showTime, fmtHours, isLate, netMinutes, isMissed, dayNotes, dayRuleText, actionText, stage } from './hours.js';
 
 const fresh = stamp();
 let row = null; // today's checkins row, or null
@@ -25,9 +25,7 @@ const LOCK_MS = 1500;
 const OUTSIDE = 'You are outside the zone. Go back or you will be checked out.';
 const hm = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
 
-// the lunch button per stage: [RPC, label]; the switch is ON from check-in until check-out
-const LUNCH = { working: ['start_lunch', 'Start lunch'], lunch: ['end_lunch', 'End lunch'] };
-const ON = new Set(['working', 'lunch', 'out']);
+const ON = new Set(['working']); // the switch is ON from check-in until check-out
 
 // cb runs after every successful action, so the dashboard can re-read its numbers.
 export function init(cb) {
@@ -38,7 +36,6 @@ export function init(cb) {
     if (out && !confirm("Check out now? You can't check in again today.")) return;
     act(out ? 'check_out' : 'check_in', $('#ci-sw'));
   });
-  on($('#ci-lunch'), () => act($('#ci-lunch').dataset.rpc, $('#ci-lunch')));
   setInterval(() => ping(false), 15000);
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible') return;
@@ -147,9 +144,7 @@ async function ping(force) {
     locNote = errorText(e);
   } finally {
     pinging = false;
-    const held = document.activeElement; // an auto check-out hides the lunch button: do not drop focus on the page
     render();
-    if (held?.hidden && held === $('#ci-lunch')) $('#ci-sw').focus();
   }
 }
 
@@ -161,12 +156,9 @@ function render() {
   const text = {
     in: 'You have not checked in today.',
     working: `Checked in at ${row && showTime(row.check_in)}${late()}.${outside ? ` ${OUTSIDE}` : zoneName ? ` Inside ${zoneName}.` : ''}`,
-    lunch: `On lunch since ${row?.lunch_start && showTime(row.lunch_start)}.`,
-    out: `Back from lunch after ${fmtHours(lunchMinutes(row))}. Checked in at ${row && showTime(row.check_in)}${late()}.${outside ? ` ${OUTSIDE}` : ''}`,
     done: net === null ? 'Done for today.' : `Done for today. Checked out at ${showTime(row.check_out)}. Worked ${fmtHours(net)}.`,
   }[s];
   const notes = [];
-  if (s === 'lunch') notes.push('End your lunch first.');
   if (s === 'done') {
     notes.push(...dayNotes(row, today()).map((n) => `${n}.`));
   }
@@ -181,13 +173,5 @@ function render() {
   const checked = ON.has(s);
   sw.setAttribute('aria-checked', checked);
   $('#ci-sw-t').textContent = checked ? 'ON' : 'OFF';
-  off(sw, locked || s === 'lunch' || s === 'done' || (s === 'in' && day.closed)); // lunch: end it first; done: no second check-in today; closed: staff on a Sunday
-  const l = $('#ci-lunch');
-  const next = LUNCH[s];
-  l.hidden = !next;
-  off(l, locked);
-  if (next) {
-    l.dataset.rpc = next[0];
-    l.textContent = next[1];
-  }
+  off(sw, locked || s === 'done' || (s === 'in' && day.closed)); // done: no second check-in today; closed: admin staff on a Sunday
 }

@@ -60,10 +60,9 @@ export function historyRows({ people, days, from, to, today, holidays = new Set(
         id: p.id, name: p.full_name, code: p.emp_code ?? '', department: p.department ?? '', worker: p.worker_type ?? 'staff',
         date: d, day: weekday(d), off: isOffDay(d, holidays), recorded: !!r,
         status: r?.status ?? '', auto: !!r?.auto, note: r?.note ?? '', by: r?.marked_by_name ?? '',
-        checkIn: r?.check_in ? showTime(r.check_in) : '', lunchOut: r?.lunch_start ? showTime(r.lunch_start) : '',
-        lunchIn: r?.lunch_end ? showTime(r.lunch_end) : '', checkOut: r?.check_out ? showTime(r.check_out) : '',
+        checkIn: r?.check_in ? showTime(r.check_in) : '', checkOut: r?.check_out ? showTime(r.check_out) : '',
         // for Excel: the clock time as a fraction of a day (a real time value)
-        raw: { in: r?.check_in, lo: r?.lunch_start, li: r?.lunch_end, out: r?.check_out },
+        raw: { in: r?.check_in, out: r?.check_out },
         // lateMin is 0 on a Sunday or company holiday: nothing is late there
         net, lateMin: isOffDay(d, holidays) ? 0 : lateMinutes(r?.check_in), autoOut: !!r?.auto_out,
         perm: r?.perm_from ? `${hm12(r.perm_from)} to ${hm12(r.perm_to)}` : '',

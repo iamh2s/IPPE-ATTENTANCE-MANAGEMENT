@@ -113,7 +113,7 @@ test('DB-06 quick buttons per role: staff, labourer, supervisor, HR', () => {
   const staff = ['Ask for leave', 'Ask for permission', 'On duty (OD)', 'Fix my times', 'My attendance', 'Policies'];
   assert.equal(BUTTONS.length, 15, 'every <li> in #quick was read');
   assert.deepEqual(labels({ role: 'employee', worker_type: 'staff' }), staff);
-  assert.deepEqual(labels({ role: 'employee', worker_type: 'labour' }), ['Ask for leave', 'Ask for permission', 'On duty (OD)', 'Fix my times', 'Overtime', 'My attendance', 'Policies']);
+  assert.deepEqual(labels({ role: 'employee', worker_type: 'labour' }), ['Ask for leave', 'Ask for permission', 'On duty (OD)', 'Fix my times', 'My overtime', 'My attendance', 'Policies']);
   assert.deepEqual(labels({ role: 'supervisor', worker_type: 'staff' }), ['Mark my team', 'Requests waiting for you', ...staff]);
   assert.deepEqual(labels({ role: 'hr' }), ['Mark attendance', 'Requests waiting', 'People', 'Reports', 'Attendance history', 'Leave balances']);
 });
@@ -125,7 +125,8 @@ test('DB-07 each request button opens its form on My attendance and names the he
   }
   const by = Object.fromEntries(BUTTONS.map((b) => [b.label, b]));
   assert.equal(by['Ask for permission'].tip, 'Up to 2 hours. 2 free a month. From the 3rd, half a day is cut.');
-  assert.equal(by.Overtime.tip, 'After 6:00 PM, on a day you checked in. Your supervisor approves. Every 8 approved hours = 1 comp-off day.');
+  assert.equal(by['My overtime'].tip, 'After 6:30 PM your switch time is overtime. Your supervisor approves. Every 8 approved hours = 1 comp-off day.');
+  assert.equal(by['My overtime'].focus, 'more-wrap', 'it opens the list of my own requests, overtime included');
   assert.equal(by['Requests waiting for you'].tip, 'Approve OD and overtime within 7 days. After that, HR decides.');
 });
 

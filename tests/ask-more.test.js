@@ -117,9 +117,9 @@ test('AM-03 a bad form sends nothing and says what to fix (OD without a place, o
 
 test('AM-04 overtime and permission send their own RPC with the HH:MM times and trimmed text', async () => {
   await open();
-  Object.assign(page['#ot-date'], { value: day(-1) }); Object.assign(page['#ot-from'], { value: '18:00' }); Object.assign(page['#ot-to'], { value: '20:00' }); Object.assign(page['#ot-note'], { value: ' Slab casting ' });
+  Object.assign(page['#ot-date'], { value: day(-1) }); Object.assign(page['#ot-from'], { value: '18:30' }); Object.assign(page['#ot-to'], { value: '20:00' }); Object.assign(page['#ot-note'], { value: ' Slab casting ' });
   await send('#ot-form');
-  assert.deepEqual(calls('request_overtime')[0][1], { p: { att_date: day(-1), from: '18:00', to: '20:00', note: 'Slab casting' } });
+  assert.deepEqual(calls('request_overtime')[0][1], { p: { att_date: day(-1), from: '18:30', to: '20:00', note: 'Slab casting' } });
   const d = workday(1, 1);
   Object.assign(page['#pm-date'], { value: d }); Object.assign(page['#pm-from'], { value: '10:00' }); Object.assign(page['#pm-to'], { value: '11:30' }); Object.assign(page['#pm-reason'], { value: ' Bank ' });
   await send('#pm-form');

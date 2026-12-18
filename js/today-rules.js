@@ -10,10 +10,10 @@ export function rosterOf({ me, profiles }) {
 
 // The order of the states is the order they are shown in.
 // The order the states are shown in. A mark code outside the list gets its own state, 'mark:<code>'.
-export const STATES = ['in', 'lunch', 'out', 'auto', 'leave', 'permission', 'duty', 'wfh', 'holiday', 'present', 'absent', 'notIn'];
+export const STATES = ['in', 'out', 'auto', 'leave', 'permission', 'duty', 'wfh', 'holiday', 'present', 'absent', 'notIn'];
 
 export const LABEL = {
-  in: 'In', lunch: 'On lunch', out: 'Out', auto: 'Auto-out (left the zone)', leave: 'On leave', permission: 'Permission (part day)',
+  in: 'In', out: 'Out', auto: 'Auto-out (left the zone)', leave: 'On leave', permission: 'Permission (part day)',
   duty: 'On duty', wfh: 'WFH', holiday: 'Holiday', present: 'Marked present', absent: 'Marked absent', notIn: 'Not checked in',
 };
 
@@ -25,7 +25,7 @@ export function todayState({ mark, check, sunday }) {
   if (check) {
     if (check.auto_out) return 'auto';
     const s = stage(check);
-    return s === 'lunch' ? 'lunch' : s === 'done' ? 'out' : 'in';
+    return s === 'done' ? 'out' : 'in';
   }
   if (mark) return MARK[mark] ?? `mark:${mark}`;
   return sunday ? 'holiday' : 'notIn';

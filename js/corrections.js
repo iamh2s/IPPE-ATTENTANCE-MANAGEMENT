@@ -2,7 +2,7 @@
 import { showTime, indiaDate } from './hours.js';
 
 export const WINDOW_DAYS = 31;
-export const FIELDS = [['check_in', 'Check-in'], ['lunch_start', 'Lunch out'], ['lunch_end', 'Lunch in'], ['check_out', 'Check-out']];
+export const FIELDS = [['check_in', 'Check-in'], ['check_out', 'Check-out']];
 const REASON_MAX = 300;
 // exactly the characters the server refuses in a reason: controls (incl. tab and line breaks) and invisible marks; ZWNJ and ZWJ (U+200C, U+200D) are allowed
 export const HIDDEN = /[\u0001-\u001F\u007F-\u009F\u061C\u200B\u200E\u200F\u2028-\u202E\u2060-\u2064\u2066-\u206F\u{FEFF}\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/u; // spelled \u{FEFF}: a security test bans the other spelling outside dom.js (it guards the CSV byte order mark)

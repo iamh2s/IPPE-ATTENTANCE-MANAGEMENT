@@ -73,7 +73,6 @@ export const isMissed = (r, today) => !!r && !r.check_out && r.att_date < today;
 export const isShort = (net, day) => net !== null && net < ruleOn(day).fullMin;
 // An automatic check-out (the person left the zone) is a guess at the end of the day: it counts no overtime. Only a real check-out does.
 export const overtimeMinutes = (net, r) => (net === null || r?.auto_out ? 0 : Math.max(0, net - ruleOn(r?.att_date).fullMin));
-export const lunchOverMinutes = (r) => Math.max(0, lunchMinutes(r) - ruleOn(r?.att_date).lunchMin);
 
 /** 485 -> '8 h 05 min'; 45 -> '45 min'. */
 export const fmtHours = (min) => {
@@ -86,8 +85,7 @@ export const fmtHours = (min) => {
 export const stage = (r) => {
   if (!r) return 'in';
   if (r.check_out) return 'done';
-  if (r.lunch_start && !r.lunch_end) return 'lunch';
-  return r.lunch_start ? 'out' : 'working';
+  return 'working';
 };
 
 /** The notes under a day, one wording for the dashboard card and the My attendance page. Empty for a normal day. */
@@ -98,8 +96,6 @@ export function dayNotes(r, today) {
   if (net !== null) {
     if (isShort(net, r.att_date)) notes.push(`Short by ${fmtHours(ruleOn(r.att_date).fullMin - net)}`);
     if (overtimeMinutes(net, r)) notes.push(`Overtime ${fmtHours(overtimeMinutes(net, r))}`);
-    if (!r.lunch_start) notes.push('No lunch taken');
-    if (lunchOverMinutes(r)) notes.push(`Lunch ${fmtHours(lunchOverMinutes(r))} over`);
     if (r.auto_out) notes.push('Auto check-out, no overtime');
   } else if (isMissed(r, today)) notes.push('Missed check-out');
   return notes;
@@ -109,7 +105,5 @@ export function dayNotes(r, today) {
 export const actionText = (name, r, offDay = false) => // offDay: a Sunday or company holiday, when nothing is late
   ({
     check_in: () => `Checked in at ${showTime(r.check_in)}${!offDay && isLate(r.check_in) ? ' (late)' : ''}.`,
-    start_lunch: () => `Lunch started at ${showTime(r.lunch_start)}.`,
-    end_lunch: () => `Lunch ended. ${fmtHours(lunchMinutes(r))} taken.`,
     check_out: () => `Checked out at ${showTime(r.check_out)}. Worked ${fmtHours(netMinutes(r) ?? 0)}.`,
   })[name]();

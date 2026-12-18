@@ -16,9 +16,9 @@ test('C-01 a day can be fixed when it is today or in the last 31 days, never in 
   assert.equal(canFix('not a date', TODAY), false);
 });
 
-test('C-02 the four fields are the four times the server accepts, with plain labels', () => {
-  assert.deepEqual(FIELDS.map(([k]) => k), ['check_in', 'lunch_start', 'lunch_end', 'check_out']);
-  assert.deepEqual(FIELDS.map(([, label]) => label), ['Check-in', 'Lunch out', 'Lunch in', 'Check-out']);
+test('C-02 the two fields are the two times people fix (lunch is gone), with plain labels', () => {
+  assert.deepEqual(FIELDS.map(([k]) => k), ['check_in', 'check_out']);
+  assert.deepEqual(FIELDS.map(([, label]) => label), ['Check-in', 'Check-out']);
 });
 
 test('C-03 a good request has no problem', () => {
@@ -76,7 +76,6 @@ test('C-05 the RPC argument is one object p with the trimmed reason', () => {
 
 test('C-06 a request reads as "Check-in to 9:05 AM", the time in India time from the real reply format', () => {
   assert.equal(changeText({ field: 'check_in', new_time: '2026-12-16T03:35:00+00:00' }), 'Check-in to 9:05 AM');
-  assert.equal(changeText({ field: 'lunch_end', new_time: '2026-12-16T08:40:00+00:00' }), 'Lunch in to 2:10 PM');
   assert.equal(changeText({ field: 'check_out', new_time: '2026-12-16T18:29:00+00:00' }), 'Check-out to 11:59 PM');
   assert.equal(changeText({ field: 'other', new_time: '2026-12-16T04:30:00+00:00' }), 'other to 10:00 AM');
 });
