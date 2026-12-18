@@ -31,7 +31,7 @@ const STATE = { me: {} };
 let page, server, n = 0;
 const flush = () => new Promise((r) => setImmediate(r));
 const D = today();
-const ot = (o = {}) => ({ id: 5, employee_id: 'l1', full_name: 'Lal Labour', att_date: D, from: '18:40', to: '20:10', minutes: 90, auto: true, hr_set: false, note: 'Recorded automatically from the switch', status: 'pending', can_decide: true, check_in: `${D}T03:30:00Z`, check_out: `${D}T14:40:00Z`, auto_out: false, last_seen_at: `${D}T14:35:00Z`, ...o });
+const ot = (o = {}) => ({ id: 5, employee_id: 'l1', full_name: 'Lal Labour', att_date: D, from: '18:40', to: '20:10', minutes: 90, auto: true, hr_set: false, note: 'Recorded automatically from the switch', status: 'pending', can_decide: true, check_in: `${D}T03:30:00Z`, check_out: `${D}T14:40:00Z`, auto_out: false, last_inside_at: `${D}T14:35:00Z`, ...o });
 
 beforeEach(() => {
   page = Object.fromEntries(['#ot-card', '#ot-mine', '#ot-tip', '#ot-table tbody', '#ot-mine-text', '#h-ot', '#alert', '#status'].map((s) => [s, new N()]));
@@ -89,10 +89,11 @@ test('OT-03 Approve and Reject send p_id and p_approve, reload, say the result, 
 
 test('OT-04 Change hours asks for the hours, sends minutes, and refuses a bad answer in words without calling the server', async () => {
   await open();
-  globalThis.prompt = () => '2:30';
+  const answers = ['2:30', ' Phone was off for an hour '];
+  globalThis.prompt = () => answers.shift();
   button('Change hours').click();
   await flush();
-  assert.deepEqual(sent('set_overtime_minutes'), { p_id: 5, p_minutes: 150 });
+  assert.deepEqual(sent('set_overtime_minutes'), { p_id: 5, p_minutes: 150, p_reason: 'Phone was off for an hour' });
   assert.match(page['#status'].textContent, /now 2 h 30 min/);
   assert.match(page['#ot-table tbody'].text(), /2 h 30 min, set by HR/);
   server.calls.length = 0;
@@ -100,6 +101,12 @@ test('OT-04 Change hours asks for the hours, sends minutes, and refuses a bad an
   button('Change hours').click();
   await flush();
   assert.match(page['#alert'].textContent, /at most 8 hours/);
+  const again = ['2', '   ']; // hours fine, reason blank: nothing is sent
+  globalThis.prompt = () => again.shift();
+  button('Change hours').click();
+  await flush();
+  assert.match(page['#alert'].textContent, /Type a reason/);
+  assert.equal(sent('set_overtime_minutes'), undefined);
   globalThis.prompt = () => null; // Cancel
   button('Change hours').click();
   await flush();

@@ -3,7 +3,7 @@
 import { rpc, state } from './api.js';
 import { $, el, emptyRow, run, say, fail, fmtDate, today } from './dom.js';
 import { fmtHours } from './hours.js';
-import { hoursText, timesText, parseHours, monthTotals } from './overtime-rules.js';
+import { hoursText, timesText, parseHours, reasonProblem, monthTotals } from './overtime-rules.js';
 
 let rows = [];
 
@@ -90,5 +90,9 @@ function change(r) {
   if (input === null) return; // cancelled
   const got = parseHours(input);
   if (got.problem) return fail(got.problem);
-  return act(r, () => rpc('set_overtime_minutes', { p_id: r.id, p_minutes: got.minutes }), `Hours changed: ${r.full_name}, ${fmtDate(r.att_date)}, now ${fmtHours(got.minutes)}.`);
+  const reason = prompt('Why are the hours changed? This is written to the audit log.');
+  if (reason === null) return; // cancelled
+  const bad = reasonProblem(reason);
+  if (bad) return fail(bad);
+  return act(r, () => rpc('set_overtime_minutes', { p_id: r.id, p_minutes: got.minutes, p_reason: reason.trim() }), `Hours changed: ${r.full_name}, ${fmtDate(r.att_date)}, now ${fmtHours(got.minutes)}.`);
 }

@@ -127,7 +127,7 @@ test('EX-22 overtime_outside says overtime starts at 6:30 PM or later (no check-
 });
 
 test('EX-23 an entry made by the switch reads as hours (HR\'s say so) with its three times; a typed one keeps its range', () => {
-  const auto = { auto: true, hr_set: false, from: '18:40', to: '20:10', minutes: 90, check_in: '2026-12-17T03:30:00Z', check_out: '2026-12-17T14:40:00Z', auto_out: false, last_seen_at: '2026-12-17T14:35:00Z' };
+  const auto = { auto: true, hr_set: false, from: '18:40', to: '20:10', minutes: 90, check_in: '2026-12-17T03:30:00Z', check_out: '2026-12-17T14:40:00Z', auto_out: false, last_inside_at: '2026-12-17T14:35:00Z' };
   assert.equal(overtimeText(auto), 'Overtime 1 h 30 min');
   assert.equal(overtimeText({ ...auto, minutes: 120, hr_set: true }), 'Overtime 2 h 00 min, set by HR');
   assert.equal(overtimeText({ auto: false, hr_set: false, from: '18:30', to: '20:00', minutes: 90 }), 'Overtime 6:30 PM to 8:00 PM (1 h 30 min)');
