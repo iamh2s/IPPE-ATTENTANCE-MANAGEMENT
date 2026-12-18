@@ -429,6 +429,7 @@ A person asks for CL, SL, HL, LOP or CO, from 7 days back to 90 ahead, over at m
 - A meta CSP cannot set `frame-ancestors` or `report-uri`.
 - Data is kept indefinitely until HR decides on retention.
 - A fake GPS position passes the zone check (T-75). A page that stops pinging is never checked out automatically (T-76).
+- Since spec M a fake GPS position also pays comp-off: it can hold a labourer's evening ON "inside" a zone, and that time becomes automatic overtime (8 h = 1 comp-off day). The control is the approval: the supervisor or HR sees the ON, OFF and last-sighting times.
 - **No 2FA on the code GitHub account (owner's decision, S-11).**
   - **Risk:** a password takeover of that account can push to `main`. That deploys the app (Pages, plus `schema.sql` through db-deploy) and can replace the repo's Actions secrets, or push a workflow on `main` that uses them.
   - **What limits it for the backups:** the backup job runs only the commit pinned in `CODE_REF`, so a takeover can't change what that job runs until someone bumps the pin after reviewing the diff (T-66). The backups live in the HR account, which the code account can't reach (T-67). Every change to `main` shows in the history and in GitHub's push emails.

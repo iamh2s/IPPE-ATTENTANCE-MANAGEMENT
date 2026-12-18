@@ -406,7 +406,14 @@ begin
   if private.india_min(now()) >= private.auto_out_min() and v_me.worker_type <> 'labour' then raise exception 'checkin_closed'; end if;  -- spec M, R5
   select * into v_row from public.checkins where employee_id = v_me.id and att_date = private.today() for update;
   if v_row.id is not null and v_row.check_out is null then raise exception 'already_checked_in'; end if;
-  if exists (select 1 from private.zones_for(v_me.id)) and not private.on_od(v_me.id, private.today())  -- OD: at the site
+  if private.india_min(now()) >= private.auto_out_min() then  -- H1: an evening ON needs a zone and a clear position inside it
+    if v_ok then
+      select z.* into v_zone from private.zones_for(v_me.id) z
+       where private.dist_m(p_lat, p_lng, z.lat, z.lng) <= z.radius_m
+       order by private.dist_m(p_lat, p_lng, z.lat, z.lng) limit 1;
+    end if;
+    if v_zone.id is null then raise exception 'checkin_closed'; end if;  -- WFH, OD and permission don't exempt it
+  elsif exists (select 1 from private.zones_for(v_me.id)) and not private.on_od(v_me.id, private.today())  -- OD: at the site
      and not private.on_permission(v_me.id) then  -- slice P: inside an approved permission window
     if v_ok then
       select z.* into v_zone from private.zones_for(v_me.id) z
@@ -1662,7 +1669,7 @@ begin
   values (v_emp, v_day, v_from, v_to, btrim(p ->> 'note')) returning * into v_r;
   insert into public.attendance_audit (changed_by, action, employee_id, att_date, old_value, new_value)
   values (v_me.id, 'overtime_change', v_emp, v_day, null,
-          jsonb_build_object('from', p ->> 'from', 'to', p ->> 'to', 'minutes', v_to - v_from, 'note', v_r.note)::text);
+          jsonb_build_object('id', v_r.id, 'from', p ->> 'from', 'to', p ->> 'to', 'minutes', v_to - v_from, 'note', v_r.note)::text);
   return private.overtime_json(v_r, v_me);
 exception
   when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
@@ -2551,14 +2558,16 @@ create or replace function private.india_min(p_at timestamptz) returns int langu
 $$;
 
 -- Every OFF: check_out, a zone exit (ping_location), the 6:30 PM check-out and the night close. For a labourer on a working day
--- an interval switched ON at or after private.auto_out_min() (server time, R18) goes to the day's automatic overtime entry (R6): made waiting when
+-- an interval switched ON at or after private.auto_out_min() (server time, R18), up to the earlier of its OFF and the last sighting (H1),
+-- goes to the day's automatic overtime entry (R6): made waiting when
 -- the day has no waiting or approved entry, then added to while it is waiting, automatic and HR has not set its minutes.
 create or replace function private.switch_off(p_row public.checkins, p_at timestamptz, p_auto boolean) returns public.checkins
 language plpgsql security definer set search_path = '' as $$
 declare
   v_row  public.checkins;
   v_from timestamptz := coalesce(p_row.on_at, p_row.check_in);
-  v_min  int := round(extract(epoch from p_at - v_from) / 60);  -- shortcut: rounded per ON interval; many short ones drift a little
+  v_end  timestamptz := case when p_row.last_inside_at is not null then least(p_at, p_row.last_inside_at) end;  -- least() skips nulls
+  v_min  int := coalesce(round(extract(epoch from v_end - v_from) / 60), 0);  -- shortcut: rounded per ON interval; many short ones drift a little
   v_r    public.overtime_requests;
 begin
   update public.checkins set check_out = p_at, auto_out = p_auto,
@@ -2575,9 +2584,9 @@ begin
   if v_r.id is null then
     insert into public.overtime_requests (employee_id, att_date, from_min, to_min, note, minutes)
     values (p_row.employee_id, p_row.att_date, private.india_min(v_from),
-            greatest(private.india_min(p_at), private.india_min(v_from) + 1), private.auto_ot_note(), v_min);
+            greatest(private.india_min(v_end), private.india_min(v_from) + 1), private.auto_ot_note(), v_min);
   elsif v_r.status = 'pending' and v_r.note = private.auto_ot_note() and v_r.minutes_by is null then
-    update public.overtime_requests set to_min = greatest(to_min, private.india_min(p_at)), minutes = minutes + v_min where id = v_r.id;
+    update public.overtime_requests set to_min = greatest(to_min, private.india_min(v_end)), minutes = minutes + v_min where id = v_r.id;
   end if;
   return v_row;
 end $$;
@@ -2604,9 +2613,11 @@ begin
   end if;
 end $$;
 
--- HR sets an entry's hours, waiting or approved (R6): 0 to the evening's length. The labourer and the supervisor then see HR's
--- minutes and the switch stops adding to them. Audited as overtime_change, old minutes to new; no change, no audit.
-create or replace function public.set_overtime_minutes(p_id bigint, p_minutes int)
+-- HR sets an entry's hours, waiting or approved (R6), with a plain-text reason (M3): 0 to 480, so work past midnight can be
+-- recorded. The labourer and the supervisor then see HR's minutes and the switch stops adding to them. Audited as
+-- overtime_change, {id, minutes} to {id, minutes, reason}; no change, no audit.
+drop function if exists public.set_overtime_minutes(bigint, int);  -- before M3 it took no reason
+create or replace function public.set_overtime_minutes(p_id bigint, p_minutes int, p_reason text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_me  public.profiles := private.require_hr();
@@ -2615,14 +2626,18 @@ declare
 begin
   perform private.check_rate('write', private.write_limit());
   select * into v_r from public.overtime_requests where id = p_id for update;
-  if not found or p_minutes is null or p_minutes not between 0 and 1440 - private.auto_out_min() then raise exception 'invalid_input'; end if;
+  if not found or p_minutes is null or p_minutes not between 0 and 480 or coalesce(btrim(p_reason), '') = ''
+     or char_length(btrim(p_reason)) > 300 or not private.plain(p_reason) then
+    raise exception 'invalid_input';
+  end if;
   if v_r.employee_id = v_me.id then raise exception 'forbidden'; end if;  -- R18: not HR's own entry
   if v_r.status not in ('pending', 'approved') then raise exception 'already_decided'; end if;
   v_old := coalesce(v_r.minutes, v_r.to_min - v_r.from_min);
   update public.overtime_requests set minutes = p_minutes, minutes_by = v_me.id where id = v_r.id returning * into v_r;
   if v_old <> p_minutes then
     insert into public.attendance_audit (changed_by, action, employee_id, att_date, old_value, new_value)
-    values (v_me.id, 'overtime_change', v_r.employee_id, v_r.att_date, v_old::text, p_minutes::text);
+    values (v_me.id, 'overtime_change', v_r.employee_id, v_r.att_date, jsonb_build_object('id', v_r.id, 'minutes', v_old)::text,
+            jsonb_build_object('id', v_r.id, 'minutes', p_minutes, 'reason', btrim(p_reason))::text);
   end if;
   return private.overtime_json(v_r, v_me);
 end $$;

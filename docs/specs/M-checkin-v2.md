@@ -26,9 +26,12 @@ Status: built by backend, 18 Dec. Rules R1 to R16 and R18 (security's notes): `d
     now minus `check_out`; `check_out` becomes null and `auto_out` false; `on_at` is now; `in_zone_id` is this ON's zone.
     No new mark and no second holiday-work request (R10).
   - At or after 6:30 PM India, `worker_type` other than `labour` gets `checkin_closed`, on a first ON and on an ON again (R5).
+    A labourer then needs an applicable zone and a clear position inside it, else `checkin_closed`; WFH, OD and permission
+    don't exempt it (H1).
 - `check_out(lat, lng, accuracy)`, all optional: a clear position inside an applicable zone sets `last_inside_at` to now (R18).
 - Every OFF runs `private.switch_off(row, at, auto)`. It sets `check_out` and `auto_out`. For a labourer on a working day,
-  an interval switched ON at or after 6:30 PM by server time (R18) adds `at - on_at`, rounded to minutes, to the day's
+  an interval switched ON at or after 6:30 PM by server time (R18) adds the time from `on_at` to the earlier of `at` and the
+  last sighting (H1; no sighting, nothing), rounded to minutes, to the day's
   automatic entry. The entry is made pending if the day has no waiting or approved entry. It is updated only while it is
   pending, automatic, and HR has not set its hours (R6). Callers:
   - `check_out` (manual OFF);
@@ -42,12 +45,12 @@ Status: built by backend, 18 Dec. Rules R1 to R16 and R18 (security's notes): `d
   - `p` gains `employee_id`: an active labourer.
   - `from` must be at or after 6:30 PM, else `overtime_outside`.
   - No check-in is needed (the case of a dead phone).
-  - The call is audited as `overtime_change`, null to the entry.
+  - The call is audited as `overtime_change`, null to the entry with its id.
 - `private.check_overtime` keeps only three checks: not an off day, a labourer, and from at or after 6:30 PM.
-- New `set_overtime_minutes(p_id bigint, p_minutes int)`.
-  - HR only, not their own entry (R18); the entry is waiting or approved; 0 to 330 minutes. Every entry is at most
-    330 minutes (6:30 PM to midnight), so R18's 480-minute cap can never be reached on any path.
-  - Audited as `overtime_change`, old minutes to new.
+- New `set_overtime_minutes(p_id bigint, p_minutes int, p_reason text)`.
+  - HR only, not their own entry (R18); the entry is waiting or approved; 0 to 480 minutes, so work past midnight fits
+    (M3); a plain-text reason is required.
+  - Audited as `overtime_change`, `{id, minutes}` to `{id, minutes, reason}`.
   - Returns the entry JSON.
 - `overtime_json`: `minutes` is the entry's `minutes` if set, else `to - from`. It adds `auto`, `hr_set` (true when HR
   set the minutes), and the day's `on_at` and `last_inside_at` for the approver (R18). `comp_off_earned` counts approved entries by the same `minutes`.
@@ -61,7 +64,8 @@ Status: built by backend, 18 Dec. Rules R1 to R16 and R18 (security's notes): `d
 
 - **R2:** ON again after a manual OFF and after a zone OFF, with the position check; `already_checked_in` while ON.
 - **R3:** `away_secs` and hours over three intervals.
-- **R5:** `checkin_closed` for staff, HR and an owner at 6:30 PM; a labourer may switch ON.
+- **R5, H1:** `checkin_closed` for staff, HR and an owner at 6:30 PM, and for a labourer with no zone, no position, a
+  position outside or WFH; a labourer inside a zone may switch ON. An ON after midnight starts a new day (M2).
 - **R6:**
   - the entry is made and then updated by each OFF (manual, zone, 6:30 PM, night);
   - one entry per day;

@@ -60,18 +60,32 @@ describe('the switch: ON again after OFF (R2, R3)', { skip: SKIP }, () => {
     await on(w, w.e1, '12:30', HQ);
     assert.equal(iso((await off(w, w.e1, '13:00', D, HQ)).last_inside_at), T('13:00'), 'inside');
   });
+
+  test('an ON after midnight India starts a new day (M2)', async (t) => {
+    const w = await world(t);
+    await labour(w, w.e1);
+    await w.db.addZone({ by: w.hr });
+    await on(w, w.e1, '20:00', HQ);
+    await off(w, w.e1, '23:00', D, HQ);
+    const r = await on(w, w.e1, '00:01', HQ, '2026-12-17');
+    assert.deepEqual([r.att_date, r.away_secs, r.check_out], ['2026-12-17', 0, null]);
+  });
 });
 
 describe('6:30 PM (R4, R5)', { skip: SKIP }, () => {
-  test('from 6:30 PM only labourers switch ON; staff, HR and the owner get checkin_closed, first ON or again', async (t) => {
+  test('from 6:30 PM only labourers switch ON, and only inside a zone (H1); staff, HR and the owner get checkin_closed', async (t) => {
     const w = await world(t);
-    await labour(w, w.e2);
-    await on(w, w.e4, '09:00');
+    await labour(w, w.e2, w.wfh);
+    await rejectsWith(on(w, w.e2, '18:30', HQ), 'checkin_closed'); // no zone at all
+    await w.db.addZone({ by: w.hr });
+    await on(w, w.e4, '09:00', HQ);
     await off(w, w.e4, '17:00');
-    await on(w, w.free, '18:29');
-    for (const who of [w.e1, w.hr, w.hr2, w.e4]) await rejectsWith(on(w, who, '18:30'), 'checkin_closed');
-    await rejectsWith(on(w, w.e1, '23:59'), 'checkin_closed');
-    assert.equal((await on(w, w.e2, '18:30')).check_out, null);
+    await on(w, w.free, '18:29', HQ);
+    for (const who of [w.e1, w.hr, w.hr2, w.e4]) await rejectsWith(on(w, who, '18:30', HQ), 'checkin_closed');
+    await rejectsWith(on(w, w.e1, '23:59', HQ), 'checkin_closed');
+    for (const pos of [{}, north(HQ, 2000)]) await rejectsWith(on(w, w.e2, '18:30', pos), 'checkin_closed');
+    await rejectsWith(on(w, w.wfh, '19:00'), 'checkin_closed'); // WFH does not exempt it
+    assert.equal((await on(w, w.e2, '18:30', HQ)).check_out, null);
   });
 
   test('the evening job checks out everyone still ON at 6:30 PM, stamped then', async (t) => {
@@ -86,49 +100,56 @@ describe('6:30 PM (R4, R5)', { skip: SKIP }, () => {
 });
 
 describe('automatic evening overtime (R6)', { skip: SKIP }, () => {
-  test('a labourer\'s ON time after 6:30 PM becomes one waiting entry per day, updated at each OFF', async (t) => {
+  test('a labourer\'s ON time after 6:30 PM becomes one waiting entry per day, updated at each OFF, up to the last sighting (H1)', async (t) => {
     const w = await world(t);
     await labour(w, w.e1);
-    await on(w, w.e1, '09:00');
+    await w.db.addZone({ by: w.hr });
+    await on(w, w.e1, '09:00', HQ);
     await at(w, '18:30', () => w.db.sql('select private.auto_checkout()'));
     assert.deepEqual(await entries(w, w.e1), [], 'nothing after 6:30 PM yet');
-    await on(w, w.e1, '19:00');
-    await off(w, w.e1, '20:00');
+    await on(w, w.e1, '19:00', HQ);
+    await off(w, w.e1, '20:00', D, HQ);
     assert.deepEqual(await entries(w, w.e1), [{ ...AUTO, from_min: 1140, to_min: 1200, minutes: 60 }]);
-    await on(w, w.e1, '20:30');
-    await off(w, w.e1, '21:00');
+    await on(w, w.e1, '20:30', HQ);
+    await off(w, w.e1, '21:00', D, HQ);
     assert.deepEqual(await entries(w, w.e1), [{ ...AUTO, from_min: 1140, to_min: 1260, minutes: 90 }]);
+    await on(w, w.e1, '21:30', HQ);
+    await ping(w, w.e1, '22:00', HQ);
+    await off(w, w.e1, '22:30'); // no position at the OFF: the time counts to the last sighting, 22:00
+    assert.deepEqual(await entries(w, w.e1), [{ ...AUTO, from_min: 1140, to_min: 1320, minutes: 120 }]);
     const [e] = await w.db.rpc(w.e1, 'get_overtime');
-    assert.deepEqual([e.minutes, e.auto, e.hr_set], [90, true, false]);
+    assert.deepEqual([e.minutes, e.auto, e.hr_set], [120, true, false]);
   });
 
   test('only an ON at or after 6:30 PM counts (R18); staff, Sundays and holidays make no entry', async (t) => {
     const w = await world(t);
     await labour(w, w.e1, w.e2);
-    await on(w, w.e1, '18:00');
-    await off(w, w.e1, '19:00');
+    await w.db.addZone({ by: w.hr });
+    await on(w, w.e1, '18:00', HQ);
+    await off(w, w.e1, '19:00', D, HQ);
     assert.deepEqual(await entries(w, w.e1), [], 'switched ON at 6:00 PM: nothing, even past 6:30 PM');
-    await on(w, w.e1, '19:10');
-    await off(w, w.e1, '19:40');
+    await on(w, w.e1, '19:10', HQ);
+    await off(w, w.e1, '19:40', D, HQ);
     assert.deepEqual(await entries(w, w.e1), [{ ...AUTO, from_min: 1150, to_min: 1180, minutes: 30 }]);
-    await on(w, w.e4, '18:00');
-    await off(w, w.e4, '19:00');
+    await on(w, w.e4, '18:00', HQ);
+    await off(w, w.e4, '19:00', D, HQ);
     assert.deepEqual(await entries(w, w.e4), [], 'staff');
     await w.db.sql(`insert into public.holidays (holiday_date, name) values ('2026-12-17', 'A holiday')`);
-    await on(w, w.e2, '19:00', {}, '2026-12-17');
-    await off(w, w.e2, '20:00', '2026-12-17');
+    await on(w, w.e2, '19:00', HQ, '2026-12-17');
+    await off(w, w.e2, '20:00', '2026-12-17', HQ);
     assert.deepEqual(await entries(w, w.e2), [], 'holiday');
   });
 
   test('once decided, or once HR set the hours, later OFFs leave the entry alone', async (t) => {
     const w = await world(t);
     await labour(w, w.e1, w.e2);
-    for (const who of [w.e1, w.e2]) { await on(w, who, '19:00'); await off(w, who, '20:00'); }
+    await w.db.addZone({ by: w.hr });
+    for (const who of [w.e1, w.e2]) { await on(w, who, '19:00', HQ); await off(w, who, '20:00', D, HQ); }
     const [a] = await w.db.sql(`select id from public.overtime_requests where employee_id = $1`, [w.e1.id]);
     const [b] = await w.db.sql(`select id from public.overtime_requests where employee_id = $1`, [w.e2.id]);
     await at(w, '20:05', () => w.db.rpc(w.sup, 'decide_overtime', { p_id: a.id, p_approve: true }));
-    await w.db.rpc(w.hr, 'set_overtime_minutes', { p_id: b.id, p_minutes: 45 });
-    for (const who of [w.e1, w.e2]) { await on(w, who, '20:30'); await off(w, who, '21:30'); }
+    await w.db.rpc(w.hr, 'set_overtime_minutes', { p_id: b.id, p_minutes: 45, p_reason: 'Left early' });
+    for (const who of [w.e1, w.e2]) { await on(w, who, '20:30', HQ); await off(w, who, '21:30', D, HQ); }
     assert.deepEqual((await entries(w, w.e1)).map((e) => [e.minutes, e.status]), [[60, 'approved']]);
     assert.deepEqual((await entries(w, w.e2)).map((e) => [e.minutes, e.minutes_by, e.status]), [[45, w.hr.id, 'pending']]);
   });
@@ -178,25 +199,25 @@ describe('HR adds and changes overtime (R6, R7)', { skip: SKIP }, () => {
     assert.deepEqual([e.employee_id, e.minutes, e.status, e.auto], [w.e1.id, 120, 'pending', false]);
     await rejectsWith(add(w, w.hr, { employee_id: w.e1.id }), 'overlap');
     const [a] = await w.db.auditFor(w.e1, 'overtime_change');
-    assert.deepEqual([a.changed_by, a.old_value, JSON.parse(a.new_value).minutes], [w.hr.id, null, 120]);
+    assert.deepEqual([a.changed_by, a.old_value, JSON.parse(a.new_value)], [w.hr.id, null, { id: e.id, from: '19:00', to: '21:00', minutes: 120, note: 'Phone was dead' }]);
   });
 
-  test('set_overtime_minutes: HR only, 0 to 330, waiting or approved; audited; comp-off counts HR\'s minutes', async (t) => {
+  test('set_overtime_minutes: HR only, 0 to 480 with a plain reason (M3), waiting or approved; audited with the id; comp-off counts HR\'s minutes', async (t) => {
     const w = await world(t);
     await labour(w, w.e1);
     const e = await add(w, w.hr, { employee_id: w.e1.id });
-    const set = (who, m, id = e.id) => w.db.rpc(who, 'set_overtime_minutes', { p_id: id, p_minutes: m });
+    const set = (who, m, id = e.id, p_reason = 'Worked past midnight') => w.db.rpc(who, 'set_overtime_minutes', { p_id: id, p_minutes: m, p_reason });
     for (const who of [w.e1, w.sup]) await rejectsWith(set(who, 45), 'forbidden');
-    for (const m of [-1, 331, null]) await rejectsWith(set(w.hr, m), 'invalid_input');
+    for (const m of [-1, 481, null]) await rejectsWith(set(w.hr, m), 'invalid_input');
+    for (const why of [null, ' ', 'two\nlines', 'x'.repeat(301)]) await rejectsWith(set(w.hr, 45, e.id, why), 'invalid_input');
     await rejectsWith(set(w.hr, 45, 999999), 'invalid_input');
     const r = await set(w.hr, 45);
     assert.deepEqual([r.minutes, r.hr_set], [45, true]);
     const [a] = await w.db.auditFor(w.e1, 'overtime_change').then((x) => x.slice(-1));
-    assert.deepEqual([a.changed_by, a.old_value, a.new_value], [w.hr.id, '120', '45']);
+    assert.deepEqual([a.changed_by, JSON.parse(a.old_value), JSON.parse(a.new_value)],
+      [w.hr.id, { id: e.id, minutes: 120 }, { id: e.id, minutes: 45, reason: 'Worked past midnight' }]);
     await w.db.rpc(w.hr, 'decide_overtime', { p_id: e.id, p_approve: true });
-    await set(w.hr, 330);
-    const e3 = await add(w, w.hr, { employee_id: w.e1.id, att_date: '2026-12-11', from: '18:30', to: '21:00' });
-    await w.db.rpc(w.hr, 'decide_overtime', { p_id: e3.id, p_approve: true });
+    await set(w.hr, 480);
     assert.equal((await w.db.rpc(w.hr, 'get_comp_off', { p_employee: w.e1.id }))[0].earned, 1, '8 approved hours = 1 day');
     const e2 = await add(w, w.hr, { employee_id: w.e1.id, att_date: '2026-12-14' });
     await w.db.rpc(w.hr, 'decide_overtime', { p_id: e2.id, p_approve: false });
@@ -208,8 +229,8 @@ describe('HR adds and changes overtime (R6, R7)', { skip: SKIP }, () => {
     await labour(w, w.hr);
     await rejectsWith(add(w, w.hr, { employee_id: w.hr.id }), 'forbidden');
     const e = await add(w, w.hr2, { employee_id: w.hr.id });
-    await rejectsWith(w.db.rpc(w.hr, 'set_overtime_minutes', { p_id: e.id, p_minutes: 60 }), 'forbidden');
-    assert.equal((await w.db.rpc(w.hr2, 'set_overtime_minutes', { p_id: e.id, p_minutes: 60 })).minutes, 60);
+    await rejectsWith(w.db.rpc(w.hr, 'set_overtime_minutes', { p_id: e.id, p_minutes: 60, p_reason: 'Mine' }), 'forbidden');
+    assert.equal((await w.db.rpc(w.hr2, 'set_overtime_minutes', { p_id: e.id, p_minutes: 60, p_reason: 'Checked' })).minutes, 60);
   });
 });
 

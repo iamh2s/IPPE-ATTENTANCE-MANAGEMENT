@@ -1,7 +1,7 @@
 // check_in, check_out, get_checkins (docs/CONTRACT.md sections 6 and 8). Spec M: one switch, no lunch (tests/db/checkin_v2.test.js).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { world, rejectsWith, SKIP } from './harness.js';
+import { world, rejectsWith, SKIP, HQ } from './harness.js';
 
 // 04:00 UTC is 09:30 in India. All times below are UTC.
 const AT = (hm, day = '2026-12-16') => `${day}T${hm}:00Z`;
@@ -90,9 +90,11 @@ describe('check-in and check-out', { skip: SKIP }, () => {
 
   test('the day follows India time: 23:59 and 00:01 IST are two different days', async (t) => {
     const w = await world(t);
-    await w.db.sql(`update public.profiles set worker_type = 'labour' where id = $1`, [w.e1.id]);  // 23:59 is after 6:30 PM: labourers only (spec M)
-    await call(w, w.e1, 'check_in', AT('18:29'));            // 23:59 on the 16th in India
-    await call(w, w.e1, 'check_in', AT('18:31'));            // 00:01 on the 17th in India
+    await w.db.sql(`update public.profiles set worker_type = 'labour' where id = $1`, [w.e1.id]);  // 23:59 is after 6:30 PM: labourers only,
+    await w.db.addZone({ by: w.hr });                                                                 // inside a zone (spec M, H1)
+    const at = { p_lat: HQ.lat, p_lng: HQ.lng, p_accuracy: 20 };
+    await w.db.withClock(AT('18:29'), () => w.db.rpc(w.e1, 'check_in', at)); // 23:59 on the 16th in India
+    await w.db.withClock(AT('18:31'), () => w.db.rpc(w.e1, 'check_in', at)); // 00:01 on the 17th in India
     assert.deepEqual((await rows(w, w.e1)).map((r) => r.att_date), ['2026-12-16', '2026-12-17']);
   });
 
