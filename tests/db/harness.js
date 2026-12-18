@@ -185,6 +185,7 @@ export async function world(t) {
   t?.after(() => db.close());
   const w = { db };
   w.hr = await db.addPerson({ role: 'hr', full_name: 'Hana HR', emp_code: 'HR1', email: 'hana.hr@example.com' });
+  await db.sql('update public.profiles set is_owner = true where id = $1', [w.hr.id]);  // slice L: as on live, one owner (Hana)
   w.hr2 = await db.addPerson({ role: 'hr', full_name: 'Hari HR', emp_code: 'HR2', email: 'hari.hr@example.com' });
   w.sup = await db.addPerson({ role: 'supervisor', full_name: 'Sam Supervisor', emp_code: 'S1', email: 'sam.sup@example.com' });
   w.sup2 = await db.addPerson({ role: 'supervisor', full_name: 'Sia Supervisor', emp_code: 'S2', email: 'sia.sup@example.com' });
@@ -218,6 +219,10 @@ export async function denied(promise) {
 }
 
 /** One save_day row. `status` null means delete. */
+/** Slice L: add names to the departments list (a profile's department must be on it). */
+export const addDepartments = (db, ...names) =>
+  db.sql(`insert into public.departments (name) select unnest($1::text[]) on conflict do nothing`, [names]);
+
 export const row = (who, status, note = null) => ({ employee_id: who.id, status, note });
 
 // ---- places ----------------------------------------------------------------------------------------------

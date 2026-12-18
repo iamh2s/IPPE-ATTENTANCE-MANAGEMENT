@@ -16,7 +16,7 @@ async function hitLimit(call, n) {
 describe('write RPCs share one limit: 30 calls per user per minute', { skip: SKIP }, () => {
   const writes = {
     save_day: (w, who, today) => (i) => w.db.rpc(who, 'save_day', { p_date: today, p_rows: [row(w.e1, i % 2 ? 'A' : 'P')] }),
-    upsert_employee: (w, who) => (i) => w.db.rpc(who, 'upsert_employee', { p: { id: w.e1.id, department: `D${i}` } }),
+    upsert_employee: (w, who) => (i) => w.db.rpc(who, 'upsert_employee', { p: { id: w.e1.id, full_name: `Eve ${i}` } }),
     set_active: (w, who) => () => w.db.rpc(who, 'set_active', { p_profile: w.e1.id, p_active: true }),
     set_role: (w, who) => () => w.db.rpc(who, 'set_role', { p_profile: w.e1.id, p_role: 'employee' }),
     set_supervisor: (w, who) => () => w.db.rpc(who, 'set_supervisor', { p_employee: w.e1.id, p_supervisor: w.sup.id }),
@@ -82,7 +82,7 @@ describe('read RPCs share one limit: 60 calls per user per minute', { skip: SKIP
 describe('rate classes: all writes share one budget, all reads another', { skip: SKIP }, () => {
   const writeCalls = (w, who, today) => [
     () => w.db.rpc(who, 'save_day', { p_date: today, p_rows: [row(w.e1, 'P')] }),
-    () => w.db.rpc(who, 'upsert_employee', { p: { id: w.e1.id, department: 'D' } }),
+    () => w.db.rpc(who, 'upsert_employee', { p: { id: w.e1.id, full_name: 'D' } }),
     () => w.db.rpc(who, 'set_active', { p_profile: w.e1.id, p_active: true }),
     () => w.db.rpc(who, 'set_role', { p_profile: w.e1.id, p_role: 'employee' }),
     () => w.db.rpc(who, 'set_supervisor', { p_employee: w.e1.id, p_supervisor: w.sup.id }),

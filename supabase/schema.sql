@@ -244,12 +244,20 @@ begin
   insert into private.rate_log (user_id, rpc) values (auth.uid(), p_class);
 end $$;
 
+-- Locks every active HR row in id order. set_role, set_active and set_owner take it before their target row, and both guards
+-- take it again (a no-op then), so two of these calls always queue in one order and never deadlock (slice L, security M2).
+create or replace function private.lock_hr() returns void
+language plpgsql volatile security definer set search_path = '' as $$
+begin
+  perform 1 from public.profiles where role = 'hr' and active order by id for update;
+end $$;
+
 -- Raises last_hr unless an active HR other than p_profile remains.
 -- Locks every active HR row first, so two HRs cannot remove each other at the same moment.
 create or replace function private.guard_last_hr(p_profile uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
-  perform 1 from public.profiles where role = 'hr' and active for update;
+  perform private.lock_hr();
   if not exists (select 1 from public.profiles where role = 'hr' and active and id <> p_profile) then
     raise exception 'last_hr';
   end if;
@@ -778,9 +786,10 @@ end $$;
 create or replace function private.save_profile(p jsonb, p_me public.profiles)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
-  v_id  uuid;
-  v_old jsonb;  -- null when creating
-  v_new jsonb;
+  v_id   uuid;
+  v_old  jsonb;  -- null when creating
+  v_new  jsonb;
+  v_dept text;   -- the list's spelling of p ->> 'department'
 begin
   if jsonb_typeof(p) is distinct from 'object' then raise exception 'invalid_input'; end if;
   if not (private.plain(p ->> 'full_name') and private.plain(p ->> 'emp_code') and private.plain(p ->> 'department')) then
@@ -802,11 +811,17 @@ begin
       from public.profiles x where x.id = (p ->> 'id')::uuid for update;
     if v_id is null then raise exception 'invalid_input'; end if;
   end if;
+  -- A department on the list, matched in any case. A turned-off one only if the person already has it (slice L).
+  if nullif(btrim(p ->> 'department'), '') is not null then
+    select d.name into v_dept from public.departments d
+     where lower(d.name) = lower(btrim(p ->> 'department')) and (d.active or d.name = v_old ->> 'department');
+    if not found then raise exception 'unknown_department'; end if;
+  end if;
   update public.profiles x set
     email           = case when p ? 'email'           then lower(btrim(p ->> 'email'))                 else email end,
     full_name       = case when p ? 'full_name'       then btrim(p ->> 'full_name')                    else full_name end,
     emp_code        = case when p ? 'emp_code'        then btrim(p ->> 'emp_code')                     else emp_code end,
-    department      = case when p ? 'department'      then nullif(btrim(p ->> 'department'), '')       else department end,
+    department      = case when p ? 'department'      then v_dept                                      else department end,
     wfh_eligible    = case when p ? 'wfh_eligible'    then (p ->> 'wfh_eligible')::boolean            else wfh_eligible end,
     doj             = case when p ? 'doj'             then nullif(btrim(p ->> 'doj'), '')::date        else doj end,
     worker_type     = case when p ? 'worker_type'     then btrim(p ->> 'worker_type')                  else worker_type end,
@@ -816,6 +831,10 @@ begin
     user_id         = case when p ? 'email' and lower(btrim(p ->> 'email')) is distinct from email then null else user_id end
   where x.id = v_id
   returning to_jsonb(x) - 'user_id' - 'created_at' into v_new;
+  -- Another HR's profile is owner-managed (slice L): an HR could otherwise move its email to a Google account of their own.
+  if v_new is distinct from v_old and v_old ->> 'role' = 'hr' and v_id <> p_me.id and not p_me.is_owner then
+    raise exception 'owner_only';
+  end if;
   if v_new is distinct from v_old then
     insert into public.attendance_audit (changed_by, action, employee_id, old_value, new_value)
     values (p_me.id, 'profile_change', v_id, v_old::text, v_new::text);
@@ -841,10 +860,13 @@ declare v_me public.profiles; v_old public.profiles;
 begin
   v_me := private.require_hr();
   perform private.check_rate('write', private.write_limit());
-  select * into v_old from public.profiles where id = p_profile;
+  perform private.lock_hr();
+  select * into v_old from public.profiles where id = p_profile for update;
   if not found or p_active is null then raise exception 'invalid_input'; end if;
   if v_old.active = p_active then return; end if;
+  if v_old.role = 'hr' and not v_me.is_owner then raise exception 'owner_only'; end if;  -- HR accounts are owner-managed (slice L)
   if not p_active and v_old.role = 'hr' then perform private.guard_last_hr(p_profile); end if;
+  if not p_active and v_old.is_owner then perform private.guard_last_owner(p_profile); end if;
   update public.profiles set active = p_active where id = p_profile;
   insert into public.attendance_audit (changed_by, action, employee_id, old_value, new_value)
   values (v_me.id, 'active_change', p_profile, v_old.active::text, p_active::text);
@@ -857,15 +879,23 @@ declare v_me public.profiles; v_old public.profiles;
 begin
   v_me := private.require_hr();
   perform private.check_rate('write', private.write_limit());
-  select * into v_old from public.profiles where id = p_profile;
+  perform private.lock_hr();
+  select * into v_old from public.profiles where id = p_profile for update;
   if not found or p_role is null or p_role not in ('hr', 'supervisor', 'employee') then
     raise exception 'invalid_input';
   end if;
   if v_old.role = p_role then return; end if;
+  if 'hr' in (v_old.role, p_role) and not v_me.is_owner then raise exception 'owner_only'; end if;  -- slice L
+  if p_role = 'hr' and v_old.user_id is null then raise exception 'not_linked'; end if;  -- else whoever first signs in with that email
   if v_old.role = 'hr' and v_old.active then perform private.guard_last_hr(p_profile); end if;
-  update public.profiles set role = p_role where id = p_profile;
+  if v_old.is_owner and v_old.active then perform private.guard_last_owner(p_profile); end if;
+  update public.profiles set role = p_role, is_owner = false where id = p_profile;  -- an owner is always HR
   insert into public.attendance_audit (changed_by, action, employee_id, old_value, new_value)
   values (v_me.id, 'role_change', p_profile, v_old.role, p_role);
+  if v_old.is_owner then
+    insert into public.attendance_audit (changed_by, action, employee_id, old_value, new_value)
+    values (v_me.id, 'owner_change', p_profile, 'true', 'false');
+  end if;
   if p_role = 'hr' and v_old.supervisor_id is not null then  -- HR is never on a team
     update public.profiles set supervisor_id = null where id = p_profile;
     insert into public.attendance_audit (changed_by, action, employee_id, old_value, new_value)
@@ -1461,6 +1491,7 @@ begin
     'leave_adjustments',   (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.leave_adjustments x),
     'permission_requests', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.permission_requests x),
     'policies',            (select coalesce(jsonb_agg(to_jsonb(x) order by x.key), '[]') from public.policies x),
+    'departments',         (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.departments x),
     'holiday_work_requests', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.holiday_work_requests x),
     'attendance_audit',    (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.attendance_audit x)
   ) into v_out;
@@ -2361,6 +2392,174 @@ exception
   when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
 end $$;
 
+-- ===== Slice L: owners and departments (docs/specs/L-owner-and-departments.md, update #2) =====
+-- An owner is an HR with a protected flag, so the role = 'hr' checks stay as they are.
+alter table public.profiles add column if not exists is_owner boolean not null default false;
+
+create table if not exists public.departments (
+  id     bigint generated always as identity primary key,
+  name   text not null unique check (char_length(name) between 1 and 100 and name = btrim(name)),
+  active boolean not null default true
+);
+create unique index if not exists departments_name_ci on public.departments (lower(name));
+alter table public.departments enable row level security;  -- no policy and no grant: read through get_departments
+insert into public.departments (name) select n from (values ('IT'), ('Logistics'), ('Others')) v(n)
+ where not exists (select 1 from public.departments);  -- the first time only, so a re-run never brings back a renamed one
+
+do $$
+declare v_def text; v_list text;
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.profiles'::regclass and conname = 'profiles_owner_is_hr') then
+    alter table public.profiles add constraint profiles_owner_is_hr check (not is_owner or role = 'hr');
+  end if;
+  select pg_get_constraintdef(oid) into v_def from pg_constraint
+   where conrelid = 'public.attendance_audit'::regclass and conname = 'attendance_audit_action_check';
+  if v_def is null or v_def not like '%''department_change''%' then
+    select string_agg(quote_literal(a), ', ' order by a) into v_list from (
+      select m[1] as a from regexp_matches(coalesce(v_def, ''), '''([a-z_]+)''', 'g') m
+      union select 'owner_change' union select 'department_change') s;
+    alter table public.attendance_audit drop constraint if exists attendance_audit_action_check;
+    execute 'alter table public.attendance_audit add constraint attendance_audit_action_check check (action in (' || v_list || '))';
+  end if;
+end $$;
+
+-- Moves profiles.department text into the list; a re-run finds nothing to do. It runs at deploy (just below), and the
+-- deploy guard (CI-08) does not read function bodies, so note what it writes: only a department's letter case and outer
+-- spaces (to the list's spelling) and blank to null, each with a profile_change audit row (changed_by null = deploy).
+create or replace function private.migrate_departments() returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  insert into public.departments (name)
+  select min(btrim(department) collate "C") from public.profiles where btrim(department) <> ''
+   group by lower(btrim(department))
+  on conflict do nothing;
+  with x as (select p.id, p.department as was, d.name as fixed
+               from public.profiles p left join public.departments d on lower(d.name) = lower(btrim(p.department))
+              where p.department is distinct from d.name),
+       a as (insert into public.attendance_audit (action, employee_id, old_value, new_value)
+             select 'profile_change', x.id, jsonb_build_object('department', x.was)::text, jsonb_build_object('department', x.fixed)::text
+               from x)
+  update public.profiles p set department = x.fixed from x where p.id = x.id;
+end $$;
+select private.migrate_departments();
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.profiles'::regclass and conname = 'profiles_department_fk') then
+    alter table public.profiles add constraint profiles_department_fk
+      foreign key (department) references public.departments (name) on update cascade;  -- a rename carries through
+  end if;
+end $$;
+
+-- Raises last_owner unless an active owner other than p_profile remains. Locks every active owner row first, like guard_last_hr.
+create or replace function private.guard_last_owner(p_profile uuid) returns void
+language plpgsql volatile security definer set search_path = '' as $$
+begin
+  perform private.lock_hr();  -- owners are active HR: the same rows, in the same order, as guard_last_hr
+  if not exists (select 1 from public.profiles where is_owner and active and id <> p_profile) then
+    raise exception 'last_owner';
+  end if;
+end $$;
+
+-- The first owner, typed once in the SQL Editor:  select private.make_first_owner('OWNER_GMAIL_HERE');
+-- Only while no active owner exists (also the recovery path). Not callable through the API: private is not exposed,
+-- execute is revoked below, and a signed-in session is refused. Audited with changed_by null (the SQL Editor).
+create or replace function private.make_first_owner(p_email text) returns text
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_email text := lower(btrim(p_email));
+  v_old   public.profiles;
+begin
+  if auth.uid() is not null then raise exception 'make_first_owner: run this in the SQL Editor'; end if;
+  if coalesce(v_email, '') !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then
+    raise exception 'make_first_owner: put the owner''s Google address in place of the placeholder first';
+  end if;
+  if exists (select 1 from public.profiles where is_owner and active) then
+    raise exception 'make_first_owner: an active owner exists; an owner adds more owners in the app';
+  end if;
+  select * into v_old from public.profiles where email = v_email and active for update;
+  if not found then
+    raise exception 'make_first_owner: no active person has this email; add them on People (or run first_hr.sql) first';
+  end if;
+  update public.profiles set role = 'hr', is_owner = true, supervisor_id = null where id = v_old.id;
+  if v_old.role <> 'hr' then
+    insert into public.attendance_audit (action, employee_id, old_value, new_value) values ('role_change', v_old.id, v_old.role, 'hr');
+  end if;
+  if v_old.supervisor_id is not null then
+    insert into public.attendance_audit (action, employee_id, old_value, new_value)
+    values ('team_change', v_old.id, v_old.supervisor_id::text, null);
+  end if;
+  insert into public.attendance_audit (action, employee_id, old_value, new_value) values ('owner_change', v_old.id, 'false', 'true');
+  return v_old.full_name;
+end $$;
+
+-- An owner makes an active HR an owner, or clears the flag (their own too) while another active owner remains.
+create or replace function public.set_owner(p_profile uuid, p_owner boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v_me public.profiles; v_old public.profiles;
+begin
+  v_me := private.require_hr();
+  if not v_me.is_owner then raise exception 'owner_only'; end if;
+  perform private.check_rate('write', private.write_limit());
+  perform private.lock_hr();
+  select * into v_old from public.profiles where id = p_profile for update;
+  if not found or p_owner is null or (p_owner and not (v_old.role = 'hr' and v_old.active)) then raise exception 'invalid_input'; end if;
+  if v_old.is_owner = p_owner then return; end if;
+  if p_owner and v_old.user_id is null then raise exception 'not_linked'; end if;
+  if not p_owner and v_old.active then perform private.guard_last_owner(p_profile); end if;
+  update public.profiles set is_owner = p_owner where id = p_profile;
+  insert into public.attendance_audit (changed_by, action, employee_id, old_value, new_value)
+  values (v_me.id, 'owner_change', p_profile, v_old.is_owner::text, p_owner::text);
+end $$;
+
+-- Every signed-in user: the whole list, turned-off ones too (pickers offer the active ones).
+create or replace function public.get_departments()
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  perform private.me();
+  perform private.check_rate('read', private.read_limit());
+  return coalesce((select jsonb_agg(jsonb_build_object('id', d.id, 'name', d.name, 'active', d.active) order by lower(d.name), d.id)
+                     from public.departments d), '[]');
+end $$;
+
+-- p = {name} adds; {id, name} renames (profiles follow through the foreign key); {id, active} turns it on or off; or both.
+-- HR only. A name is plain text, 1 to 100 after trimming, not starting with = + @ - (it reaches Excel), unique in any case.
+create or replace function public.save_department(p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me   public.profiles := private.require_hr();
+  v_name text := btrim(p ->> 'name');
+  v_old  public.departments;
+  v_new  public.departments;
+begin
+  perform private.check_rate('write', private.write_limit());
+  if jsonb_typeof(p) is distinct from 'object'
+     or (p ? 'name' and not coalesce(private.plain(p ->> 'name') and char_length(v_name) between 1 and 100 and v_name !~ '^[=+@-]', false))
+     or (p ? 'active' and jsonb_typeof(p -> 'active') <> 'boolean')
+     or (p ->> 'id' is null and v_name is null)
+     or (p ->> 'id' is not null and not (p ? 'name' or p ? 'active')) then
+    raise exception 'invalid_input';
+  end if;
+  if p ->> 'id' is null then
+    insert into public.departments (name) values (v_name) returning * into v_new;
+  else
+    select * into v_old from public.departments where id = (p ->> 'id')::bigint for update;
+    if not found then raise exception 'invalid_input'; end if;
+    update public.departments set name = coalesce(v_name, name), active = coalesce((p ->> 'active')::boolean, active)
+     where id = v_old.id returning * into v_new;
+  end if;
+  if v_new is distinct from v_old then
+    insert into public.attendance_audit (changed_by, action, old_value, new_value)
+    values (v_me.id, 'department_change',
+            case when v_old.id is not null then jsonb_build_object('name', v_old.name, 'active', v_old.active)::text end,
+            jsonb_build_object('name', v_new.name, 'active', v_new.active)::text);
+  end if;
+  return jsonb_build_object('id', v_new.id, 'name', v_new.name, 'active', v_new.active);
+exception
+  when unique_violation then raise exception 'duplicate';
+  when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
+end $$;
+
 -- Grants: replace Supabase's defaults (ALL to anon and authenticated)
 -- ===========================================================================
 revoke all on all tables    in schema public, private from anon, authenticated;
@@ -2388,6 +2587,6 @@ begin
   end if;
 end $$;
 grant usage on schema public to backup_reader;
-grant select on public.profiles, public.status_codes, public.attendance, public.attendance_audit, public.checkins, public.zones, public.correction_requests, public.holidays, public.work_rules, public.leave_requests, public.overtime_requests, public.od_requests, public.leave_adjustments, public.permission_requests, public.policies, public.holiday_work_requests to backup_reader;
+grant select on public.profiles, public.status_codes, public.attendance, public.attendance_audit, public.checkins, public.zones, public.correction_requests, public.holidays, public.work_rules, public.leave_requests, public.overtime_requests, public.od_requests, public.leave_adjustments, public.permission_requests, public.policies, public.holiday_work_requests, public.departments to backup_reader;
 
 commit;

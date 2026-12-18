@@ -162,6 +162,7 @@ describe('audit trail', { skip: SKIP }, () => {
     const w = await world(t);
     const count = async () => (await w.db.sql(`select count(*)::int as n from public.attendance_audit`))[0].n;
     await w.db.sql(`update public.profiles set active = false where id = $1`, [w.hr2.id]);
+    await w.db.sql(`update public.profiles set is_owner = true where id = $1`, [w.hr.id]); // slice L: only an owner changes an HR
     const before = await count();
     await rejectsWith(w.db.rpc(w.hr, 'set_role', { p_profile: w.e1.id, p_role: 'nonsense' }), 'invalid_input');
     await rejectsWith(w.db.rpc(w.hr, 'set_active', { p_profile: w.hr.id, p_active: false }), 'last_hr');

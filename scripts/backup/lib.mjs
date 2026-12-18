@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import postgres from 'postgres';
 
-const TABLES = [['profiles', 'id'], ['status_codes', 'code'], ['attendance', 'id'], ['zones', 'id'], ['checkins', 'id'], ['correction_requests', 'id'], ['holidays', 'id'], ['work_rules', 'effective_from'], ['leave_requests', 'id'], ['overtime_requests', 'id'], ['od_requests', 'id'], ['leave_adjustments', 'id'], ['permission_requests', 'id'], ['policies', 'key'], ['holiday_work_requests', 'id'], ['attendance_audit', 'id']];
+const TABLES = [['profiles', 'id'], ['status_codes', 'code'], ['attendance', 'id'], ['zones', 'id'], ['checkins', 'id'], ['correction_requests', 'id'], ['holidays', 'id'], ['work_rules', 'effective_from'], ['leave_requests', 'id'], ['overtime_requests', 'id'], ['od_requests', 'id'], ['leave_adjustments', 'id'], ['permission_requests', 'id'], ['policies', 'key'], ['holiday_work_requests', 'id'], ['departments', 'id'], ['attendance_audit', 'id']];
 const CSV_OUT = 'with (format csv, header)';
 const CSV_IN = 'with (format csv, header match)'; // a file whose columns differ from the table's fails before anything changes
 
@@ -46,7 +46,8 @@ const MANIFEST = `copy (select 'profiles' as "table", count(*) as row_count from
   union all select 'leave_adjustments', count(*) from public.leave_adjustments
   union all select 'permission_requests', count(*) from public.permission_requests
   union all select 'policies', count(*) from public.policies
-  union all select 'holiday_work_requests', count(*) from public.holiday_work_requests) to stdout ${CSV_OUT}`;
+  union all select 'holiday_work_requests', count(*) from public.holiday_work_requests
+  union all select 'departments', count(*) from public.departments) to stdout ${CSV_OUT}`;
 
 // Runs after the staging tables are loaded. Refuses a target with data unless restore.force is '1'.
 const LOAD = `do $$
@@ -73,8 +74,10 @@ begin
   delete from public.holiday_work_requests;
   delete from public.policies;  -- schema.sql seeds the two keys; the backup holds the live text
   delete from public.profiles;
+  delete from public.departments;  -- after the profiles that name them; schema.sql seeds three
   delete from public.status_codes;  -- schema.sql's seed; the backup holds the live codes
   insert into public.status_codes select * from r_status_codes;
+  insert into public.departments overriding system value select * from r_departments;  -- before the profiles that name them
   update r_profiles set user_id = null;  -- Auth users are not in the backup: people re-link through link_profile
   insert into public.profiles select * from r_profiles;  -- one statement, so supervisor_id may point to a later row
   insert into public.zones overriding system value select * from r_zones;  -- before the check-ins that point at them
@@ -103,6 +106,7 @@ begin
   perform setval(pg_get_serial_sequence('public.leave_adjustments', 'id'), coalesce(max(id), 0) + 1, false) from public.leave_adjustments;
   perform setval(pg_get_serial_sequence('public.permission_requests', 'id'), coalesce(max(id), 0) + 1, false) from public.permission_requests;
   perform setval(pg_get_serial_sequence('public.holiday_work_requests', 'id'), coalesce(max(id), 0) + 1, false) from public.holiday_work_requests;
+  perform setval(pg_get_serial_sequence('public.departments', 'id'), coalesce(max(id), 0) + 1, false) from public.departments;
   alter table public.attendance enable trigger audit_changes;
   select string_agg(format('%s: manifest %s, restored %s', coalesce(m."table", a.t), m.row_count, a.n), '; ')
     into v_bad
@@ -116,7 +120,8 @@ begin
                       ('overtime_requests', (select count(*) from public.overtime_requests)), ('od_requests', (select count(*) from public.od_requests)),
                       ('leave_adjustments', (select count(*) from public.leave_adjustments)),
                       ('permission_requests', (select count(*) from public.permission_requests)), ('policies', (select count(*) from public.policies)),
-                      ('holiday_work_requests', (select count(*) from public.holiday_work_requests))) a(t, n)
+                      ('holiday_work_requests', (select count(*) from public.holiday_work_requests)),
+                      ('departments', (select count(*) from public.departments))) a(t, n)
       on a.t = m."table"
    where m.row_count is distinct from a.n;
   if v_bad is not null then raise exception 'restore: row counts do not match manifest.csv (%)', v_bad; end if;

@@ -1,7 +1,7 @@
 // Slice H, import_employees, and slice N, export_all (docs/orders/2026-12-17.md, docs/specs/H-import.md).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { world, rejectsWith, SKIP } from './harness.js';
+import { world, rejectsWith, SKIP, addDepartments } from './harness.js';
 
 const imp = (w, who, rows) => w.db.rpc(who, 'import_employees', { p: rows });
 const person = (n, extra = {}) => ({ row: n + 1, emp_code: `N${n}`, full_name: `New Person ${n}`, email: `new${n}@example.com`, ...extra });
@@ -16,6 +16,7 @@ const failsAt = (promise, code, row) => assert.rejects(promise, (e) => {
 describe('import_employees (slice H)', { skip: SKIP }, () => {
   test('creates new people and updates existing ones matched by emp_code; blank cells keep the value; unchanged rows write nothing', async (t) => {
     const w = await world(t);
+    await addDepartments(w.db, "Site A", "Plant");  // slice L: a department comes from the list
     await w.db.sql(`update public.profiles set phone = '98765 00001', doj = '2023-04-01' where id = $1`, [w.e1.id]);
     const r = await imp(w, w.hr, [
       person(1, { department: '  Site A ', phone: '+91 98765 43210', doj: '2024-08-01', wfh_eligible: true }),
@@ -49,6 +50,7 @@ describe('import_employees (slice H)', { skip: SKIP }, () => {
 
   test('a role, supervisor_id or active key changes nothing; an inactive person is updated and stays inactive', async (t) => {
     const w = await world(t);
+    await addDepartments(w.db, "Store");  // slice L: a department comes from the list
     await imp(w, w.hr, [{ row: 2, emp_code: 'E6', full_name: 'Olly Off', email: 'olly.off@example.com', department: 'Store', role: 'hr', supervisor_id: null, active: true },
       person(3, { role: 'hr' })]);
     const [off] = await w.db.sql(`select department, role, active, supervisor_id from public.profiles where id = $1`, [w.off.id]);
@@ -65,6 +67,7 @@ describe('import_employees (slice H)', { skip: SKIP }, () => {
     ];
     for (const b of bad) await failsAt(imp(w, w.hr, [person(1), person(2, b)]), 'invalid_input', 3);
     assert.equal(await count(w, `public.profiles where emp_code like 'N%'`), 0);
+    await addDepartments(w.db, 'हिंदी');
     assert.equal((await imp(w, w.hr, [person(1, { full_name: 'தமிழ் பெயர்', department: 'हिंदी' })])).created, 1, 'Tamil and Hindi are plain text');
   });
 

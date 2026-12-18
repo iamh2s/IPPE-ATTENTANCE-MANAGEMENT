@@ -3,7 +3,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { world, rejectsWith, denied, SKIP } from './harness.js';
 
-const PROFILE_KEYS = ['active', 'date_of_leaving', 'department', 'doj', 'email', 'emp_code', 'full_name', 'id', 'phone', 'role', 'supervisor_id', 'wfh_eligible', 'worker_type'];
+const PROFILE_KEYS = ['active', 'date_of_leaving', 'department', 'doj', 'email', 'emp_code', 'full_name', 'id', 'is_owner', 'phone', 'role', 'supervisor_id', 'wfh_eligible', 'worker_type'];
 const userId = async (db, id) => (await db.sql(`select user_id from public.profiles where id = $1`, [id]))[0].user_id;
 
 describe('link_profile', { skip: SKIP }, () => {

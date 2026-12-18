@@ -1,6 +1,6 @@
 # Spec: Owner and departments (slice L, update #2) — V1
 
-Status: proposed (backend, 17 Dec). Module id: `owner-departments`. Security reviews this before any code. Database only; the
+Status: approved by the master (17 Dec: challenges 1 to 4 accepted; the import takes "Admin" and "Staff", mapped by the frontend); implemented in step 2. Module id: `owner-departments`. Security reviews this before any code. Database only; the
 pages follow once this contract is fixed. Source: `docs/orders/2026-12-17-update2.md` section 2 (the owner's four decisions
 and the master's design).
 
@@ -30,9 +30,8 @@ I challenge four points.
    - An HR who deactivates the other HRs "takes HR away" from them in practice.
    - So the rule I specify is: **any profile with role `'hr'` (owners included) is changed only by an owner**. That covers
      its fields, email, active flag and role. HR keeps every non-HR person (employees and supervisors) as today.
-   - The cost: an HR asks an owner to fix their own phone number.
-   - The narrower design is the same code with `is_owner` in place of `role = 'hr'` in one helper
-     (`private.owner_managed`).
+   - Decided: an HR may still edit their own profile fields ("another HR" is owner-managed); any role or active change
+     that touches an HR, their own included, needs an owner.
 2. **An unchanged row must not trip the guard.** HR exports People and re-imports the sheet, and that sheet includes the
    owner's row. So the guard fires only when the write would actually change an owner-managed profile.
 3. **The first-owner step's real boundary is "not callable through the API", not "no owner yet".**
@@ -75,8 +74,8 @@ checks the rate limit.
 |---|---|---|---|---|
 | `get_departments()` **new** | — | `[{id, name, active}]` by `lower(name)` | every signed-in user | `not_registered`, `inactive`, `rate_limited` (read) |
 | `save_department(p jsonb)` **new** | `{name}` adds (active). `{id, name}` renames. `{id, active}` turns it on or off. `{id, name, active}` does both. | `{id, name, active}` | HR (owners are HR) | `forbidden`, `rate_limited` (write), `invalid_input` (not an object; unknown id; name not plain text, blank, over 100 or starting with `= + @ -`; `active` not a boolean), `duplicate` (the name exists, any case) |
-| `set_owner(p_profile uuid, p_owner boolean)` **new** | — | void | owner | `forbidden` (not HR), `owner_only`, `rate_limited`, `invalid_input` (unknown person, null; making an owner of someone not active HR), `last_owner` (clearing the last active owner) |
-| `set_role` changed | as today | as today | HR; **owner** for any change to or from `'hr'` | today's errors, plus `owner_only` and `last_owner`. Taking HR from an owner also clears `is_owner` (audited); the same guard applies. |
+| `set_owner(p_profile uuid, p_owner boolean)` **new** | — | void | owner | `forbidden` (not HR), `owner_only`, `rate_limited`, `invalid_input` (unknown person, null; making an owner of someone not active HR), `not_linked` (making an owner of someone who has never signed in), `last_owner` (clearing the last active owner) |
+| `set_role` changed | as today | as today | HR; **owner** for any change to or from `'hr'` | today's errors, plus `owner_only`, `not_linked` (making HR of someone who has never signed in) and `last_owner`. Taking HR from an owner also clears `is_owner` (audited); the same guard applies. |
 | `set_active` changed | as today | as today | HR; **owner** when the person is HR | today's errors, plus `owner_only` and `last_owner` (deactivating the last active owner) |
 | `upsert_employee` changed | as today | as today | HR; **owner** to change an HR person | plus `owner_only` and `unknown_department` |
 | `import_employees` changed | as today | as today | HR | the same two codes as row errors (`detail` 'row n') |
@@ -95,8 +94,13 @@ checks the rate limit.
   - A changed department that is not on the list, or is turned off, gives `unknown_department`.
 - **Departments are never deleted**, only turned off. Turning off a department in use is allowed. The people in it keep it,
   and it can't be picked for anyone else.
-- **Last owner:** `private.guard_last_owner(p)` locks every active owner row (`for update`, like `guard_last_hr`) and raises
-  `last_owner` unless another active owner remains. `guard_last_hr` still applies as today.
+- **Last owner:** `private.guard_last_owner(p)` raises `last_owner` unless another active owner remains. `guard_last_hr`
+  still applies as today, and runs first.
+- **Locks (security M1, M2):** `set_role`, `set_active` and `set_owner` lock every active HR row in id order
+  (`private.lock_hr`), then the target row `for update`, and decide only on that locked row. Both guards take the same lock,
+  so two of these calls always queue in one order and never deadlock. `save_profile` decides on its target read `for update`.
+- **Unlinked (security L1):** `set_role` to `'hr'` and `set_owner(true)` refuse a profile with no linked sign-in
+  (`not_linked`), so a role never waits for whoever first signs in with that email.
 - **Making an owner:** the person must already be an active HR. An owner may clear their own flag while another active
   owner remains.
 - **Audit:**
@@ -114,6 +118,7 @@ The frontend owns `js/dom.js`. The texts below are suggestions; the frontend may
 | `owner_only` | "Only an owner can change HR accounts or owners." |
 | `last_owner` | "There must always be at least one owner. Make someone else an owner first." |
 | `unknown_department` | "Pick a department from the list. HR can add departments on the Departments screen." |
+| `not_linked` | "This person has not signed in yet. They must sign in once before they can be made HR or an owner." |
 
 Until these are in `js/dom.js` (test F-09), and `owner_change` and `department_change` labels are in `js/audit.js` (test
 AL-01), the full suite is red. The schema step and the frontend step must land together.
@@ -139,6 +144,11 @@ select private.make_first_owner('OWNER_GMAIL_HERE');
 
 ## Migration (inside `schema.sql`; atomic and safe to re-run)
 
+The seed runs only when the list is empty, so a re-run never brings back a renamed department. Steps 2 and 3 live in
+`private.migrate_departments()`, called once at deploy: the CI-08 guard does not read function bodies, so its comment names
+exactly what it writes.
+
+
 1. Create `departments` and seed `IT`, `Logistics`, `Others` (`on conflict do nothing`).
 2. Add one department for each distinct existing `lower(btrim(profiles.department))`. Where the spelling varies, the name
    is the first spelling in `collate "C"` order, so "IT" is picked over "it" (`on conflict do nothing`).
@@ -147,6 +157,10 @@ select private.make_first_owner('OWNER_GMAIL_HERE');
    - Only letter case and outer spaces can change, so no department is lost.
    - On a re-run nothing differs, so nothing is written.
 4. Add the foreign key (guarded), add `is_owner` with its check, and extend the audit actions.
+
+Length (security L2): the migration cannot fail on long text. `profiles_department_max` (at most 100 characters) has been
+enforced on live since an earlier release (it is in the a330a29 fixture), the migration only trims, and blanks are skipped.
+So nothing is truncated.
 
 Existing names are kept even if they start with `= + @ -`. The formula guard applies when a department is added or
 renamed through `save_department`.
@@ -171,7 +185,16 @@ renamed through `save_department`.
 | 2. First-owner line run | No change | As in step 1 | Can make and remove HR, and edit HR people, on today's People page |
 | 3. New pages deployed | "Admin" instead of "Staff" | Departments screen, clear texts for the new codes | Owner badge and Make owner / Remove owner controls |
 
-Run steps 1 and 2 in the same sitting, then deploy 3. The pages must not go first, because `get_departments` would be
+Run steps 1 and 2 in one sitting (security L3), then deploy 3. Between steps 1 and 2 no one can deactivate an HR in the
+app. If an HR must be removed before the first owner exists, run this in the SQL Editor (it writes the audit row too):
+
+```sql
+with x as (update public.profiles set active = false
+            where email = lower(btrim('HR_GMAIL_HERE')) and role = 'hr' and active and not is_owner returning id)
+insert into public.attendance_audit (action, employee_id, old_value, new_value) select 'active_change', id, 'true', 'false' from x;
+```
+
+At least one other active HR must remain. The pages must not go first, because `get_departments` would be
 missing.
 
 ## Testing strategy
@@ -195,7 +218,6 @@ In addition, add the three new RPCs to the list in `tests/db/security.test.js`, 
 
 - **Always:** additive and safe to re-run; no destructive statement outside function bodies (CI-08); plain-text checks;
   audit every change.
-- **Ask first:** the challenge 1 rule (owner-managed HR accounts), before it is implemented.
 - **Never:** an email in any file; a live change; editing `index.html`, `js` or `css`.
 
 ## Out of scope (deferred)

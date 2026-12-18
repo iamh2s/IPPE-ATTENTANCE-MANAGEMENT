@@ -20,8 +20,8 @@ import { makeKeyPair, loadPrivateKey, seal, pack, unpack, writeBackup, versionTe
 const EXPORT_SCRIPT = fileURLToPath(new URL('../../scripts/backup/export.mjs', import.meta.url));
 const KEYGEN_SCRIPT = fileURLToPath(new URL('../../scripts/backup/keygen.mjs', import.meta.url));
 const TABLES = { profiles: 'id', status_codes: 'code', attendance: 'id', zones: 'id', checkins: 'id', correction_requests: 'id',
-  holidays: 'id', work_rules: 'effective_from', leave_requests: 'id', overtime_requests: 'id', od_requests: 'id', leave_adjustments: 'id', permission_requests: 'id', policies: 'key', holiday_work_requests: 'id', attendance_audit: 'id' };
-const BACKUP_FILES = ['attendance.csv', 'attendance_audit.csv', 'checkins.csv', 'correction_requests.csv', 'holiday_work_requests.csv', 'holidays.csv',
+  holidays: 'id', work_rules: 'effective_from', leave_requests: 'id', overtime_requests: 'id', od_requests: 'id', leave_adjustments: 'id', permission_requests: 'id', policies: 'key', holiday_work_requests: 'id', departments: 'id', attendance_audit: 'id' };
+const BACKUP_FILES = ['attendance.csv', 'attendance_audit.csv', 'checkins.csv', 'correction_requests.csv', 'departments.csv', 'holiday_work_requests.csv', 'holidays.csv',
   'leave_adjustments.csv', 'leave_requests.csv', 'manifest.csv', 'od_requests.csv', 'overtime_requests.csv', 'permission_requests.csv', 'policies.csv', 'profiles.csv', 'status_codes.csv', 'work_rules.csv', 'zones.csv'];
 
 /** The PGlite transport: the same statements, with COPY's STDOUT/STDIN swapped for /dev/blob and a Map as the folder. */
@@ -90,6 +90,10 @@ async function busyWorld(t) {
   await w.db.rpc(w.hr, 'set_supervisor', { p_employee: w.e4.id, p_supervisor: w.sup.id });
   await w.db.seedAttendance(w.e4, '2026-11-02', 'TRN', 'line one\nline two, "quoted" ₹ é');
   await w.db.seedAttendance(w.wfh, '2026-11-02', 'WFH', '');
+  // A department added, given to someone, renamed and turned off: restore loads the list before the profiles that name it.
+  const [yard] = await w.db.sql(`insert into public.departments (name) values ('Yard') returning id`);
+  await w.db.sql(`update public.profiles set department = 'Yard' where id = $1`, [w.e2.id]);
+  await w.db.sql(`update public.departments set name = 'Stores, "B"', active = false where id = $1`, [yard.id]);
   await w.db.sql(`insert into public.profiles (id, email, full_name, emp_code, role)
                   values ('ffffffff-ffff-4fff-8fff-ffffffffffff', 'zed.sup@example.com', 'Zed Sup', 'S9', 'supervisor')`);
   await w.db.sql(`insert into public.profiles (id, email, full_name, emp_code, supervisor_id)
@@ -173,7 +177,7 @@ describe('role backup_reader', { skip: SKIP }, () => {
       order by 1`);
     assert.deepEqual(rows.map((r) => [r.rel, r.table_privs]), [
       ['attendance', ['SELECT']], ['attendance_audit', ['SELECT']], ['checkins', ['SELECT']], ['correction_requests', ['SELECT']],
-      ['holiday_work_requests', ['SELECT']], ['holidays', ['SELECT']], ['leave_adjustments', ['SELECT']], ['leave_requests', ['SELECT']], ['od_requests', ['SELECT']], ['overtime_requests', ['SELECT']], ['permission_requests', ['SELECT']], ['policies', ['SELECT']], ['profiles', ['SELECT']], ['status_codes', ['SELECT']], ['work_rules', ['SELECT']], ['zones', ['SELECT']],
+      ['departments', ['SELECT']], ['holiday_work_requests', ['SELECT']], ['holidays', ['SELECT']], ['leave_adjustments', ['SELECT']], ['leave_requests', ['SELECT']], ['od_requests', ['SELECT']], ['overtime_requests', ['SELECT']], ['permission_requests', ['SELECT']], ['policies', ['SELECT']], ['profiles', ['SELECT']], ['status_codes', ['SELECT']], ['work_rules', ['SELECT']], ['zones', ['SELECT']],
     ]);
   });
 

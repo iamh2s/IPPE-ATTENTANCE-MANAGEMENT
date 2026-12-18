@@ -18,6 +18,7 @@ const RPCS = [
   'request_permission', 'get_permissions', 'decide_permission', 'cancel_permission', 'get_policies', 'save_policy', // slice P (Backend)
   'get_history',                                                      // slice Q (Backend)
   'get_holiday_work_requests', 'decide_holiday_work',                 // slice HW (Backend)
+  'get_departments', 'save_department', 'set_owner',                    // slice L (Backend)
 ];
 const TABLES = ['profiles', 'status_codes', 'attendance', 'attendance_audit', 'checkins', 'zones', 'correction_requests', 'holidays'];
 
@@ -265,6 +266,18 @@ describe('what each role can read directly', { skip: SKIP }, () => {
     await w.db.seedAttendance(w.e1, '2026-12-02', 'P');
     for (const table of ['attendance', 'attendance_audit', 'checkins']) {
       for (const who of [w.e1, w.sup, w.hr]) await denied(w.db.query(who, `select * from public.${table}`));
+    }
+  });
+});
+
+describe('the first-owner function (slice L)', { skip: SKIP }, () => {
+  test('no other function calls private.make_first_owner, and anon and authenticated cannot execute it', async (t) => {
+    const w = await world(t);
+    assert.deepEqual(await w.db.sql(`select n.nspname, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname in ('public', 'private') and p.proname <> 'make_first_owner' and p.prosrc ilike '%make_first_owner%'`), []);
+    for (const role of ['anon', 'authenticated', 'public']) {
+      const [r] = await w.db.sql(`select has_function_privilege($1, 'private.make_first_owner(text)', 'execute') as ok`, [role]);
+      assert.equal(r.ok, false, role);
     }
   });
 });

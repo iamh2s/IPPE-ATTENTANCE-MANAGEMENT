@@ -1,9 +1,9 @@
 // upsert_employee, set_active, set_role, set_supervisor, last-HR guard (docs/CONTRACT.md sections 3 and 6).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { world, rejectsWith, denied, SKIP, row } from './harness.js';
+import { world, rejectsWith, denied, SKIP, row, addDepartments } from './harness.js';
 
-const PROFILE_KEYS = ['active', 'date_of_leaving', 'department', 'doj', 'email', 'emp_code', 'full_name', 'id', 'phone', 'role', 'supervisor_id', 'wfh_eligible', 'worker_type'];
+const PROFILE_KEYS = ['active', 'date_of_leaving', 'department', 'doj', 'email', 'emp_code', 'full_name', 'id', 'is_owner', 'phone', 'role', 'supervisor_id', 'wfh_eligible', 'worker_type'];
 const upsert = (w, who, p) => w.db.rpc(who, 'upsert_employee', { p });
 const profile = async (db, id) => (await db.sql(`select * from public.profiles where id = $1`, [id]))[0];
 const NEW = { email: 'new.person@example.com', full_name: 'New Person', emp_code: 'N1' };
@@ -11,11 +11,12 @@ const NEW = { email: 'new.person@example.com', full_name: 'New Person', emp_code
 describe('upsert_employee', { skip: SKIP }, () => {
   test('creates a profile with safe defaults, a normalised email, and the contract JSON shape', async (t) => {
     const w = await world(t);
+    await addDepartments(w.db, "Site A");  // slice L: a department comes from the list
     const p = await upsert(w, w.hr, { ...NEW, email: '  New.Person@Example.COM ', department: 'Site A', wfh_eligible: true });
     assert.deepEqual(Object.keys(p).sort(), PROFILE_KEYS);
     assert.deepEqual({ ...p, id: undefined }, {
       id: undefined, email: 'new.person@example.com', full_name: 'New Person', emp_code: 'N1', department: 'Site A',
-      role: 'employee', supervisor_id: null, wfh_eligible: true, active: true, doj: null, date_of_leaving: null, phone: null, worker_type: 'staff',
+      role: 'employee', supervisor_id: null, wfh_eligible: true, active: true, doj: null, date_of_leaving: null, phone: null, worker_type: 'staff', is_owner: false,
     });
     const stored = await profile(w.db, p.id);
     assert.equal(stored.user_id, null, 'a new profile is not linked until the person signs in');
@@ -30,6 +31,7 @@ describe('upsert_employee', { skip: SKIP }, () => {
 
   test('updates name, code, department and the WFH flag of an existing profile', async (t) => {
     const w = await world(t);
+    await addDepartments(w.db, "Yard");  // slice L: a department comes from the list
     const p = await upsert(w, w.hr, { id: w.e1.id, email: 'eve.one@example.com', full_name: 'Eve Renamed', emp_code: 'E1X', department: 'Yard', wfh_eligible: true });
     assert.equal(p.id, w.e1.id);
     assert.deepEqual({ n: p.full_name, c: p.emp_code, d: p.department, w: p.wfh_eligible }, { n: 'Eve Renamed', c: 'E1X', d: 'Yard', w: true });
@@ -100,11 +102,13 @@ describe('upsert_employee', { skip: SKIP }, () => {
       await rejectsWith(upsert(w, w.hr, { ...NEW, email: email(255), emp_code: 'N2' }), 'invalid_input');
     });
 
-    test('a department of 100 characters is accepted, 101 is invalid_input, on create and on update', async (t) => {
+    test('a department of 100 characters (on the list) is accepted; 101 can never be on the list, on create and on update', async (t) => {
       const w = await world(t);
+      await addDepartments(w.db, 'd'.repeat(100));
       assert.equal((await upsert(w, w.hr, { ...NEW, department: 'd'.repeat(100) })).department.length, 100);
-      await rejectsWith(upsert(w, w.hr, { ...NEW, email: 'two@example.com', emp_code: 'N2', department: 'd'.repeat(101) }), 'invalid_input');
-      await rejectsWith(upsert(w, w.hr, { id: w.e1.id, department: 'd'.repeat(101) }), 'invalid_input');
+      await assert.rejects(addDepartments(w.db, 'd'.repeat(101)), 'the list holds 100 at most');
+      await rejectsWith(upsert(w, w.hr, { ...NEW, email: 'two@example.com', emp_code: 'N2', department: 'd'.repeat(101) }), 'unknown_department');
+      await rejectsWith(upsert(w, w.hr, { id: w.e1.id, department: 'd'.repeat(101) }), 'unknown_department');
       assert.equal((await profile(w.db, w.e1.id)).department, null);
     });
 
@@ -237,6 +241,7 @@ describe('upsert_employee', { skip: SKIP }, () => {
 
     test('changing other fields never unlinks', async (t) => {
       const w = await world(t);
+      await addDepartments(w.db, "Z");  // slice L: a department comes from the list
       await upsert(w, w.hr, { id: w.e1.id, full_name: 'Eve C', department: 'Z', wfh_eligible: true });
       assert.equal((await profile(w.db, w.e1.id)).user_id, w.e1.sub);
     });
