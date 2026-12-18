@@ -61,16 +61,16 @@ describe('comp-off earned (the owner, 2026-12-16)', { skip: SKIP }, () => {
   });
 });
 
-describe('overtime requests', { skip: SKIP }, () => {
-  const ask = (w, who, p, iso) => rpc(w, who, 'request_overtime', { p: { att_date: '2026-12-15', from: '18:00', to: '21:30', note: 'Slab casting', ...p } }, iso);
+describe('overtime requests (HR adds them since spec M)', { skip: SKIP }, () => {
+  const ask = (w, who, p, iso) => rpc(w, who === w.hr ? w.hr2 : w.hr, 'request_overtime', { p: { employee_id: who.id, att_date: '2026-12-15', from: '18:30', to: '21:30', note: 'Slab casting', ...p } }, iso);  // R18: not HR's own
   const decide = (w, who, id, approve, iso) => rpc(w, who, 'decide_overtime', { p_id: id, p_approve: approve }, iso);
 
-  test('an employee asks for their own day; the team supervisor or HR decides; nobody their own; other teams forbidden', async (t) => {
+  test('HR adds a labourer\'s day; the team supervisor or HR decides; nobody their own; other teams forbidden', async (t) => {
     const w = await world(t);
     for (const who of [w.e1, w.sup]) await worked(w, who, '2026-12-15');
     const r = await ask(w, w.e1, {});
     assert.deepEqual([r.employee_id, r.att_date, r.from, r.to, r.minutes, r.note, r.status, r.can_decide],
-      [w.e1.id, '2026-12-15', '18:00', '21:30', 210, 'Slab casting', 'pending', false]);
+      [w.e1.id, '2026-12-15', '18:30', '21:30', 180, 'Slab casting', 'pending', true]);
     for (const who of [w.e1, w.e2, w.sup2, w.free]) await rejectsWith(decide(w, who, r.id, true), 'forbidden');
     const d = await decide(w, w.sup, r.id, true);
     assert.deepEqual([d.status, d.decided_by_name], ['approved', 'Sam Supervisor']);
@@ -94,11 +94,11 @@ describe('overtime requests', { skip: SKIP }, () => {
   test('what can be asked: HH:MM times, to after from, the last 31 days, not ahead of now; plain-text note; one per day (overlap)', async (t) => {
     const w = await world(t);
     await worked(w, w.e1, '2026-12-15', '2026-12-16');
-    for (const bad of [{ from: '6pm' }, { to: '24:00' }, { from: '21:30', to: '18:00' }, { to: '18:00' }, { att_date: '2026-11-14' },
+    for (const bad of [{ from: '6pm' }, { to: '24:00' }, { from: '21:30', to: '18:30' }, { to: '18:30' }, { att_date: '2026-11-14' },
       { att_date: '2026-12-17' }, { att_date: '2026-12-16', to: '19:00' }, { note: 'two\nlines' }, { note: ' ' }, { note: 'x'.repeat(301) }, { att_date: 'today' }]) {
       await rejectsWith(ask(w, w.e1, bad), 'invalid_input');
     }
-    assert.equal((await ask(w, w.e1, { att_date: '2026-12-16', to: '18:30' })).minutes, 30);
+    assert.equal((await ask(w, w.e1, { att_date: '2026-12-16', to: '19:00' }, '2026-12-16T13:45:00Z')).minutes, 30);
     const r = await ask(w, w.e1, {});
     await rejectsWith(ask(w, w.e1, { from: '22:00', to: '23:00' }), 'overlap');
     assert.equal((await rpc(w, w.e1, 'cancel_overtime', { p_id: r.id })).status, 'cancelled');
@@ -119,58 +119,27 @@ describe('overtime requests', { skip: SKIP }, () => {
   });
 });
 
-// T-117 (security phase 2): the entry is backed by the day's check-in. The master's rule, from the owner's policy: "At 6:00 PM,
-// anyone still checked in is checked out automatically. Labourers can ask for work after that as overtime."
-describe('overtime is backed by the check-in (T-117)', { skip: SKIP }, () => {
-  const ask = (w, who, day, from, to, iso) => rpc(w, who, 'request_overtime', { p: { att_date: day, from, to, note: 'Slab casting' } }, iso);
+// Spec M replaced T-117: an entry needs no check-in (HR adds what the switch missed); it is a labourer's, on a working day, from 18:30.
+describe('what an overtime entry must be (spec M)', { skip: SKIP }, () => {
+  const ask = (w, who, day, from, to) => rpc(w, w.hr, 'request_overtime', { p: { employee_id: who.id, att_date: day, from, to, note: 'Slab casting' } });
   const decide = (w, who, id, approve = true) => rpc(w, who, 'decide_overtime', { p_id: id, p_approve: approve });
-  const ms = (x) => (x == null ? null : new Date(x).getTime());
 
-  test('labourers only (staff forbidden); a Sunday or company holiday is off_day; a day with no check-in is overtime_outside', async (t) => {
+  test('labourers only (staff forbidden); a Sunday or holiday is off_day; before 18:30 is overtime_outside; approval checks again', async (t) => {
     const w = await world(t);
-    await checkin(w, w.e1, '2026-12-15', '09:30', '18:00');
-    await rejectsWith(ask(w, w.e1, '2026-12-15', '18:00', '20:00'), 'forbidden');
-    await worked(w, w.e2, '2026-12-13', '2026-12-11');
-    await rpc(w, w.hr, 'upsert_holiday', { p: { holiday_date: '2026-12-11', name: 'Company holiday' } });
-    await rejectsWith(ask(w, w.e2, '2026-12-13', '18:00', '20:00'), 'off_day');
-    await rejectsWith(ask(w, w.e2, '2026-12-11', '18:00', '20:00'), 'off_day');
-    await rejectsWith(ask(w, w.e2, '2026-12-14', '18:00', '20:00'), 'overtime_outside');
-    assert.deepEqual(await w.db.sql('select count(*)::int as n from public.overtime_requests'), [{ n: 0 }]);
-  });
-
-  test('from 18:00 and not before the check-in; to the self check-out, or to 23:59 after an automatic or missing one; the approver sees the times', async (t) => {
-    const w = await world(t);
+    await rejectsWith(ask(w, w.e1, '2026-12-15', '18:30', '20:00'), 'forbidden');
     await labour(w, w.e2);
-    await checkin(w, w.e2, '2026-12-15', '09:30', '20:00', false);   // checked out themselves at 20:00
-    await checkin(w, w.e2, '2026-12-14', '19:00');                   // came at 19:00, never checked out
-    await checkin(w, w.e2, '2026-12-10', '09:30', '18:00');          // checked out automatically at 18:00
-    for (const [day, from, to] of [['2026-12-15', '17:30', '19:00'], ['2026-12-15', '18:00', '20:30'], ['2026-12-14', '18:30', '21:00']]) {
-      await rejectsWith(ask(w, w.e2, day, from, to), 'overtime_outside');
-    }
-    const r = await ask(w, w.e2, '2026-12-15', '18:00', '20:00');
-    assert.deepEqual([r.minutes, ms(r.check_in), ms(r.check_out), r.auto_out], [120, ms('2026-12-15T04:00:00Z'), ms('2026-12-15T14:30:00Z'), false]);
-    assert.equal((await ask(w, w.e2, '2026-12-14', '19:00', '23:59')).minutes, 299);
-    const late = await ask(w, w.e2, '2026-12-10', '18:00', '23:59');
-    const [seen] = (await rpc(w, w.sup, 'get_overtime', { p_status: 'pending' })).filter((x) => x.id === late.id);
-    assert.deepEqual([ms(seen.check_in), ms(seen.check_out), seen.auto_out], [ms('2026-12-10T04:00:00Z'), ms('2026-12-10T12:30:00Z'), true]);
-  });
-
-  test('approval checks again: a check-out fixed earlier, a holiday added, or the person now staff refuses it and nothing is approved', async (t) => {
-    const w = await world(t);
-    await worked(w, w.e2, '2026-12-14', '2026-12-15', '2026-12-10');
-    const a = await ask(w, w.e2, '2026-12-14', '18:00', '21:00');
-    const b = await ask(w, w.e2, '2026-12-15', '18:00', '21:00');
-    const c = await ask(w, w.e2, '2026-12-10', '18:00', '21:00');
-    const fix = await rpc(w, w.e2, 'request_correction', { p: { att_date: '2026-12-14', field: 'check_out', time: '19:00', reason: 'Left at 7' } });
-    await rpc(w, w.hr, 'decide_correction', { p_id: fix.id, p_approve: true });
-    await rejectsWith(decide(w, w.sup, a.id), 'overtime_outside');
+    await rpc(w, w.hr, 'upsert_holiday', { p: { holiday_date: '2026-12-11', name: 'Company holiday' } });
+    await rejectsWith(ask(w, w.e2, '2026-12-13', '18:30', '20:00'), 'off_day');
+    await rejectsWith(ask(w, w.e2, '2026-12-11', '18:30', '20:00'), 'off_day');
+    await rejectsWith(ask(w, w.e2, '2026-12-14', '18:29', '20:00'), 'overtime_outside');
+    const b = await ask(w, w.e2, '2026-12-15', '18:30', '21:00');
+    const c = await ask(w, w.e2, '2026-12-10', '18:30', '21:00');
     await rpc(w, w.hr, 'upsert_holiday', { p: { holiday_date: '2026-12-15', name: 'Company holiday' } });
     await rejectsWith(decide(w, w.sup, b.id), 'off_day');
     await w.db.sql(`update public.profiles set worker_type = 'staff' where id = $1`, [w.e2.id]);
     await rejectsWith(decide(w, w.sup, c.id), 'forbidden');
-    assert.deepEqual((await w.db.sql('select status from public.overtime_requests order by id')).map((x) => x.status), ['pending', 'pending', 'pending']);
+    assert.deepEqual((await w.db.sql('select status from public.overtime_requests order by id')).map((x) => x.status), ['pending', 'pending']);
     assert.equal((await decide(w, w.sup, c.id, false)).status, 'rejected', 'rejecting still works');
-    assert.equal(await earned(w, w.e2), 0);
   });
 });
 
@@ -244,8 +213,8 @@ describe('OD requests', { skip: SKIP }, () => {
   });
 });
 
-describe('the 18:00 automatic check-out', { skip: SKIP }, () => {
-  test('everyone still checked in today is checked out at 18:00 India, a running lunch ends then; other rows stay', async (t) => {
+describe('the 18:30 automatic check-out (spec M)', { skip: SKIP }, () => {
+  test('everyone still ON today is switched OFF at 18:30 India, a lunch begun before spec M ends then; other rows stay', async (t) => {
     const w = await world(t);
     const ins = (who, day, ci, ls, le, co) => w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, lunch_start, lunch_end, check_out)
       values ($1, $2, $3, $4, $5, $6)`, [who.id, day, ci, ls, le, co]);
@@ -253,13 +222,13 @@ describe('the 18:00 automatic check-out', { skip: SKIP }, () => {
     await ins(w.e2, '2026-12-16', '2026-12-16T03:30:00Z', '2026-12-16T12:00:00Z', null, null);
     await ins(w.e4, '2026-12-16', '2026-12-16T03:30:00Z', null, null, '2026-12-16T11:00:00Z');
     await ins(w.free, '2026-12-15', '2026-12-15T03:30:00Z', null, null, null);
-    const n = await at(w, () => w.db.sql('select private.auto_checkout() as n'), '2026-12-16T12:30:05Z');
+    const n = await at(w, () => w.db.sql('select private.auto_checkout() as n'), '2026-12-16T13:00:05Z');
     assert.equal(n[0].n, 2);
     const rows = await w.db.sql(`select employee_id, lunch_end, check_out, auto_out from public.checkins order by id`);
     const ms = (x) => (x ? new Date(x).toISOString() : null);
     assert.deepEqual(rows.map((r) => [ms(r.lunch_end), ms(r.check_out), r.auto_out]), [
-      [null, '2026-12-16T12:30:00.000Z', true],
-      ['2026-12-16T12:30:00.000Z', '2026-12-16T12:30:00.000Z', true],
+      [null, '2026-12-16T13:00:00.000Z', true],
+      ['2026-12-16T13:00:00.000Z', '2026-12-16T13:00:00.000Z', true],
       [null, '2026-12-16T11:00:00.000Z', false],
       [null, null, false],
     ]);

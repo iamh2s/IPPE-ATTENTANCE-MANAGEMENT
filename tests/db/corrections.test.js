@@ -96,7 +96,7 @@ describe('request_correction: who may ask, and for what', { skip: SKIP }, () => 
     const w = await world(t);
     await labour(w, w.e1); // staff can't add a Sunday check-in (sunday_closed), and these days include one
     let n = 0;
-    for (let d = 0; d < 8 && n < 30; d++) for (const f of ['check_in', 'lunch_start', 'lunch_end', 'check_out']) {
+    for (let d = 0; d < 15 && n < 30; d++) for (const f of ['check_in', 'check_out']) {
       if (n < 30) { await req(w, w.e1, ask(f, '09:00', { att_date: addDays(DAY, -d) })); n++; }
     }
     await rejectsWith(req(w, w.e1, ask('check_in', '09:00', { att_date: addDays(DAY, -20) })), 'rate_limited');
@@ -242,11 +242,11 @@ describe('decide_correction: who may decide', { skip: SKIP }, () => {
     test('every field follows the same rule', async (t) => {
       const w = await world(t);
       await dayRow(w, w.e1, { day: OLD, ci: Z('04:00', OLD) });
-      for (const [field, hm] of [['check_in', '09:00'], ['lunch_start', '13:00'], ['lunch_end', '13:45'], ['check_out', '17:00']]) {
+      for (const [field, hm] of [['check_in', '09:00'], ['check_out', '17:00']]) {
         const r = await req(w, w.e1, ask(field, hm, { att_date: OLD }));
         await rejectsWith(decide(w, w.sup, r.id, true), 'forbidden');
       }
-      assert.deepEqual((await w.db.sql(`select status from public.correction_requests`)).map((r) => r.status), ['pending', 'pending', 'pending', 'pending']);
+      assert.deepEqual((await w.db.sql(`select status from public.correction_requests`)).map((r) => r.status), ['pending', 'pending']);
     });
 
     test('HR approves the older day', async (t) => {
@@ -337,12 +337,10 @@ describe('decide_correction: approving and rejecting', { skip: SKIP }, () => {
     assert.deepEqual(times(await row(w, w.e1)), [Z('03:30'), Z('07:00'), Z('07:45'), Z('12:30')].map(ms));
   });
 
-  test('each field: lunch_start, lunch_end and check_out are written into the row', async (t) => {
+  test('check_out is written into the row; a lunch from before spec M stays as it was', async (t) => {
     const w = await world(t);
     await dayRow(w, w.e1, { ci: Z('04:00'), ls: Z('07:00'), le: Z('07:45'), co: Z('12:30') });
-    for (const [field, hm, want] of [['lunch_start', '12:45', [Z('04:00'), Z('07:15'), Z('07:45'), Z('12:30')]],
-                                     ['lunch_end', '13:30', [Z('04:00'), Z('07:15'), Z('08:00'), Z('12:30')]],
-                                     ['check_out', '18:15', [Z('04:00'), Z('07:15'), Z('08:00'), Z('12:45')]]]) {
+    for (const [field, hm, want] of [['check_out', '18:15', [Z('04:00'), Z('07:00'), Z('07:45'), Z('12:45')]]]) {
       const r = await req(w, w.e1, ask(field, hm));
       await decide(w, w.hr, r.id, true);
       assert.deepEqual(times(await row(w, w.e1)), want.map(ms), field);
@@ -361,7 +359,7 @@ describe('decide_correction: approving and rejecting', { skip: SKIP }, () => {
 
   test('any other field on a day with no row cannot be approved: invalid_input, still pending', async (t) => {
     const w = await world(t);
-    for (const f of ['lunch_start', 'lunch_end', 'check_out']) {
+    for (const f of ['check_out']) {
       const r = await req(w, w.e1, ask(f, '12:00'));
       await rejectsWith(decide(w, w.hr, r.id, true), 'invalid_input');
       assert.equal((await list(w, w.hr, 'pending')).some((x) => x.id === r.id), true);
@@ -373,11 +371,7 @@ describe('decide_correction: approving and rejecting', { skip: SKIP }, () => {
     const w = await world(t);
     await dayRow(w, w.e1, { ci: Z('04:00'), ls: Z('07:00'), le: Z('07:45'), co: Z('12:30') });
     const cases = [
-      ['check_in', '14:00'],    // 08:30 UTC, after lunch_start
-      ['lunch_start', '09:00'], // before check_in
-      ['lunch_start', '14:00'], // 08:30 UTC, after lunch_end
-      ['lunch_end', '12:00'],   // 06:30 UTC, before lunch_start
-      ['lunch_end', '18:30'],   // 13:00 UTC, after check_out
+      ['check_in', '14:00'],    // 08:30 UTC, after lunch_start (a lunch from before spec M)
       ['check_out', '12:00'],   // 06:30 UTC, before lunch_end
     ];
     const before = await row(w, w.e1);
@@ -391,11 +385,10 @@ describe('decide_correction: approving and rejecting', { skip: SKIP }, () => {
     assert.deepEqual(await audit(w), []);
   });
 
-  test('lunch rules: lunch_end needs a lunch_start; check_out is refused while lunch is running', async (t) => {
+  test('no lunch fields (spec M); check_out is refused while a lunch from before spec M runs', async (t) => {
     const w = await world(t);
     await dayRow(w, w.e1, { ci: Z('04:00') });
-    const a = await req(w, w.e1, ask('lunch_end', '13:00'));
-    await rejectsWith(decide(w, w.hr, a.id, true), 'invalid_input');
+    for (const f of ['lunch_start', 'lunch_end']) await rejectsWith(req(w, w.e1, ask(f, '13:00')), 'invalid_input');
     await dayRow(w, w.e2, { ci: Z('04:00'), ls: Z('07:00') });
     const b = await req(w, w.e2, ask('check_out', '18:00'));
     await rejectsWith(decide(w, w.hr, b.id, true), 'invalid_input');
@@ -482,7 +475,7 @@ describe('decide_correction: approving and rejecting', { skip: SKIP }, () => {
     await decide(w, w.hr, (await req(w, w.e1, ask('check_in', '09:30'))).id, false);
     assert.deepEqual(await marks(w, w.e1), []);
     await dayRow(w, w.e2, { ci: Z('04:00') });
-    for (const [field, hm] of [['lunch_start', '13:00'], ['lunch_end', '13:45'], ['check_out', '17:00']]) await decide(w, w.hr, (await req(w, w.e2, ask(field, hm))).id, true);
+    for (const [field, hm] of [['check_out', '17:00']]) await decide(w, w.hr, (await req(w, w.e2, ask(field, hm))).id, true);
     assert.deepEqual(await marks(w, w.e2), []);
   });
 });

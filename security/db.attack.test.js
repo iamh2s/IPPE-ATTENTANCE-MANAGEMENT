@@ -494,8 +494,8 @@ describe('Z: zones and location (step B)', { skip: SKIP }, () => {
         and p.proname in ('check_in', 'ping_location', 'start_lunch', 'end_lunch', 'check_out') order by 1`);
     const pos = { args: 'p_lat,p_lng,p_accuracy', types: 'p_lat double precision, p_lng double precision, p_accuracy double precision', v: 'v' };
     // volatile: PostgREST takes them by POST only, so a position never sits in a URL (and an access log)
-    assert.deepEqual(sig, [{ f: 'check_in', ...pos }, { f: 'check_out', args: '', types: '', v: 'v' }, { f: 'end_lunch', args: '', types: '', v: 'v' },
-      { f: 'ping_location', ...pos }, { f: 'start_lunch', args: '', types: '', v: 'v' }]);
+    // spec M (2026-12-18): start_lunch and end_lunch are dropped, so they must not come back; R18: the OFF takes the position too
+    assert.deepEqual(sig, [{ f: 'check_in', ...pos }, { f: 'check_out', ...pos }, { f: 'ping_location', ...pos }]);
     const iso = `${await w.db.today()}T05:30:00.000Z`;
     await w.db.withClock(iso, () => w.db.rpc(w.e1, 'check_in'));
     const [r] = await w.db.sql('select extract(epoch from check_in) * 1000 as ms, att_date::text as d from public.checkins where employee_id = $1', [w.e1.id]);
@@ -619,7 +619,7 @@ describe('K: time corrections (slice D)', { skip: SKIP }, () => {
     const w = await world(t);
     await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, lunch_start, lunch_end, check_out) values ($1, $2, $3, $4, $5, $6)`,
       [w.e1.id, DAY, `${DAY}T04:00:00Z`, `${DAY}T07:00:00Z`, `${DAY}T07:45:00Z`, `${DAY}T12:30:00Z`]);
-    for (const [field, time] of [['check_in', '18:15'], ['lunch_start', '09:00'], ['lunch_end', '12:00'], ['check_out', '09:00']]) {
+    for (const [field, time] of [['check_in', '18:15'], ['check_out', '09:00']]) { // spec M: lunch fields are refused when asked (invalid_input)
       const r = await ask(w, w.e1, p({ field, time }));
       const before = await snapshot(w.db);
       for (const who of [w.hr, w.hr2]) {
@@ -801,11 +801,13 @@ describe('WR: work rules (slice I)', { skip: SKIP }, () => {
     }
     const fill = (who, cls, n) => w.db.sql(`insert into private.rate_log (user_id, rpc, called_at) select $1, $2, $3 from generate_series(1, $4)`,
       [who.sub, cls, NOW, n]);
+    const rules = async () => (await w.db.sql('select count(*)::int as n from public.work_rules'))[0].n;
+    const seeded = await rules(); // the first rule and spec M's 2026-12-18 rule
     await fill(w.hr, 'write', 30);
     await rejectsWith(set(w, w.hr, rule()), 'rate_limited');
     await fill(w.e1, 'read', 60);
     await rejectsWith(at(w, () => w.db.rpc(w.e1, 'get_work_rules')), 'rate_limited');
-    assert.equal((await w.db.sql('select count(*)::int as n from public.work_rules'))[0].n, 1);
+    assert.equal(await rules(), seeded);
   });
 });
 

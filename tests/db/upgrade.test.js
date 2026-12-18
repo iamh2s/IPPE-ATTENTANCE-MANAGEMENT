@@ -132,7 +132,7 @@ test('the live A-E database upgrades in place, twice: every old row stays, and t
 // pg_cron: the owner enables it only when the automatic check-out and Absent go live. PGlite has no pg_cron, so the second
 // database gets a stand-in: a `cron.schedule(name, schedule, command)` that records the job (same name = replace, as
 // pg_cron does) and a pg_extension row saying pg_cron is installed.
-test('pg_cron: without it the schema applies and schedules nothing; with it, exactly the two jobs, still two after a re-run', { skip: SKIP }, async (t) => {
+test('pg_cron: without it the schema applies and schedules nothing; with it, exactly the three jobs, still three after a re-run', { skip: SKIP }, async (t) => {
   const schema = readFileSync(SCHEMA_FILE, 'utf8');
   const without = await PGlite.create();
   t.after(() => without.close());
@@ -156,7 +156,8 @@ test('pg_cron: without it the schema applies and schedules nothing; with it, exa
   const jobs = (await pg.query(`select jobname, schedule, command from cron.job order by jobname`)).rows;
   assert.deepEqual(jobs, [
     { jobname: 'auto-absent', schedule: '40 18 * * *', command: 'select private.auto_absent()' },     // 00:10 India
-    { jobname: 'auto-checkout', schedule: '30 12 * * *', command: 'select private.auto_checkout()' }, // 18:00 India
+    { jobname: 'auto-checkout', schedule: '0 13 * * *', command: 'select private.auto_checkout()' },  // 18:30 India (spec M)
+    { jobname: 'night-close', schedule: '35 18 * * *', command: 'select private.night_close()' },    // 00:05 India (spec M)
   ]);
   for (const j of jobs) await pg.exec(j.command); // what pg_cron will run, as the owner
 });

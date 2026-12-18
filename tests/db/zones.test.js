@@ -72,7 +72,7 @@ describe('check_in with a position', { skip: SKIP }, () => {
     const w = await world(t);
     const z = await office(w);
     const r = await checkIn(w, w.e1, AT('04:00'), here(north(HQ, 50)));
-    assert.deepEqual(Object.keys(r).sort(), ['att_date', 'auto_out', 'check_in', 'check_out', 'employee_id', 'first_out_at', 'in_zone_id', 'last_inside_at', 'lunch_end', 'lunch_start', 'zone_name']);
+    assert.deepEqual(Object.keys(r).sort(), ['att_date', 'auto_out', 'away_secs', 'check_in', 'check_out', 'employee_id', 'first_out_at', 'in_zone_id', 'last_inside_at', 'lunch_end', 'lunch_start', 'on_at', 'zone_name']);
     assert.deepEqual([r.in_zone_id, r.zone_name, r.auto_out, r.first_out_at, r.check_out], [Number(z.id), 'Head office', false, null, null]);
     assert.equal(ms(r.last_inside_at), ms(AT('04:00')));
     assert.deepEqual((await marks(w, w.e1)).map((m) => m.status), ['P']);
@@ -312,77 +312,18 @@ describe('ping_location', { skip: SKIP }, () => {
     assert.equal(ms(r.check_out), ms(AT('04:00')));
   });
 
-  test('pings during lunch are ignored, even bad ones', async (t) => {
+  test('ON again after a zone OFF: the 60 s wait starts afresh and the stamp is never before the new ON (spec M)', async (t) => {
     const w = await world(t);
     await office(w);
     await checkIn(w, w.e1, AT('04:00'), here(HQ));
-    await at(w, AT('07:00'), () => w.db.rpc(w.e1, 'start_lunch'));
-    const before = await stored(w, w.e1);
-    await ping(w, w.e1, AT('07:05'), here(north(HQ, 700)));
-    await ping(w, w.e1, AT('07:10'), here(north(HQ, 700)));
-    await ping(w, w.e1, AT('07:12'), { lat: null, lng: null, acc: 999 });
-    assert.deepEqual(await stored(w, w.e1), before);
-  });
-
-  test('after lunch the stamp is never before lunch_end', async (t) => {
-    const w = await world(t);
-    await office(w);
-    await checkIn(w, w.e1, AT('04:00'), here(HQ));
-    await at(w, AT('07:00'), () => w.db.rpc(w.e1, 'start_lunch'));
-    await at(w, AT('07:45'), () => w.db.rpc(w.e1, 'end_lunch'));
-    await ping(w, w.e1, AT('07:50'), here(north(HQ, 700)));
-    const r = await ping(w, w.e1, AT('07:52'), here(north(HQ, 700)));
-    assert.equal(ms(r.check_out), ms(AT('07:45')), 'last_inside_at (04:00) is older than lunch_end');
-    assert.equal(r.auto_out, true);
-  });
-
-  test('an outside ping before lunch and one after lunch do NOT check the person out: the 60 s wait starts again after lunch', async (t) => {
-    const w = await world(t);
-    await office(w);
-    await checkIn(w, w.e1, AT('04:00'), here(HQ));
-    await ping(w, w.e1, AT('05:00'), here(HQ));
-    await ping(w, w.e1, AT('05:10'), here(north(HQ, 700)));   // outside just before lunch
-    assert.equal(ms((await stored(w, w.e1)).first_out_at), ms(AT('05:10')));
-    await at(w, AT('05:20'), () => w.db.rpc(w.e1, 'start_lunch'));
-    assert.equal((await stored(w, w.e1)).first_out_at, null, 'start_lunch clears it');
-    await at(w, AT('06:00'), () => w.db.rpc(w.e1, 'end_lunch'));
-    const first = await ping(w, w.e1, AT('06:01'), here(north(HQ, 700)));  // outside, still walking back
+    await ping(w, w.e1, AT('05:10'), here(north(HQ, 700)));
+    assert.equal(ms((await ping(w, w.e1, AT('05:12'), here(north(HQ, 700)))).check_out), ms(AT('04:00')));
+    await checkIn(w, w.e1, AT('06:00'), here(HQ));
+    const first = await ping(w, w.e1, AT('06:01'), here(north(HQ, 700)));
     assert.deepEqual([first.check_out, first.auto_out, ms(first.first_out_at)], [null, false, ms(AT('06:01'))]);
-    const second = await ping(w, w.e1, AT('06:01:30'), here(north(HQ, 700)));
-    assert.equal(second.check_out, null);
-  });
-
-  test('after lunch two outside pings 60 s or more apart still check out, stamped no earlier than lunch_end', async (t) => {
-    const w = await world(t);
-    await office(w);
-    await checkIn(w, w.e1, AT('04:00'), here(HQ));
-    await at(w, AT('05:20'), () => w.db.rpc(w.e1, 'start_lunch'));
-    await at(w, AT('06:00'), () => w.db.rpc(w.e1, 'end_lunch'));
-    await ping(w, w.e1, AT('06:01:00'), here(north(HQ, 700)));
+    assert.equal((await ping(w, w.e1, AT('06:01:30'), here(north(HQ, 700)))).check_out, null);
     const r = await ping(w, w.e1, AT('06:02:00'), here(north(HQ, 700)));
     assert.deepEqual([ms(r.check_out), r.auto_out], [ms(AT('06:00')), true]);
-  });
-
-  test('end_lunch clears first_out_at too', async (t) => {
-    const w = await world(t);
-    await office(w);
-    await checkIn(w, w.e1, AT('04:00'), here(HQ));
-    await at(w, AT('05:20'), () => w.db.rpc(w.e1, 'start_lunch'));
-    await w.db.sql(`update public.checkins set first_out_at = $1`, [AT('05:30')]); // as if it had been left behind
-    await at(w, AT('06:00'), () => w.db.rpc(w.e1, 'end_lunch'));
-    assert.equal((await stored(w, w.e1)).first_out_at, null);
-  });
-
-  test('after lunch a later inside ping wins over lunch_end', async (t) => {
-    const w = await world(t);
-    await office(w);
-    await checkIn(w, w.e1, AT('04:00'), here(HQ));
-    await at(w, AT('07:00'), () => w.db.rpc(w.e1, 'start_lunch'));
-    await at(w, AT('07:45'), () => w.db.rpc(w.e1, 'end_lunch'));
-    await ping(w, w.e1, AT('09:00'), here(HQ));
-    await ping(w, w.e1, AT('09:10'), here(north(HQ, 700)));
-    const r = await ping(w, w.e1, AT('09:12'), here(north(HQ, 700)));
-    assert.equal(ms(r.check_out), ms(AT('09:00')));
   });
 
   test('a manual check-out wins: later pings change nothing', async (t) => {
@@ -622,7 +563,7 @@ describe('get_checkins after zones', { skip: SKIP }, () => {
     await office(w);
     await checkIn(w, w.e1, AT('04:00'), here(HQ));
     const [r] = await w.db.rpc(w.e1, 'get_checkins', { p_from: '2026-12-01', p_to: '2026-12-31' });
-    assert.deepEqual(Object.keys(r).sort(), ['att_date', 'auto_out', 'check_in', 'check_out', 'employee_id', 'lunch_end', 'lunch_start']);
+    assert.deepEqual(Object.keys(r).sort(), ['att_date', 'auto_out', 'away_secs', 'check_in', 'check_out', 'employee_id', 'lunch_end', 'lunch_start']);
   });
 
   test('an automatic check-out shows as auto_out = true, in the same rows a supervisor reads', async (t) => {
@@ -727,16 +668,13 @@ describe('review fixes: inside flag, auto check-out only after an in-zone check-
     assert.equal((await ping(w, w.wfh, AT('04:10'), here(HQ))).inside, null, 'wfh_eligible: nothing is judged');
   });
 
-  test('inside is null when the ping was not judged: no zone, a check-in made with no zone, lunch, after check-out', async (t) => {
+  test('inside is null when the ping was not judged: no zone, a check-in made with no zone, after check-out', async (t) => {
     const w = await world(t);
     await checkIn(w, w.e1, AT('04:00'));
     assert.equal((await ping(w, w.e1, AT('04:05'), here(HQ))).inside, null, 'no zone applies');
     await office(w);
     assert.equal((await ping(w, w.e1, AT('04:10'), here(HQ))).inside, null, 'check-in was outside any zone');
     await checkIn(w, w.e2, AT('04:00'), here(HQ));
-    await at(w, AT('05:00'), () => w.db.rpc(w.e2, 'start_lunch'));
-    assert.equal((await ping(w, w.e2, AT('05:05'), here(HQ))).inside, null, 'lunch');
-    await at(w, AT('05:30'), () => w.db.rpc(w.e2, 'end_lunch'));
     assert.equal((await ping(w, w.e2, AT('05:35'), here(north(HQ, 700)))).inside, false);
     await at(w, AT('06:00'), () => w.db.rpc(w.e2, 'check_out'));
     assert.equal((await ping(w, w.e2, AT('06:05'), here(HQ))).inside, null, 'after check-out');

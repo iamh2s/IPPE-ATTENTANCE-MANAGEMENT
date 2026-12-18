@@ -1,4 +1,4 @@
-// check_in, start_lunch, end_lunch, check_out, get_checkins (docs/CONTRACT.md sections 6 and 8).
+// check_in, check_out, get_checkins (docs/CONTRACT.md sections 6 and 8). Spec M: one switch, no lunch (tests/db/checkin_v2.test.js).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { world, rejectsWith, SKIP } from './harness.js';
@@ -8,7 +8,7 @@ const AT = (hm, day = '2026-12-16') => `${day}T${hm}:00Z`;
 const call = (w, who, name, iso) => w.db.withClock(iso, () => w.db.rpc(who, name));
 const rows = (w, emp) => w.db.sql(`select att_date::text, check_in, lunch_start, lunch_end, check_out from public.checkins where employee_id = $1 order by att_date`, [emp.id]);
 
-describe('check-in, lunch and check-out', { skip: SKIP }, () => {
+describe('check-in and check-out', { skip: SKIP }, () => {
   test('check_in stores the server time, marks P and writes one audit row by the employee', async (t) => {
     const w = await world(t);
     const r = await call(w, w.e1, 'check_in', AT('04:00'));
@@ -47,7 +47,7 @@ describe('check-in, lunch and check-out', { skip: SKIP }, () => {
     assert.equal((await w.db.auditFor(w.e1)).length, 0);
     const co = await w.db.rpc(w.e1, 'get_comp_off');
     assert.deepEqual([co[0].earned, co[0].balance], [0, 0]);
-    // the day still runs: lunch and check-out work; only HR marks the Sunday afterwards (a supervisor gets off_day, the owner, 2026-12-16)
+    // the day still runs: check-out works; only HR marks the Sunday afterwards (a supervisor gets off_day, the owner, 2026-12-16)
     await call(w, w.e1, 'check_out', AT('12:30', '2026-12-20'));
     const mark = (who) => w.db.withClock(AT('13:00', '2026-12-20'), () => w.db.rpc(who, 'save_day', { p_date: '2026-12-20', p_rows: [{ employee_id: w.e1.id, status: 'P' }] }));
     await rejectsWith(mark(w.sup), 'off_day');
@@ -65,63 +65,32 @@ describe('check-in, lunch and check-out', { skip: SKIP }, () => {
     assert.equal((await w.db.auditFor(w.e1)).filter((x) => x.att_date === '2026-12-16').length, 1);
   });
 
-  test('the full day: check in, lunch, back, check out, in order, with the server times', async (t) => {
+  test('the day: check in and check out with the server times; the lunch columns stay empty (spec M)', async (t) => {
     const w = await world(t);
     await call(w, w.e1, 'check_in', AT('03:40'));
-    await call(w, w.e1, 'start_lunch', AT('07:30'));
-    await call(w, w.e1, 'end_lunch', AT('08:15'));
     const r = await call(w, w.e1, 'check_out', AT('12:35'));
-    assert.deepEqual([r.check_in, r.lunch_start, r.lunch_end, r.check_out].map((x) => Date.parse(x)),
-      [AT('03:40'), AT('07:30'), AT('08:15'), AT('12:35')].map((x) => Date.parse(x)));
-  });
-
-  test('a day without lunch is fine', async (t) => {
-    const w = await world(t);
-    await call(w, w.e1, 'check_in', AT('03:30'));
-    const r = await call(w, w.e1, 'check_out', AT('12:30'));
-    assert.deepEqual([r.lunch_start, r.lunch_end], [null, null]);
-    assert.ok(r.check_out);
+    assert.deepEqual([r.check_in, r.check_out].map((x) => Date.parse(x)), [AT('03:40'), AT('12:35')].map((x) => Date.parse(x)));
+    assert.deepEqual([r.lunch_start, r.lunch_end, r.away_secs], [null, null, 0]);
   });
 
   describe('button order', () => {
-    test('nothing works before check-in', async (t) => {
+    test('check-out before check-in is not_checked_in', async (t) => {
       const w = await world(t);
-      for (const name of ['start_lunch', 'end_lunch', 'check_out']) await rejectsWith(call(w, w.e1, name, AT('04:00')), 'not_checked_in');
+      await rejectsWith(call(w, w.e1, 'check_out', AT('04:00')), 'not_checked_in');
     });
 
-    test('end lunch needs a started lunch; a second lunch is refused', async (t) => {
-      const w = await world(t);
-      await call(w, w.e1, 'check_in', AT('03:30'));
-      await rejectsWith(call(w, w.e1, 'end_lunch', AT('06:00')), 'not_on_lunch');
-      await call(w, w.e1, 'start_lunch', AT('07:00'));
-      await rejectsWith(call(w, w.e1, 'start_lunch', AT('07:05')), 'lunch_taken');
-      await call(w, w.e1, 'end_lunch', AT('07:45'));
-      await rejectsWith(call(w, w.e1, 'end_lunch', AT('07:50')), 'not_on_lunch');
-      await rejectsWith(call(w, w.e1, 'start_lunch', AT('08:00')), 'lunch_taken');
-    });
-
-    test('check-out is refused while lunch is running, and works after it ends', async (t) => {
-      const w = await world(t);
-      await call(w, w.e1, 'check_in', AT('03:30'));
-      await call(w, w.e1, 'start_lunch', AT('07:00'));
-      await rejectsWith(call(w, w.e1, 'check_out', AT('07:10')), 'lunch_running');
-      assert.equal((await rows(w, w.e1))[0].check_out, null);
-      await call(w, w.e1, 'end_lunch', AT('07:40'));
-      assert.ok((await call(w, w.e1, 'check_out', AT('12:30'))).check_out);
-    });
-
-    test('after check-out nothing more can be done', async (t) => {
+    test('after check-out, check-out again is refused and check-in switches ON again (spec M)', async (t) => {
       const w = await world(t);
       await call(w, w.e1, 'check_in', AT('03:30'));
       await call(w, w.e1, 'check_out', AT('12:30'));
       await rejectsWith(call(w, w.e1, 'check_out', AT('12:31')), 'already_checked_out');
-      await rejectsWith(call(w, w.e1, 'start_lunch', AT('12:32')), 'already_checked_out');
-      await rejectsWith(call(w, w.e1, 'check_in', AT('12:33')), 'already_checked_in');
+      assert.equal((await call(w, w.e1, 'check_in', AT('12:33'))).check_out, null);
     });
   });
 
   test('the day follows India time: 23:59 and 00:01 IST are two different days', async (t) => {
     const w = await world(t);
+    await w.db.sql(`update public.profiles set worker_type = 'labour' where id = $1`, [w.e1.id]);  // 23:59 is after 6:30 PM: labourers only (spec M)
     await call(w, w.e1, 'check_in', AT('18:29'));            // 23:59 on the 16th in India
     await call(w, w.e1, 'check_in', AT('18:31'));            // 00:01 on the 17th in India
     assert.deepEqual((await rows(w, w.e1)).map((r) => r.att_date), ['2026-12-16', '2026-12-17']);
@@ -153,26 +122,18 @@ describe('check-in, lunch and check-out', { skip: SKIP }, () => {
     assert.deepEqual((await w.db.attendanceOf(w.e2)).map((m) => [m.att_date, m.status]), [['2026-12-21', 'P']], 'a Monday in India is marked P');
   });
 
-  test('after midnight India time check-out, start_lunch and end_lunch get not_checked_in; the old day keeps no check-out', async (t) => {
+  test('after midnight India time check-out gets not_checked_in; the old day stays ON (the night close ends it)', async (t) => {
     const w = await world(t);
     await call(w, w.e1, 'check_in', AT('04:00'));
-    await call(w, w.e1, 'start_lunch', AT('07:00'));
-    for (const name of ['end_lunch', 'check_out', 'start_lunch']) await rejectsWith(call(w, w.e1, name, AT('18:31')), 'not_checked_in'); // 00:01 on the 17th
+    await rejectsWith(call(w, w.e1, 'check_out', AT('18:31')), 'not_checked_in'); // 00:01 on the 17th
     const [r] = await rows(w, w.e1);
-    assert.deepEqual([r.att_date, r.lunch_end, r.check_out], ['2026-12-16', null, null]);
-  });
-
-  test('end_lunch after check-out is not_on_lunch, not already_checked_out', async (t) => {
-    const w = await world(t);
-    await call(w, w.e1, 'check_in', AT('03:30'));
-    await call(w, w.e1, 'check_out', AT('12:30'));
-    await rejectsWith(call(w, w.e1, 'end_lunch', AT('12:31')), 'not_on_lunch');
+    assert.deepEqual([r.att_date, r.check_out], ['2026-12-16', null]);
   });
 
   test('the time-order checks on checkins have names, and checkins has a date index', async (t) => {
     const w = await world(t);
     const names = (await w.db.sql(`select conname from pg_constraint where conrelid = 'public.checkins'::regclass and contype = 'c' order by 1`)).map((r) => r.conname);
-    assert.deepEqual(names, ['checkins_lunch_end_after_start', 'checkins_lunch_start_after_in', 'checkins_out_after_in_and_lunch']);
+    assert.deepEqual(names, ['checkins_away_secs_check', 'checkins_lunch_end_after_start', 'checkins_lunch_start_after_in', 'checkins_out_after_in_and_lunch']);
     const idx = await w.db.sql(`select indexdef from pg_indexes where schemaname = 'public' and indexname = 'checkins_date_idx'`);
     assert.match(idx[0].indexdef, /\(att_date\)/);
   });
@@ -182,11 +143,11 @@ describe('check-in, lunch and check-out', { skip: SKIP }, () => {
     const burn = async (w, who) => {
       await w.db.sql(`update public.profiles set worker_type = 'labour' where id = $1`, [who.id]); // the days include a Sunday (sunday_closed for staff)
       let n = 0;
-      for (let d = 0; n < 30; d++) for (const field of ['check_in', 'lunch_start', 'lunch_end', 'check_out']) {
+      for (let d = 0; n < 30; d++) for (const field of ['check_in', 'check_out']) {
         if (n < 30) { await w.db.withClock('2026-12-16T13:00:00Z', () => w.db.rpc(who, 'request_correction', { p: { att_date: `2026-12-${String(15 - d).padStart(2, '0')}`, field, time: '09:00', reason: 'x' } })); n++; }
       }
     };
-    for (const name of ['start_lunch', 'end_lunch', 'check_out']) {
+    for (const name of ['check_out']) {
       test(`${name} counts against the write budget: the 31st write in a minute is rate_limited`, async (t) => {
         const w = await world(t);
         await burn(w, w.e1);
@@ -235,7 +196,7 @@ describe('check-in, lunch and check-out', { skip: SKIP }, () => {
       const w = await world(t);
       await call(w, w.e1, 'check_in', AT('04:00'));
       const [r] = await w.db.rpc(w.e1, 'get_checkins', { p_from: '2026-12-01', p_to: '2026-12-31' });
-      assert.deepEqual(Object.keys(r).sort(), ['att_date', 'auto_out', 'check_in', 'check_out', 'employee_id', 'lunch_end', 'lunch_start']);
+      assert.deepEqual(Object.keys(r).sort(), ['att_date', 'auto_out', 'away_secs', 'check_in', 'check_out', 'employee_id', 'lunch_end', 'lunch_start']);
     });
   });
 });

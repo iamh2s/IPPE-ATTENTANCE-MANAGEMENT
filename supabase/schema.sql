@@ -22,6 +22,7 @@ create or replace function private.out_secs()     returns int language sql immut
 create or replace function private.corr_days()    returns int language sql immutable set search_path = '' as 'select 31';   -- request_correction: how many days back a day may be corrected
 -- Go-live dates: the master sets the final ones at release (one constant each; re-run this file after changing one).
 create or replace function private.sunday_rule_from() returns date language sql immutable set search_path = '' as $$ select date '2026-12-18' $$;  -- slice O's go-live: from this day a Sunday worked earns comp-off for labourers only
+create or replace function private.m_live_from() returns date language sql immutable set search_path = '' as $$ select date '2026-12-18' $$;  -- spec M's go-live: the 9:00 to 6:30 PM work rule starts
 create or replace function private.p_live_from() returns date language sql immutable set search_path = '' as $$ select date '2026-12-18' $$;  -- slice P's go-live (also the first day of the automatic Absent): part-year allowances for joiners from this day
 -- Free text is plain text: no control characters (newline and tab too), and no invisible or direction characters
 -- (zero-width space, bidi marks, overrides and isolates, line/paragraph separators, BOM, tag characters). ZWNJ and ZWJ (U+200C, U+200D) stay allowed: Hindi and Malayalam keyboards insert them. Null passes. Used by request_correction, save_day and upsert_zone.
@@ -125,6 +126,8 @@ alter table public.checkins add column if not exists in_zone_id     bigint refer
 alter table public.checkins add column if not exists auto_out       boolean not null default false;      -- check_out was set by ping_location
 alter table public.checkins add column if not exists last_inside_at timestamptz;                         -- last ping inside a zone
 alter table public.checkins add column if not exists first_out_at   timestamptz;                         -- first ping outside, since last inside
+alter table public.checkins add column if not exists away_secs int not null default 0 check (away_secs >= 0);  -- spec M: switched-OFF time between the first ON and the last OFF
+alter table public.checkins add column if not exists on_at     timestamptz;  -- spec M: when the current or last ON started (null on rows before spec M: check_in)
 
 -- Append-only: written only by the trigger and RPCs below; no role but the owner may change it.
 create table if not exists public.attendance_audit (
@@ -383,7 +386,8 @@ end $$;
 
 -- Check-in, lunch and check-out for the caller, today (Asia/Kolkata), by the server clock. Each returns today's row
 -- without its id (check_in and ping_location add zone_name).
--- check_in also marks P, unless that day already has a mark (a supervisor's mark stays) or it is a Sunday or a holiday.
+-- check_in is the ON switch (spec M): after an OFF it switches ON again, with the same checks; from private.auto_out_min()
+-- only labourers may (checkin_closed). The first ON also marks P, unless that day already has a mark (a supervisor's mark stays) or it is a Sunday or a holiday.
 -- When a zone applies to the caller the position must be inside one, else out_of_zone and nothing is written.
 -- Someone allowed to work from home gets WFH instead of a refusal. The position is only compared, never stored.
 drop function if exists public.check_in();  -- step A's version; the one below has defaults, so a no-argument call still works
@@ -399,9 +403,9 @@ declare
 begin
   perform private.check_rate('write', private.write_limit());
   if private.sunday_closed(v_me.worker_type, private.today()) then raise exception 'sunday_closed'; end if;
-  if exists (select 1 from public.checkins where employee_id = v_me.id and att_date = private.today()) then
-    raise exception 'already_checked_in';
-  end if;
+  if private.india_min(now()) >= private.auto_out_min() and v_me.worker_type <> 'labour' then raise exception 'checkin_closed'; end if;  -- spec M, R5
+  select * into v_row from public.checkins where employee_id = v_me.id and att_date = private.today() for update;
+  if v_row.id is not null and v_row.check_out is null then raise exception 'already_checked_in'; end if;
   if exists (select 1 from private.zones_for(v_me.id)) and not private.on_od(v_me.id, private.today())  -- OD: at the site
      and not private.on_permission(v_me.id) then  -- slice P: inside an approved permission window
     if v_ok then
@@ -415,8 +419,15 @@ begin
     elsif v_zone.id is null then raise exception 'out_of_zone';
     end if;
   end if;
-  insert into public.checkins (employee_id, att_date, in_zone_id, last_inside_at)
-    values (v_me.id, private.today(), v_zone.id, case when v_zone.id is not null then now() end)
+  if v_row.id is not null then  -- ON again after an OFF (spec M, R2): the off time adds up; no new mark, no second holiday-work request
+    update public.checkins set away_secs = away_secs + round(extract(epoch from now() - check_out))::int, check_out = null,
+      auto_out = false, on_at = now(), in_zone_id = v_zone.id, first_out_at = null,
+      last_inside_at = case when v_zone.id is not null then now() else last_inside_at end
+    where id = v_row.id returning * into v_row;
+    return to_jsonb(v_row) - 'id' || jsonb_build_object('zone_name', v_zone.name);
+  end if;
+  insert into public.checkins (employee_id, att_date, in_zone_id, last_inside_at, on_at)
+    values (v_me.id, private.today(), v_zone.id, case when v_zone.id is not null then now() end, now())
     on conflict (employee_id, att_date) do nothing returning * into v_row;
   if v_row.id is null then raise exception 'already_checked_in'; end if;
   -- On a Sunday or company holiday only the times are kept and the work waits for HR (private.off_day_work).
@@ -428,10 +439,10 @@ begin
 end $$;
 
 -- The app sends its position now and then while the day is open. Inside: remember when. Outside for private.out_secs()
--- or more: check out automatically, stamped at the last time they were inside (never before lunch_end).
+-- or more: check out automatically, stamped at the last time they were inside (never before the last ON).
 -- The reply adds inside: true or false only when this ping was judged and an automatic check-out is possible (in_zone_id set); else null.
 -- Automatic check-out only for a check-in made inside a zone (in_zone_id set).
--- Ignored (row returned as is) once checked out, during lunch, for people allowed to work from home, and when no zone applies.
+-- Ignored (row returned as is) once checked out, for people allowed to work from home, and when no zone applies.
 create or replace function public.ping_location(p_lat double precision default null, p_lng double precision default null,
                                                 p_accuracy double precision default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
@@ -443,7 +454,7 @@ begin
   perform private.check_rate('write', private.write_limit());
   select * into v_row from public.checkins where employee_id = v_me.id and att_date = private.today() for update;
   if not found then raise exception 'not_checked_in'; end if;
-  if v_row.check_out is null and not (v_row.lunch_start is not null and v_row.lunch_end is null)
+  if v_row.check_out is null
      and not v_me.wfh_eligible and not private.on_od(v_me.id, private.today()) and not private.on_permission(v_me.id)
      and exists (select 1 from private.zones_for(v_me.id)) then
     if not private.position_ok(p_lat, p_lng, p_accuracy) then raise exception 'location_unclear'; end if;
@@ -453,15 +464,18 @@ begin
     elsif v_row.first_out_at is null then
       update public.checkins set first_out_at = now() where id = v_row.id returning * into v_row;
     elsif v_row.in_zone_id is not null and now() - v_row.first_out_at >= make_interval(secs => private.out_secs()) then  -- only people who checked in inside a zone
-      update public.checkins set auto_out = true,
-        check_out = greatest(coalesce(v_row.last_inside_at, v_row.check_in), coalesce(v_row.lunch_end, v_row.check_in))
-      where id = v_row.id returning * into v_row;
+      v_row := private.switch_off(v_row, greatest(v_row.last_inside_at, coalesce(v_row.on_at, v_row.check_in)), true);
     end if;
   end if;
   return to_jsonb(v_row) - 'id' || jsonb_build_object('zone_name', (select z.name from public.zones z where z.id = v_row.in_zone_id), 'inside', case when v_row.in_zone_id is not null then v_in end);
 end $$;
 
-create or replace function public.start_lunch()
+drop function if exists public.start_lunch();  -- spec M, R9: no lunch break; the lunch columns stay, unused
+drop function if exists public.end_lunch();
+
+drop function if exists public.check_out();  -- before R18 it took no position; the one below has defaults, so a no-argument call still works
+create or replace function public.check_out(p_lat double precision default null, p_lng double precision default null,
+                                            p_accuracy double precision default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_me public.profiles := private.me();
@@ -471,37 +485,11 @@ begin
   select * into v_row from public.checkins where employee_id = v_me.id and att_date = private.today() for update;
   if not found then raise exception 'not_checked_in'; end if;
   if v_row.check_out is not null then raise exception 'already_checked_out'; end if;
-  if v_row.lunch_start is not null then raise exception 'lunch_taken'; end if;
-  update public.checkins set lunch_start = now(), first_out_at = null where id = v_row.id returning * into v_row;
-  return to_jsonb(v_row) - 'id';
-end $$;
-
-create or replace function public.end_lunch()
-returns jsonb language plpgsql security definer set search_path = '' as $$
-declare
-  v_me public.profiles := private.me();
-  v_row public.checkins;
-begin
-  perform private.check_rate('write', private.write_limit());
-  select * into v_row from public.checkins where employee_id = v_me.id and att_date = private.today() for update;
-  if not found then raise exception 'not_checked_in'; end if;
-  if v_row.lunch_start is null or v_row.lunch_end is not null then raise exception 'not_on_lunch'; end if;
-  update public.checkins set lunch_end = now(), first_out_at = null where id = v_row.id returning * into v_row;
-  return to_jsonb(v_row) - 'id';
-end $$;
-
-create or replace function public.check_out()
-returns jsonb language plpgsql security definer set search_path = '' as $$
-declare
-  v_me public.profiles := private.me();
-  v_row public.checkins;
-begin
-  perform private.check_rate('write', private.write_limit());
-  select * into v_row from public.checkins where employee_id = v_me.id and att_date = private.today() for update;
-  if not found then raise exception 'not_checked_in'; end if;
-  if v_row.check_out is not null then raise exception 'already_checked_out'; end if;
-  if v_row.lunch_start is not null and v_row.lunch_end is null then raise exception 'lunch_running'; end if;
-  update public.checkins set check_out = now() where id = v_row.id returning * into v_row;
+  if private.position_ok(p_lat, p_lng, p_accuracy)  -- R18: a sighting only when clear and inside a zone, at server time
+     and exists (select 1 from private.zones_for(v_me.id) z where private.dist_m(p_lat, p_lng, z.lat, z.lng) <= z.radius_m) then
+    update public.checkins set last_inside_at = now() where id = v_row.id returning * into v_row;
+  end if;
+  v_row := private.switch_off(v_row, now(), false);
   return to_jsonb(v_row) - 'id';
 end $$;
 
@@ -514,7 +502,7 @@ begin
   if p_to < p_from or p_to - p_from > private.max_days() then raise exception 'range_too_large'; end if;
   if p_employee is not null and not private.can_see(p_employee) then raise exception 'forbidden'; end if;
   return coalesce((
-    select jsonb_agg(to_jsonb(c) - 'id' - 'in_zone_id' - 'last_inside_at' - 'first_out_at' order by c.att_date, c.employee_id)
+    select jsonb_agg(to_jsonb(c) - 'id' - 'in_zone_id' - 'last_inside_at' - 'first_out_at' - 'on_at' order by c.att_date, c.employee_id)
     from public.checkins c
     where c.att_date between p_from and p_to
       and (p_employee is null or c.employee_id = p_employee)
@@ -548,7 +536,8 @@ begin
   perform private.check_rate('write', private.write_limit());
   if jsonb_typeof(p) is distinct from 'object'
      or coalesce(p ->> 'att_date', '') !~ '^\d{4}-\d{2}-\d{2}$'
-     or coalesce(p ->> 'time', '') !~ '^([01]\d|2[0-3]):[0-5]\d$' then
+     or coalesce(p ->> 'time', '') !~ '^([01]\d|2[0-3]):[0-5]\d$'
+     or coalesce(p ->> 'field', '') not in ('check_in', 'check_out') then  -- spec M, R12: no lunch fields
     raise exception 'invalid_input';
   end if;
   if not private.plain(p ->> 'reason') then raise exception 'invalid_input'; end if;
@@ -1503,7 +1492,7 @@ end $$;
 -- ===== Slice O: worker type, the comp-off rule, overtime, OD requests, the 18:00 automatic check-out =====
 -- The owner's rules, docs/orders/2026-12-17.md. No O spec exists: CONTRACT marks this interface as proposed by backend.
 create or replace function private.ot_day_min()   returns int language sql immutable set search_path = '' as 'select 480';   -- approved overtime minutes that earn a labourer 1 comp-off day
-create or replace function private.auto_out_min() returns int language sql immutable set search_path = '' as 'select 1080';  -- 18:00 India: the automatic check-out
+create or replace function private.auto_out_min() returns int language sql immutable set search_path = '' as 'select 1110';  -- 18:30 India (spec M, R4): the evening check-out, the start of overtime, check-in closed but for labourers
 
 -- 'labour' or 'staff'; HR sets it in People or the import (audited there as profile_change).
 alter table public.profiles add column if not exists worker_type text not null default 'staff';
@@ -1530,6 +1519,9 @@ create table if not exists public.overtime_requests (
 );
 create index if not exists overtime_requests_employee_idx on public.overtime_requests (employee_id, att_date);
 alter table public.overtime_requests enable row level security;
+alter table public.overtime_requests add column if not exists minutes int check (minutes between 0 and 1440);  -- spec M: the hours; null on old typed rows (to - from)
+alter table public.overtime_requests add column if not exists minutes_by uuid references public.profiles(id);  -- spec M: the HR who set minutes; null = the server
+create or replace function private.auto_ot_note() returns text language sql immutable set search_path = '' as $$ select 'Recorded automatically from the switch' $$;
 
 create table if not exists public.od_requests (
   id           bigint generated always as identity primary key,
@@ -1566,7 +1558,7 @@ begin
          where a.employee_id = p_employee and s.present_value > 0 and private.earns_day(a.att_date, (select worker_type from w)))
   select (select count(*) from m)
        + case when (select worker_type from w) = 'labour'
-              then floor(coalesce((select sum(o.to_min - o.from_min) from public.overtime_requests o
+              then floor(coalesce((select sum(coalesce(o.minutes, o.to_min - o.from_min)) from public.overtime_requests o
                                     where o.employee_id = p_employee and o.status = 'approved'), 0)::numeric / private.ot_day_min())
               else 0 end)
        + coalesce((select sum(x.days) from public.leave_adjustments x where x.employee_id = p_employee and x.code = 'CO'), 0);
@@ -1609,48 +1601,36 @@ $$;
 create or replace function private.overtime_json(r public.overtime_requests, p_me public.profiles) returns jsonb
 language sql stable security definer set search_path = '' as $$
   select jsonb_build_object('id', r.id, 'employee_id', r.employee_id, 'full_name', p.full_name,
-    'att_date', r.att_date, 'from', private.hhmm(r.from_min), 'to', private.hhmm(r.to_min), 'minutes', r.to_min - r.from_min,
-    'note', r.note, 'status', r.status,
+    'att_date', r.att_date, 'from', private.hhmm(r.from_min), 'to', private.hhmm(r.to_min), 'minutes', coalesce(r.minutes, r.to_min - r.from_min),
+    'auto', r.note = private.auto_ot_note(), 'hr_set', r.minutes_by is not null, 'note', r.note, 'status', r.status,
     'decided_by_name', (select d.full_name from public.profiles d where d.id = r.decided_by),
     'decided_at', r.decided_at, 'created_at', r.created_at,
     'check_in', c.check_in, 'check_out', c.check_out, 'auto_out', c.auto_out,  -- the day's times, read live (T-117)
+    'on_at', c.on_at, 'last_inside_at', c.last_inside_at,  -- the last ON and the last sighting (R18)
     'can_decide', r.status = 'pending' and private.team_can_decide(p_me, r.employee_id, r.att_date))
   from public.profiles p left join public.checkins c on c.employee_id = r.employee_id and c.att_date = r.att_date
   where p.id = r.employee_id
 $$;
 
--- Overtime is backed by the day's check-in (T-117; the master's rule, 2026-12-16, from the owner's policy: "At 6:00 PM, anyone
--- still checked in is checked out automatically. Labourers can ask for work after that as overtime."). Not on a Sunday or
--- company holiday (off_day); labourers only (forbidden); a check-in that day, from private.auto_out_min() and not before the
--- check-in, to the check-out, or to 23:59 after the 18:00 automatic one or with none yet (overtime_outside). A zone-exit
--- automatic check-out is stamped when the person left the site, so it caps the entry like their own (T-132).
--- request_overtime and decide_overtime (approving) both call it.
+-- An overtime entry (spec M): not on a Sunday or company holiday (off_day), a labourer's (forbidden), from private.auto_out_min()
+-- (overtime_outside). request_overtime and decide_overtime (approving) both call it. p_to is kept for the callers.
 create or replace function private.check_overtime(p_emp uuid, p_day date, p_from int, p_to int) returns void
 language plpgsql stable set search_path = '' as $$
-declare
-  v_c   public.checkins;
-  v_in  int;
-  v_out int;
 begin
   if private.is_off_day(p_day) then raise exception 'off_day'; end if;
   if (select worker_type from public.profiles where id = p_emp) is distinct from 'labour' then raise exception 'forbidden'; end if;
-  select * into v_c from public.checkins where employee_id = p_emp and att_date = p_day;
-  if v_c.check_in is null then raise exception 'overtime_outside'; end if;
-  v_in := extract(hour from v_c.check_in at time zone private.tz()) * 60 + extract(minute from v_c.check_in at time zone private.tz());
-  v_out := extract(hour from v_c.check_out at time zone private.tz()) * 60 + extract(minute from v_c.check_out at time zone private.tz());
-  if p_from < greatest(private.auto_out_min(), v_in)
-     or (v_c.check_out is not null and not (v_c.auto_out and v_out = private.auto_out_min()) and p_to > v_out) then
-    raise exception 'overtime_outside';
-  end if;
+  if p_from < private.auto_out_min() then raise exception 'overtime_outside'; end if;
 end $$;
 
--- p = {att_date 'YYYY-MM-DD', from 'HH:MM', to 'HH:MM', note}: the caller's own extra time on one day, India times, to after
--- from, from today back to private.corr_days() days and not ahead of now. One waiting or approved entry per day (overlap).
+-- p = {employee_id, att_date 'YYYY-MM-DD', from 'HH:MM', to 'HH:MM', note}: HR adds a labourer's evening the switch missed (a dead
+-- phone; spec M, R7), never their own (R18). India times, to after from, today back to private.corr_days() days, not ahead of now. One waiting or
+-- approved entry per person and day (overlap). Audited as overtime_change.
 create or replace function public.request_overtime(p jsonb)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
-  v_me   public.profiles := private.me();
+  v_me   public.profiles := private.require_hr();
   v_now  timestamp := now() at time zone private.tz();
+  v_emp  uuid;
   v_day  date;
   v_from int;
   v_to   int;
@@ -1662,21 +1642,27 @@ begin
      or not private.plain(p ->> 'note') then
     raise exception 'invalid_input';
   end if;
+  v_emp := (p ->> 'employee_id')::uuid;
   v_day := (p ->> 'att_date')::date;
   v_from := split_part(p ->> 'from', ':', 1)::int * 60 + split_part(p ->> 'from', ':', 2)::int;
   v_to := split_part(p ->> 'to', ':', 1)::int * 60 + split_part(p ->> 'to', ':', 2)::int;
   if v_to <= v_from or v_day > private.today() or v_day < private.today() - private.corr_days()
-     or (v_day = private.today() and v_to > extract(hour from v_now) * 60 + extract(minute from v_now)) then
+     or (v_day = private.today() and v_to > extract(hour from v_now) * 60 + extract(minute from v_now))
+     or not exists (select 1 from public.profiles where id = v_emp and active) then
     raise exception 'invalid_input';
   end if;
-  perform private.check_overtime(v_me.id, v_day, v_from, v_to);
-  perform 1 from public.profiles where id = v_me.id for update;  -- one request at a time per person, so the check below cannot race
-  if exists (select 1 from public.overtime_requests r where r.employee_id = v_me.id and r.att_date = v_day
+  if v_emp = v_me.id then raise exception 'forbidden'; end if;
+  perform private.check_overtime(v_emp, v_day, v_from, v_to);
+  perform 1 from public.profiles where id = v_emp for update;  -- one entry at a time per person (the switch takes it too)
+  if exists (select 1 from public.overtime_requests r where r.employee_id = v_emp and r.att_date = v_day
              and r.status in ('pending', 'approved')) then
     raise exception 'overlap';
   end if;
   insert into public.overtime_requests (employee_id, att_date, from_min, to_min, note)
-  values (v_me.id, v_day, v_from, v_to, btrim(p ->> 'note')) returning * into v_r;
+  values (v_emp, v_day, v_from, v_to, btrim(p ->> 'note')) returning * into v_r;
+  insert into public.attendance_audit (changed_by, action, employee_id, att_date, old_value, new_value)
+  values (v_me.id, 'overtime_change', v_emp, v_day, null,
+          jsonb_build_object('from', p ->> 'from', 'to', p ->> 'to', 'minutes', v_to - v_from, 'note', v_r.note)::text);
   return private.overtime_json(v_r, v_me);
 exception
   when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
@@ -1851,30 +1837,29 @@ begin
   return private.od_json(v_r, v_me);
 end $$;
 
--- At private.auto_out_min() India time pg_cron checks out everyone still checked in today, stamped then (a running lunch ends
--- then too), auto_out = true. Work after that is entered as overtime. A day opened after that time is left alone.
--- Returns how many rows it closed.
+-- At private.auto_out_min() India time pg_cron switches OFF everyone still ON today, stamped then, auto_out = true
+-- (private.switch_off). A labourer may switch ON again; that time is overtime. Returns how many rows it closed.
 create or replace function private.auto_checkout() returns int
 language plpgsql security definer set search_path = '' as $$
 declare
-  v_at timestamptz := (private.today() + make_interval(mins => private.auto_out_min())) at time zone private.tz();
-  v_n  int;
+  v_at  timestamptz := (private.today() + make_interval(mins => private.auto_out_min())) at time zone private.tz();
+  v_row public.checkins;
+  v_n   int := 0;
 begin
-  update public.checkins c set
-    lunch_end = case when c.lunch_start is not null and c.lunch_end is null then greatest(v_at, c.lunch_start) else c.lunch_end end,
-    check_out = greatest(v_at, c.lunch_start, c.lunch_end),
-    auto_out  = true
-  where c.att_date = private.today() and c.check_out is null and c.check_in <= v_at;
-  get diagnostics v_n = row_count;
+  for v_row in select * from public.checkins c where c.att_date = private.today() and c.check_out is null
+                  and coalesce(c.on_at, c.check_in) <= v_at for update loop
+    perform private.switch_off(v_row, v_at, true);
+    v_n := v_n + 1;
+  end loop;
   return v_n;
 end $$;
 
--- pg_cron runs the job daily at 12:30 UTC (18:00 India). Supabase: enable the pg_cron extension, then re-run this file.
+-- pg_cron runs the job daily at 13:00 UTC (18:30 India). Supabase: enable the pg_cron extension, then re-run this file.
 -- Without pg_cron (tests, a fresh project) nothing is scheduled. cron.schedule with the same name replaces the job.
 do $$
 begin
   if exists (select 1 from pg_extension where extname = 'pg_cron') then
-    perform cron.schedule('auto-checkout', '30 12 * * *', 'select private.auto_checkout()');
+    perform cron.schedule('auto-checkout', '0 13 * * *', 'select private.auto_checkout()');
   end if;
 end $$;
 
@@ -2559,6 +2544,105 @@ exception
   when unique_violation then raise exception 'duplicate';
   when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
 end $$;
+
+-- ===== Slice M (docs/specs/M-checkin-v2.md): one switch, ON again after OFF, automatic evening overtime =====
+create or replace function private.india_min(p_at timestamptz) returns int language sql stable set search_path = '' as $$
+  select (extract(hour from p_at at time zone private.tz()) * 60 + extract(minute from p_at at time zone private.tz()))::int
+$$;
+
+-- Every OFF: check_out, a zone exit (ping_location), the 6:30 PM check-out and the night close. For a labourer on a working day
+-- an interval switched ON at or after private.auto_out_min() (server time, R18) goes to the day's automatic overtime entry (R6): made waiting when
+-- the day has no waiting or approved entry, then added to while it is waiting, automatic and HR has not set its minutes.
+create or replace function private.switch_off(p_row public.checkins, p_at timestamptz, p_auto boolean) returns public.checkins
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_row  public.checkins;
+  v_from timestamptz := coalesce(p_row.on_at, p_row.check_in);
+  v_min  int := round(extract(epoch from p_at - v_from) / 60);  -- shortcut: rounded per ON interval; many short ones drift a little
+  v_r    public.overtime_requests;
+begin
+  update public.checkins set check_out = p_at, auto_out = p_auto,
+    lunch_end = case when lunch_start is not null and lunch_end is null then greatest(p_at, lunch_start) else lunch_end end  -- a lunch begun before spec M
+  where id = p_row.id returning * into v_row;
+  if v_min <= 0 or v_from < (p_row.att_date + make_interval(mins => private.auto_out_min())) at time zone private.tz()
+     or private.is_off_day(p_row.att_date)
+     or (select worker_type from public.profiles where id = p_row.employee_id) is distinct from 'labour' then
+    return v_row;
+  end if;
+  perform 1 from public.profiles where id = p_row.employee_id for update;  -- as request_overtime: one entry per day
+  select * into v_r from public.overtime_requests where employee_id = p_row.employee_id and att_date = p_row.att_date
+     and status in ('pending', 'approved');
+  if v_r.id is null then
+    insert into public.overtime_requests (employee_id, att_date, from_min, to_min, note, minutes)
+    values (p_row.employee_id, p_row.att_date, private.india_min(v_from),
+            greatest(private.india_min(p_at), private.india_min(v_from) + 1), private.auto_ot_note(), v_min);
+  elsif v_r.status = 'pending' and v_r.note = private.auto_ot_note() and v_r.minutes_by is null then
+    update public.overtime_requests set to_min = greatest(to_min, private.india_min(p_at)), minutes = minutes + v_min where id = v_r.id;
+  end if;
+  return v_row;
+end $$;
+
+-- R8: at 00:05 India, yesterday's rows still ON close at the last time inside a zone, else at their ON time (0 h, never more),
+-- marked automatic so HR reviews. No entry crosses midnight. Returns how many rows it closed.
+create or replace function private.night_close() returns int
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_row public.checkins;
+  v_n   int := 0;
+begin
+  for v_row in select * from public.checkins c where c.att_date = private.today() - 1 and c.check_out is null for update loop
+    perform private.switch_off(v_row, greatest(coalesce(v_row.on_at, v_row.check_in), v_row.last_inside_at), true);
+    v_n := v_n + 1;
+  end loop;
+  return v_n;
+end $$;
+
+do $$
+begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    perform cron.schedule('night-close', '35 18 * * *', 'select private.night_close()');  -- 18:35 UTC = 00:05 India, before auto-absent
+  end if;
+end $$;
+
+-- HR sets an entry's hours, waiting or approved (R6): 0 to the evening's length. The labourer and the supervisor then see HR's
+-- minutes and the switch stops adding to them. Audited as overtime_change, old minutes to new; no change, no audit.
+create or replace function public.set_overtime_minutes(p_id bigint, p_minutes int)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me  public.profiles := private.require_hr();
+  v_r   public.overtime_requests;
+  v_old int;
+begin
+  perform private.check_rate('write', private.write_limit());
+  select * into v_r from public.overtime_requests where id = p_id for update;
+  if not found or p_minutes is null or p_minutes not between 0 and 1440 - private.auto_out_min() then raise exception 'invalid_input'; end if;
+  if v_r.employee_id = v_me.id then raise exception 'forbidden'; end if;  -- R18: not HR's own entry
+  if v_r.status not in ('pending', 'approved') then raise exception 'already_decided'; end if;
+  v_old := coalesce(v_r.minutes, v_r.to_min - v_r.from_min);
+  update public.overtime_requests set minutes = p_minutes, minutes_by = v_me.id where id = v_r.id returning * into v_r;
+  if v_old <> p_minutes then
+    insert into public.attendance_audit (changed_by, action, employee_id, att_date, old_value, new_value)
+    values (v_me.id, 'overtime_change', v_r.employee_id, v_r.att_date, v_old::text, p_minutes::text);
+  end if;
+  return private.overtime_json(v_r, v_me);
+end $$;
+
+do $$
+declare v_def text; v_list text;
+begin
+  select pg_get_constraintdef(oid) into v_def from pg_constraint
+   where conrelid = 'public.attendance_audit'::regclass and conname = 'attendance_audit_action_check';
+  if v_def is null or v_def not like '%''overtime_change''%' then
+    select string_agg(quote_literal(a), ', ' order by a) into v_list from (
+      select m[1] as a from regexp_matches(coalesce(v_def, ''), '''([a-z_]+)''', 'g') m union select 'overtime_change') s;
+    alter table public.attendance_audit drop constraint if exists attendance_audit_action_check;
+    execute 'alter table public.attendance_audit add constraint attendance_audit_action_check check (action in (' || v_list || '))';
+  end if;
+end $$;
+
+-- R9: the work day is 9:00 to 6:30 PM with no lunch, from spec M's go-live (HR may set another rule later).
+insert into public.work_rules (effective_from, start_min, grace_min, full_min, lunch_min)
+values (private.m_live_from(), 540, 15, 570, 0) on conflict (effective_from) do nothing;
 
 -- Grants: replace Supabase's defaults (ALL to anon and authenticated)
 -- ===========================================================================

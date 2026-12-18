@@ -6,7 +6,7 @@ import { world, rejectsWith, denied, SKIP, row } from './harness.js';
 const RPCS = [
   'ping', 'link_profile', 'get_attendance', 'get_comp_off', 'save_day', 'upsert_employee',
   'set_active', 'set_role', 'set_supervisor', 'upsert_status_code', 'get_audit',
-  'check_in', 'start_lunch', 'end_lunch', 'check_out', 'get_checkins',
+  'check_in', 'check_out', 'get_checkins',  // spec M: no lunch RPCs
   'get_zones', 'upsert_zone', 'ping_location',
   'request_correction', 'get_corrections', 'decide_correction',
   'get_holidays', 'upsert_holiday', 'delete_holiday',
@@ -19,6 +19,7 @@ const RPCS = [
   'get_history',                                                      // slice Q (Backend)
   'get_holiday_work_requests', 'decide_holiday_work',                 // slice HW (Backend)
   'get_departments', 'save_department', 'set_owner',                    // slice L (Backend)
+  'set_overtime_minutes',                                                // spec M (Backend)
 ];
 const TABLES = ['profiles', 'status_codes', 'attendance', 'attendance_audit', 'checkins', 'zones', 'correction_requests', 'holidays'];
 
@@ -77,8 +78,6 @@ describe('privileges and structure', { skip: SKIP }, () => {
       upsert_zone: { p: { name: 'X', lat: 1, lng: 1 } },
       ping_location: { p_lat: 1, p_lng: 1, p_accuracy: 1 },
       check_in: { p_lat: 1, p_lng: 1, p_accuracy: 1 },
-      start_lunch: {},
-      end_lunch: {},
       check_out: {},
       get_checkins: { p_from: '2026-12-01', p_to: '2026-12-31' },
       request_correction: { p: { att_date: '2026-12-14', field: 'check_in', time: '09:00', reason: 'x' } },

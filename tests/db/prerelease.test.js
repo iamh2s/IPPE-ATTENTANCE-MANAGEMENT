@@ -196,23 +196,23 @@ describe('the nightly jobs (pre-release)', { skip: SKIP }, () => {
     assert.equal((await w.db.sql(`select count(*)::int as n from public.attendance where status = 'A'`))[0].n, 0);
   });
 
-  test('18:00 automatic check-out closes open days of today only: a closed day, an earlier day and a later check-in stay; twice is the same as once', async (t) => {
+  test('18:30 automatic check-out (spec M) closes open days of today only: a closed day, an earlier day and a later check-in stay; twice is the same as once', async (t) => {
     const w = await world(t);
     const ins = (who, day, ci, ls, le, co) => w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, lunch_start, lunch_end, check_out) values ($1, $2, $3, $4, $5, $6)`,
       [who.id, day, ci, ls, le, co]);
-    await ins(w.e1, '2026-12-18', '2026-12-18T03:30:00Z', null, null, null);                                   // open: closed at 18:00
+    await ins(w.e1, '2026-12-18', '2026-12-18T03:30:00Z', null, null, null);                                   // open: closed at 18:30
     await ins(w.e2, '2026-12-18', '2026-12-18T03:30:00Z', '2026-12-18T07:30:00Z', '2026-12-18T08:30:00Z', null); // lunch finished, still open: closed
     await ins(w.wfh, '2026-12-18', '2026-12-18T03:30:00Z', null, null, '2026-12-18T10:00:00Z');                 // left himself at 3:30 PM: unchanged
     await ins(w.e4, '2026-12-17', '2026-12-17T03:30:00Z', null, null, null);                                    // yesterday, still open: not today's job
-    await ins(w.free, '2026-12-18', '2026-12-18T12:45:00Z', null, null, null);                                  // came at 6:15 PM: after 18:00, stays open
-    const n = await run(w, '2026-12-18T12:30:05Z', 'auto_checkout');
+    await ins(w.free, '2026-12-18', '2026-12-18T13:15:00Z', null, null, null);                                  // came at 6:45 PM: after 18:30, stays open
+    const n = await run(w, '2026-12-18T13:00:05Z', 'auto_checkout');
     assert.equal(n, 2);
     const rows = Object.fromEntries((await w.db.sql('select employee_id, check_out, auto_out from public.checkins')).map((r) => [r.employee_id, [r.check_out && new Date(r.check_out).toISOString(), r.auto_out]]));
-    assert.deepEqual(rows[w.e1.id], ['2026-12-18T12:30:00.000Z', true]);
-    assert.deepEqual(rows[w.e2.id], ['2026-12-18T12:30:00.000Z', true]);
+    assert.deepEqual(rows[w.e1.id], ['2026-12-18T13:00:00.000Z', true]);
+    assert.deepEqual(rows[w.e2.id], ['2026-12-18T13:00:00.000Z', true]);
     assert.deepEqual(rows[w.wfh.id], ['2026-12-18T10:00:00.000Z', false]);
     assert.deepEqual(rows[w.e4.id], [null, false]);
     assert.deepEqual(rows[w.free.id], [null, false]);
-    assert.equal(await run(w, '2026-12-18T12:30:10Z', 'auto_checkout'), 0);
+    assert.equal(await run(w, '2026-12-18T13:00:10Z', 'auto_checkout'), 0);
   });
 });

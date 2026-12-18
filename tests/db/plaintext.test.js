@@ -18,7 +18,7 @@ const BAD = {
 const OK = ['தமிழ் வணக்கம்', 'हिन्दी नोट क\u200d\u200cष \u2027\u2065\u2070\u061b\u061d\ufffc\u{e0080}\u{dffff}', 'Café, naïve – “quotes” (ok) #1', 'Zoë 😀 ok'];
 
 const count = (w, table) => w.db.sql(`select count(*)::int as n from public.${table}`).then((r) => r[0].n);
-const reason = (w, text) => w.db.withClock(NOW, () => w.db.rpc(w.e1, 'request_correction', { p: { att_date: DAY, field: ['check_in', 'lunch_start', 'lunch_end', 'check_out'][OK.indexOf(text) & 3], time: '09:00', reason: text } }));
+const reason = (w, text) => w.db.withClock(NOW, () => w.db.rpc(w.e1, 'request_correction', { p: { att_date: ['2026-12-16', '2026-12-15'][(OK.indexOf(text) >> 1) & 1], field: ['check_in', 'check_out'][OK.indexOf(text) & 1], time: '09:00', reason: text } })); // spec M: two fields, so two days
 const save = (w, text) => w.db.rpc(w.hr, 'save_day', { p_date: DAY, p_rows: [row(w.e1, 'P', text)] });
 const zone = (w, text) => w.db.rpc(w.hr, 'upsert_zone', { p: { name: text, lat: 13.08, lng: 80.27 } });
 
