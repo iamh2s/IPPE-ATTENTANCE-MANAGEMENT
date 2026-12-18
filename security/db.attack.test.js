@@ -570,10 +570,10 @@ describe('K: time corrections (slice D)', { skip: SKIP }, () => {
     assert.equal(r.can_decide, false);
   });
 
-  test('K-02 what can be asked: only the four fields, the last 31 days, not the future; reason, note and zone name are plain text', async (t) => {
+  test('K-02 what can be asked: only check_in and check_out, the last 31 days, not the future; reason, note and zone name are plain text', async (t) => {
     const w = await world(t);
     for (const bad of [p({ att_date: '2026-11-14' }), p({ att_date: '2026-11-14', field: 'check_out' }), p({ att_date: '2026-12-17' }), p({ time: '18:31' }), // 32 days back, tomorrow, a minute ahead
-      p({ field: 'CHECK_IN' }), p({ field: 'check_in ' }), p({ field: 'auto_out' }), p({ field: 'in_zone_id' }), p({ field: 'last_inside_at' }),
+      p({ field: 'CHECK_IN' }), p({ field: 'check_in ' }), p({ field: 'auto_out' }), p({ field: 'in_zone_id' }), p({ field: 'last_inside_at' }), p({ field: 'lunch_start' }), p({ field: 'lunch_end' }), // no lunch since spec M
       p({ field: "check_in'; --" }), p({ reason: 'x'.repeat(301) }), p({ att_date: '2026-12-16T00:00' }), p({ time: '09:30+05' })]) {
       await rejectsWith(ask(w, w.e1, bad), 'invalid_input');
     }

@@ -31,8 +31,8 @@ Status: built by backend, 18 Dec. Rules R1 to R16 and R18 (security's notes): `d
 - `check_out(lat, lng, accuracy)`, all optional: a clear position inside an applicable zone sets `last_inside_at` to now (R18).
 - Every OFF runs `private.switch_off(row, at, auto)`. It sets `check_out` and `auto_out`. For a labourer on a working day,
   an interval switched ON at or after 6:30 PM by server time (R18) adds the time from `on_at` to the earlier of `at` and the
-  last sighting (H1; no sighting, nothing), rounded to minutes, to the day's
-  automatic entry. The entry is made pending if the day has no waiting or approved entry. It is updated only while it is
+  last sighting (H1; no sighting, nothing), in whole minutes rounded down, to the day's
+  automatic entry. The entry is made pending if the day has no entry yet; a rejected or cancelled day stays closed. It is updated only while it is
   pending, automatic, and HR has not set its hours (R6). Callers:
   - `check_out` (manual OFF);
   - `ping_location` (zone exit, stamped at `greatest(last_inside_at, on_at)`);

@@ -2562,14 +2562,15 @@ $$;
 -- Every OFF: check_out, a zone exit (ping_location), the 6:30 PM check-out and the night close. For a labourer on a working day
 -- an interval switched ON at or after private.auto_out_min() (server time, R18), up to the earlier of its OFF and the last sighting (H1),
 -- goes to the day's automatic overtime entry (R6): made waiting when
--- the day has no waiting or approved entry, then added to while it is waiting, automatic and HR has not set its minutes.
+-- the day has no entry at all (a rejected or cancelled day stays closed), then added to while it is waiting, automatic and HR has
+-- not set its minutes.
 create or replace function private.switch_off(p_row public.checkins, p_at timestamptz, p_auto boolean) returns public.checkins
 language plpgsql security definer set search_path = '' as $$
 declare
   v_row  public.checkins;
   v_from timestamptz := coalesce(p_row.on_at, p_row.check_in);
   v_end  timestamptz := case when p_row.last_inside_at is not null then least(p_at, p_row.last_inside_at) end;  -- least() skips nulls
-  v_min  int := coalesce(round(extract(epoch from v_end - v_from) / 60), 0);  -- shortcut: rounded per ON interval; many short ones drift a little
+  v_min  int := coalesce(floor(extract(epoch from v_end - v_from) / 60), 0);  -- floored per ON interval: toggling can only lose time, never gain it
   v_r    public.overtime_requests;
 begin
   update public.checkins set check_out = p_at, auto_out = p_auto,
@@ -2583,7 +2584,7 @@ begin
   perform 1 from public.profiles where id = p_row.employee_id for update;  -- as request_overtime: one entry per day
   select * into v_r from public.overtime_requests where employee_id = p_row.employee_id and att_date = p_row.att_date
      and status in ('pending', 'approved');
-  if v_r.id is null then
+  if v_r.id is null and not exists (select 1 from public.overtime_requests where employee_id = p_row.employee_id and att_date = p_row.att_date) then
     insert into public.overtime_requests (employee_id, att_date, from_min, to_min, note, minutes)
     values (p_row.employee_id, p_row.att_date, private.india_min(v_from),
             greatest(private.india_min(v_end), private.india_min(v_from) + 1), private.auto_ot_note(), v_min);

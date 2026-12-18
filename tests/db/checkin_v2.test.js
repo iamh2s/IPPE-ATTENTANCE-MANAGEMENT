@@ -154,6 +154,36 @@ describe('automatic evening overtime (R6)', { skip: SKIP }, () => {
     assert.deepEqual((await entries(w, w.e2)).map((e) => [e.minutes, e.minutes_by, e.status]), [[45, w.hr.id, 'pending']]);
   });
 
+  test('a rejected or cancelled day stays closed: later OFFs make no new entry', async (t) => {
+    const w = await world(t);
+    await labour(w, w.e1, w.e2);
+    await w.db.addZone({ by: w.hr });
+    for (const who of [w.e1, w.e2]) { await on(w, who, '19:00', HQ); await off(w, who, '20:00', D, HQ); }
+    const [a] = await w.db.sql(`select id from public.overtime_requests where employee_id = $1`, [w.e1.id]);
+    await at(w, '20:05', () => w.db.rpc(w.sup, 'decide_overtime', { p_id: a.id, p_approve: false }));
+    await w.db.sql(`update public.overtime_requests set status = 'cancelled', decided_by = $1, decided_at = now() where employee_id = $1`, [w.e2.id]);  // as cancel_overtime does
+    for (const who of [w.e1, w.e2]) { await on(w, who, '20:30', HQ); await off(w, who, '21:30', D, HQ); }
+    assert.deepEqual((await entries(w, w.e1)).map((e) => [e.minutes, e.status]), [[60, 'rejected']]);
+    assert.deepEqual((await entries(w, w.e2)).map((e) => [e.minutes, e.status]), [[60, 'cancelled']]);
+  });
+
+  test('each ON interval counts in whole minutes, rounded down: toggling every 30 seconds earns nothing', async (t) => {
+    const w = await world(t);
+    await labour(w, w.e1);
+    await w.db.addZone({ by: w.hr });
+    const pos = { p_lat: HQ.lat, p_lng: HQ.lng, p_accuracy: 20 };
+    const S = (hhmmss) => new Date(`${D}T${hhmmss}+05:30`).toISOString();
+    const cycle = async (from, to) => {
+      await w.db.withClock(S(from), () => w.db.rpc(w.e1, 'check_in', pos));
+      await w.db.withClock(S(to), () => w.db.rpc(w.e1, 'check_out', pos));
+    };
+    for (let k = 0; k < 10; k++) await cycle(`19:0${k}:00`, `19:0${k}:30`);
+    const sum = (await entries(w, w.e1)).reduce((n, e) => n + e.minutes, 0);
+    assert.ok(sum <= 5, `10 cycles of 30 seconds gave ${sum} minutes`);
+    await cycle('19:20:00', '19:21:30');
+    assert.deepEqual((await entries(w, w.e1)).map((e) => e.minutes), [1], '90 seconds count as 1 minute, not 2');
+  });
+
   test('a zone OFF counts up to the last time inside; the approver sees the ON, OFF and last-sighting times (R18)', async (t) => {
     const w = await world(t);
     await labour(w, w.e1);
