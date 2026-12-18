@@ -1,4 +1,4 @@
-// Dashboard card: an ON/OFF switch (ON = checked in) for check in and check out,, for myself. Times come from the server; this only shows them.
+// Dashboard card: an ON/OFF switch (ON = checked in), for myself. OFF is not final: switch ON again the same day. After 6:30 PM only labourers may (their time is overtime). Times come from the server; this only shows them.
 // Check-in sends the device position (if any) and the server decides whether it is inside a zone. While checked in, a ping every 2 minutes
 // (page visible) lets the server check the person out when they leave the zone. Honest limit: a fake-location app can fool this.
 import { rpc, state } from './api.js';
@@ -6,7 +6,7 @@ import { $, run, say, on, off, today, addDays, stamp, errorText } from './dom.js
 import { here, shouldPing, whereError } from './geo.js';
 import { holidayCard } from './checkin-rules.js';
 import { isOffDay } from './holidays-rules.js';
-import { showTime, fmtHours, isLate, netMinutes, isMissed, dayNotes, dayRuleText, actionText, stage } from './hours.js';
+import { showTime, fmtHours, isLate, netMinutes, awayMinutes, isMissed, dayNotes, dayRuleText, actionText, stage, nowMin, EVENING_MIN } from './hours.js';
 
 const fresh = stamp();
 let row = null; // today's checkins row, or null
@@ -23,7 +23,8 @@ let locked = false; // the controls stay off for a moment after an action: a sec
 let onChange = () => {};
 const LOCK_MS = 1500;
 const OUTSIDE = 'You are outside the zone. Go back or you will be checked out.';
-const hm = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+const CLOSED = errorText({ code: 'checkin_closed' }); // "Check-in is not allowed for you."
+const evening = (worker) => worker !== 'labour' && nowMin() >= EVENING_MIN; // the server decides (checkin_closed); this only greys the switch out
 
 const ON = new Set(['working']); // the switch is ON from check-in until check-out
 
@@ -33,10 +34,13 @@ export function init(cb) {
   on($('#ci-sw'), () => {
     if (acting) return; // a tap while a request runs: don't ask again
     const out = $('#ci-sw').getAttribute('aria-checked') === 'true';
-    if (out && !confirm("Check out now? You can't check in again today.")) return;
+    if (out && !confirm('Check out now?')) return;
     act(out ? 'check_out' : 'check_in', $('#ci-sw'));
   });
-  setInterval(() => ping(false), 15000);
+  setInterval(() => {
+    ping(false);
+    if (!acting && row) render(); // 6:30 PM passes: the Overtime label shows, or the switch closes
+  }, 15000);
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible') return;
     if (!acting) await quiet(); // a check-in made on another device shows up
@@ -92,6 +96,12 @@ async function checkIn() {
   }
 }
 
+// The position goes with the OFF when there is one, but never delays it: after 2 s the OFF is sent without.
+async function checkOut() {
+  const pos = await Promise.race([here(), new Promise((r) => setTimeout(() => r({}), 2000))]);
+  return rpc('check_out', { p_lat: pos.lat ?? null, p_lng: pos.lng ?? null, p_accuracy: pos.accuracy ?? null });
+}
+
 async function act(name, btn) {
   if (acting) return;
   acting = true;
@@ -99,7 +109,7 @@ async function act(name, btn) {
   busyText = { check_in: 'Checking in…', check_out: 'Checking out…' }[name] ?? '';
   if (busyText) render();
   try {
-    const res = await run(() => (name === 'check_in' ? checkIn() : rpc(name)), btn); // the pressed button shows busy
+    const res = await run(() => (name === 'check_in' ? checkIn() : checkOut()), btn); // the pressed button shows busy
     if (!res) return await quiet(); // refused (for example already checked in): catch up with the server, keep the message
     busyText = '';
     row = res;
@@ -156,14 +166,17 @@ function render() {
   const text = {
     in: 'You have not checked in today.',
     working: `Checked in at ${row && showTime(row.check_in)}${late()}.${outside ? ` ${OUTSIDE}` : zoneName ? ` Inside ${zoneName}.` : ''}`,
-    done: net === null ? 'Done for today.' : `Done for today. Checked out at ${showTime(row.check_out)}. Worked ${fmtHours(net)}.`,
+    done: net === null ? 'Switched OFF.' : `Switched OFF at ${showTime(row.check_out)}. Worked ${fmtHours(net)} so far today.`,
   }[s];
   const notes = [];
+  const closed = evening(state.me.worker_type) && s !== 'working'; // after 6:30 PM, not a labourer: no ON, first or again
   if (s === 'done') {
     notes.push(...dayNotes(row, today()).map((n) => `${n}.`));
+    if (!closed) notes.push('Still working? Switch ON again.');
   }
+  if (closed) notes.push(`${CLOSED}`);
   const day = holidayCard({ date: today(), holidays: state.holidays, worker: state.me.worker_type });
-  if (s === 'in' && !day.closed && !offDay) notes.push(`${dayRuleText(today())} Check-in uses your location, so allow it when your browser asks.`);
+  if (s === 'in' && !day.closed && !offDay && !closed) notes.push(`${dayRuleText(today())} Check-in uses your location, so allow it when your browser asks.`);
   if (day.note) notes.push(day.note);
   if (missed) notes.push('You missed a check-out yesterday. It counts no hours until a fix request is approved.');
   $('#ci-text').textContent = busyText || text;
@@ -173,5 +186,6 @@ function render() {
   const checked = ON.has(s);
   sw.setAttribute('aria-checked', checked);
   $('#ci-sw-t').textContent = checked ? 'ON' : 'OFF';
-  off(sw, locked || s === 'done' || (s === 'in' && day.closed)); // done: no second check-in today; closed: admin staff on a Sunday
+  $('#ci-ot').hidden = !(s === 'working' && state.me.worker_type === 'labour' && nowMin() >= EVENING_MIN && !offDay); // labourer ON after 6:30 PM: this time is overtime
+  off(sw, locked || closed || (s === 'in' && day.closed)); // closed: after 6:30 PM for everyone but labourers; day.closed: admin staff on a Sunday
 }

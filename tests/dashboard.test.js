@@ -10,7 +10,7 @@ register(
     encodeURIComponent(`export async function resolve(s, c, next) {
       if (c.parentURL?.includes('/js/dashboard.js')) {
         if (s === './api.js') return { url: 'data:text/javascript,' + encodeURIComponent('export const state = globalThis.__db.state; export const rpc = (...a) => globalThis.__db.rpc(...a);'), shortCircuit: true };
-        if (['./checkin.js', './balance.js', './holiday-work.js', './today.js'].includes(s)) return { url: 'data:text/javascript,' + encodeURIComponent('export const init = () => {}, show = () => {}, refresh = () => {}, quiet = () => {};'), shortCircuit: true };
+        if (['./checkin.js', './balance.js', './holiday-work.js', './overtime.js', './today.js'].includes(s)) return { url: 'data:text/javascript,' + encodeURIComponent('export const init = () => {}, show = () => {}, refresh = () => {}, quiet = () => {};'), shortCircuit: true };
       }
       return next(s, c);
     }`),

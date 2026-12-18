@@ -76,7 +76,8 @@ export async function show() {
   if (!$('#ot-date').value) $('#ot-date').value = t;
   // A supervisor may also ask for someone in their team.
   const me = state.me;
-  $('#ot-form').hidden = me.worker_type !== 'labour'; // overtime is for labourers only; the server answers forbidden to everyone else
+  $('#ot-form').hidden = me.role !== 'hr'; // the switch makes overtime; only HR adds one it missed (the server answers forbidden to everyone else)
+  if (me.role === 'hr') fill($('#ot-for'), [['', 'Pick a labourer'], ...state.profiles.filter((p) => p.active && p.worker_type === 'labour').map((p) => [p.id, p.full_name])], $('#ot-for').value);
   const team = me.role === 'supervisor' ? state.profiles.filter((p) => p.active && p.supervisor_id === me.id) : [];
   $('#od-for-wrap').hidden = !team.length;
   fill($('#od-for'), [['', 'Myself'], ...team.map((p) => [p.id, p.full_name])], $('#od-for').value);
@@ -111,13 +112,15 @@ async function sendOd(ev) {
 
 async function sendOt(ev) {
   ev.preventDefault();
+  const who = $('#ot-for').value;
+  if (!who) return fail('Pick the labourer.');
   const f = { date: $('#ot-date').value, from: $('#ot-from').value, to: $('#ot-to').value, note: $('#ot-note').value };
   const problem = overtimeProblem({ ...f, today: today(), now: fmtTime(new Date().toISOString()) });
   if (problem) return fail(problem);
   await send('#ot-form', 'ot', async () => {
-    await rpc('request_overtime', { p: { att_date: f.date, from: f.from, to: f.to, note: f.note.trim() } });
+    await rpc('request_overtime', { p: { employee_id: who, att_date: f.date, from: f.from, to: f.to, note: f.note.trim() } });
     $('#ot-note').value = '';
-  }, 'Overtime sent. Your supervisor or HR will decide.');
+  }, 'Overtime added. It waits for approval.');
 }
 
 async function sendPm(ev) {

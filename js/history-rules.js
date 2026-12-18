@@ -1,7 +1,7 @@
 // Attendance history (slice Q): turns get_history rows into one row per person per day, the per-month summary and the date ranges. Pure.
 // The server returns only days that have a record; this fills the rest with "-" from the date of joining to today (or the date of leaving).
 import { addDays, family, weekday, monthRange } from './dom.js';
-import { fmtTime, hm12, indiaDate, isLate, netMinutes, ruleOn, showTime } from './hours.js';
+import { awayMinutes, fmtTime, hm12, indiaDate, isLate, netMinutes, ruleOn, showTime } from './hours.js';
 import { isOffDay } from './report.js';
 import { FREE_PERMISSIONS } from './extra-rules.js';
 
@@ -54,13 +54,14 @@ export function historyRows({ people, days, from, to, today, holidays = new Set(
     const last = [to, today, p.date_of_leaving].filter(Boolean).reduce((a, b) => (b < a ? b : a));
     for (let d = last; d >= first; d = addDays(d, -1)) {
       const r = at.get(`${p.id}|${d}`);
-      const t = r && { check_in: r.check_in, lunch_start: r.lunch_start, lunch_end: r.lunch_end, check_out: r.check_out };
+      const t = r && { check_in: r.check_in, lunch_start: r.lunch_start, lunch_end: r.lunch_end, check_out: r.check_out, away_secs: r.away_secs };
       const net = r ? netMinutes(t) : null;
       rows.push({
         id: p.id, name: p.full_name, code: p.emp_code ?? '', department: p.department ?? '', worker: p.worker_type ?? 'staff',
         date: d, day: weekday(d), off: isOffDay(d, holidays), recorded: !!r,
         status: r?.status ?? '', auto: !!r?.auto, note: r?.note ?? '', by: r?.marked_by_name ?? '',
         checkIn: r?.check_in ? showTime(r.check_in) : '', checkOut: r?.check_out ? showTime(r.check_out) : '',
+        awayMin: awayMinutes(r), // time switched OFF between the first ON and the last OFF
         // for Excel: the clock time as a fraction of a day (a real time value)
         raw: { in: r?.check_in, out: r?.check_out },
         // lateMin is 0 on a Sunday or company holiday: nothing is late there

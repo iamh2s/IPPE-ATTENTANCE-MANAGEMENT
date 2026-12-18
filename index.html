@@ -110,10 +110,11 @@
       <h3 id="h-ci" tabindex="-1">Check-in today</h3>
       <button id="ci-sw" type="button" class="sw" role="switch" aria-checked="false" aria-labelledby="h-ci" aria-describedby="ci-text"><span id="ci-sw-t" class="sw-t" aria-hidden="true">OFF</span><span class="sw-thumb" aria-hidden="true"></span></button>
       <div class="ci-info">
+        <span id="ci-ot" class="chip wide" hidden>Overtime</span>
         <p id="ci-text"></p>
         <p id="ci-note" class="note"></p>
         <p id="ci-loc" class="note" role="status"></p>
-        <p id="ci-tip" class="note">Switch ON when you start work and OFF when you finish. Forgot to switch OFF? The app does it at 6:30 PM. No check-in on a working day = Absent (A).</p>
+        <p id="ci-tip" class="note">Switch ON when you start work and OFF when you finish. Switched OFF by mistake? Switch ON again. Forgot to switch OFF? The app does it at 6:30 PM. After 6:30 PM only labourers can switch ON, and that time is overtime. No check-in on a working day = Absent (A).</p>
       </div>
     </section>
     <section id="bal-card" class="card" aria-labelledby="h-bal" hidden>
@@ -141,6 +142,22 @@
       <li data-for="hr"><a class="btn" href="#balances">Leave balances</a></li>
     </ul>
     <p id="hw-card" class="note" hidden><a id="hw-link" href="#requests"></a></p>
+    <section id="ot-card" class="card" aria-labelledby="h-ot" hidden>
+      <h3 id="h-ot" tabindex="-1">Overtime waiting</h3>
+      <p id="ot-tip" class="note"></p>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Overtime waiting table">
+        <table id="ot-table">
+          <caption class="sr-only">Overtime waiting for a decision</caption>
+          <thead><tr><th scope="col">Person</th><th scope="col">Day</th><th scope="col">Overtime</th><th scope="col">Times</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="ot-mine" class="card" aria-labelledby="h-otm" hidden>
+      <h3 id="h-otm">My overtime this month</h3>
+      <p id="ot-mine-text"></p>
+      <p class="note">Your time switched ON after 6:30 PM is overtime. Your supervisor or HR approves it, and HR may change the hours. 8 approved hours = 1 comp-off day.</p>
+    </section>
     <p id="dash-live" class="sr-only" role="status"></p>
     <p id="stats-tip" class="note" hidden>Today, for everyone.</p>
     <dl id="dash-stats" class="stats">
@@ -211,7 +228,7 @@
     <div class="table-wrap" tabindex="0" role="region" aria-label="My attendance table">
       <table id="my-table">
         <caption></caption>
-        <thead><tr><th scope="col">Date</th><th scope="col">Day</th><th scope="col">Status</th><th scope="col">In</th><th scope="col">Out</th><th scope="col">Hours</th><th scope="col">Note</th><th scope="col" class="no-print"><span class="sr-only">Fix</span></th></tr></thead>
+        <thead><tr><th scope="col">Date</th><th scope="col">Day</th><th scope="col">Status</th><th scope="col">In</th><th scope="col">Out</th><th scope="col">Off</th><th scope="col">Hours</th><th scope="col">Note</th><th scope="col" class="no-print"><span class="sr-only">Fix</span></th></tr></thead>
         <tbody></tbody>
       </table>
     </div>
@@ -270,9 +287,10 @@
     </form>
 
     <form id="ot-form" class="card no-print" autocomplete="off">
-      <h3 id="ot-h" tabindex="-1">Overtime</h3>
-      <p class="note">Worked extra time on a day in the last 31 days? Enter the hours here. Overtime must be after 6:30 PM on a day you checked in, and end by your check-out time (after the automatic 6:30 PM check-out, by 11:59 PM). Your supervisor or HR decides.</p>
+      <h3 id="ot-h" tabindex="-1">Add overtime for a labourer (HR)</h3>
+      <p class="note">The switch records a labourer's overtime by itself. Use this only when it missed the evening, for example a dead phone. The day can be up to 31 days back, and the time must be 6:30 PM or later. The entry then waits for approval like the others.</p>
       <div class="grid">
+        <label class="field"><span>Labourer</span><select id="ot-for" required></select></label>
         <label class="field"><span>Day</span><input id="ot-date" type="date" required></label>
         <label class="field"><span>From</span><input id="ot-from" type="time" required></label>
         <label class="field"><span>To</span><input id="ot-to" type="time" required></label>
@@ -651,7 +669,7 @@
     <h3>Day by day</h3>
     <div class="table-wrap tall" tabindex="0" role="region" aria-label="Day by day table">
       <table id="hist-table"><caption></caption>
-        <thead><tr><th scope="col">Person</th><th scope="col">Date</th><th scope="col">Day</th><th scope="col">Status</th><th scope="col">Check-in</th><th scope="col">Check-out</th><th scope="col">Hours worked</th><th scope="col">Late minutes</th><th scope="col">Auto check-out</th><th scope="col">Permission</th><th scope="col">Note</th><th scope="col" id="hist-by">Marked by</th></tr></thead>
+        <thead><tr><th scope="col">Person</th><th scope="col">Date</th><th scope="col">Day</th><th scope="col">Status</th><th scope="col">Check-in</th><th scope="col">Check-out</th><th scope="col">Off time</th><th scope="col">Hours worked</th><th scope="col">Late minutes</th><th scope="col">Auto check-out</th><th scope="col">Permission</th><th scope="col">Note</th><th scope="col" id="hist-by">Marked by</th></tr></thead>
         <tbody></tbody></table>
     </div>
   </section>

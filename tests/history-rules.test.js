@@ -98,3 +98,11 @@ test('HR-12 late minutes are 0 on a Sunday or company holiday, so neither the ro
   const by = (d) => rows.find((x) => x.date === d).lateMin;
   assert.deepEqual([by('2026-12-13'), by('2026-12-14'), by('2026-12-15')], [0, 0, 60], 'a Sunday, a company holiday, a Tuesday');
 });
+
+test('HR-13 the one switch: first in, last out, the off time between them, and hours without it', () => {
+  const oneDay = { ...day({}), lunch_start: null, lunch_end: null, check_out: '2026-12-15T12:30:00Z', away_secs: 5400 };
+  const [r] = historyRows({ people: [eve], days: [oneDay], from: '2026-12-15', to: '2026-12-15', today: TODAY }).filter((x) => x.date === '2026-12-15');
+  assert.deepEqual([r.checkIn, r.checkOut, r.awayMin, r.net], ['9:00 AM', '6:00 PM', 90, 450]);
+  const [old] = historyRows({ people: [eve], days: [{ ...oneDay, away_secs: undefined }], from: '2026-12-15', to: '2026-12-15', today: TODAY });
+  assert.equal(old.awayMin, 0, 'a day from before the switch has no off time');
+});

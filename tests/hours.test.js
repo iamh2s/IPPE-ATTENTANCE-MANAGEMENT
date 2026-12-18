@@ -140,3 +140,23 @@ test('H-07 the status line after check-in says "(late)" only on a normal day', (
   assert.equal(actionText('check_in', r, false), 'Checked in at 10:00 AM (late).');
   assert.equal(actionText('check_in', r, true), 'Checked in at 10:00 AM.', 'a Sunday or company holiday');
 });
+
+test('H-20 hours are first in to last out minus the time switched OFF; old days without away_secs are unchanged', () => {
+  const day = { check_in: T('03:30'), check_out: T('12:30') }; // 9:00 AM to 6:00 PM
+  assert.equal(netMinutes(day), 540);
+  assert.equal(netMinutes({ ...day, away_secs: 3600 }), 480);
+  assert.equal(netMinutes({ ...day, away_secs: 3629 }), 479, 'rounded down once, on the whole sum');
+  assert.equal(netMinutes({ check_in: T('03:30'), check_out: T('03:35'), away_secs: 3600 }), 0, 'never below zero');
+});
+
+test('H-21 the notes say how long the switch was OFF; nothing when it was not', () => {
+  const day = { att_date: '2026-12-16', check_in: T('03:30'), check_out: T('12:30'), away_secs: 2700 };
+  assert.ok(dayNotes(day, '2026-12-16').includes('Switched off 45 min'));
+  assert.ok(!dayNotes({ ...day, away_secs: 0 }, '2026-12-16').some((n) => /Switched off/.test(n)));
+});
+
+test('H-22 6:30 PM is one constant, and nowMin reads the India clock', async () => {
+  const { EVENING_MIN, nowMin } = await import('../js/hours.js');
+  assert.equal(EVENING_MIN, 1110);
+  assert.equal(nowMin(new Date('2026-12-16T13:00:00Z')), 1110, '13:00 UTC is 6:30 PM in India');
+});

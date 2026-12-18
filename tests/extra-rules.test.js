@@ -119,10 +119,19 @@ test('EX-21 the overtime form refuses a start before 6:30 PM before sending anyt
   assert.match(overtimeProblem({ ...ok, from: '18:29' }), /6:30 PM or later/);
 });
 
-test('EX-22 overtime_outside says "check-out time", which fits a zone-exit automatic check-out as well as the person\'s own', async () => {
+test('EX-22 overtime_outside says overtime starts at 6:30 PM or later (no check-in needed since the one switch)', async () => {
   const { errorText } = await import('../js/dom.js');
   const ERRORS = { overtime_outside: errorText({ code: 'overtime_outside' }) };
   assert.match(ERRORS.overtime_outside, /6:30 PM or later/);
-  assert.match(ERRORS.overtime_outside, /check-out time/);
   assert.doesNotMatch(ERRORS.overtime_outside, /yourself/);
+});
+
+test('EX-23 an entry made by the switch reads as hours (HR\'s say so) with its three times; a typed one keeps its range', () => {
+  const auto = { auto: true, hr_set: false, from: '18:40', to: '20:10', minutes: 90, check_in: '2026-12-17T03:30:00Z', check_out: '2026-12-17T14:40:00Z', auto_out: false, last_seen_at: '2026-12-17T14:35:00Z' };
+  assert.equal(overtimeText(auto), 'Overtime 1 h 30 min');
+  assert.equal(overtimeText({ ...auto, minutes: 120, hr_set: true }), 'Overtime 2 h 00 min, set by HR');
+  assert.equal(overtimeText({ auto: false, hr_set: false, from: '18:30', to: '20:00', minutes: 90 }), 'Overtime 6:30 PM to 8:00 PM (1 h 30 min)');
+  return import('../js/extra-rules.js').then(({ overtimeDayText }) => {
+    assert.equal(overtimeDayText(auto), 'ON 6:40 PM, last OFF 8:10 PM, last seen inside 8:05 PM');
+  });
 });

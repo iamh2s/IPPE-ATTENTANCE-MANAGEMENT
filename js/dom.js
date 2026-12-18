@@ -56,7 +56,7 @@ const ERRORS = {
   no_balance: 'You do not have enough leave left for this. Ask HR, or choose another leave type.',
   permission_too_long: 'For more than 2 hours, ask for a half-day leave.',
   off_day: 'That day is a Sunday or a company holiday. Only HR changes marks for those days, and OD or a permission cannot be asked or approved for them.',
-  overtime_outside: 'Overtime must start at 6:30 PM or later on a day you checked in, and end by your check-out time (an automatic check-out counts, except the 6:30 PM one, after which you may run to 11:59 PM).',
+  overtime_outside: 'Overtime must start at 6:30 PM or later.',
 };
 export const errorText = (e) =>
   typeof e === 'string' ? e : (ERRORS[e?.code] ?? 'Something went wrong. Check your connection, reload the page and try again.');

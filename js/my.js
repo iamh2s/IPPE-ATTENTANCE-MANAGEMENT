@@ -6,7 +6,7 @@ import { summarizeMonth, toCsv } from './report.js';
 import { isOffDay, holidayName } from './holidays-rules.js';
 import { FIELDS, WINDOW_DAYS, INVALID_REQUEST, canFix, fixProblem, fixArgs, changeText, statusLabel, askedOn } from './corrections.js';
 import { holidayWorkStatus } from './extra-rules.js';
-import { fmtTime, showTime, fmtHours, isLate, netMinutes, dayNotes } from './hours.js';
+import { fmtTime, showTime, fmtHours, isLate, netMinutes, awayMinutes, dayNotes } from './hours.js';
 import * as ask from './ask.js';
 import * as askMore from './ask-more.js';
 
@@ -162,6 +162,7 @@ function render(allTime) {
         el('td', {}, r ? [chip(r.status, c), ` ${c?.label ?? ''}`] : el('span', { class: 'muted' }, 'Not marked')),
         el('td', {}, at(t?.check_in), t && !isOffDay(d, state.holidays) && isLate(t.check_in) ? ' (late)' : ''),
         el('td', {}, at(t?.check_out), t?.auto_out ? el('span', { class: 'muted' }, ' Auto') : ''),
+        el('td', {}, awayMinutes(t) ? fmtHours(awayMinutes(t)) : ''),
         el('td', {}, net !== null ? fmtHours(net) : '', dayNotes(t, today()).map((n) => el('span', { class: 'muted block' }, n))),
         el('td', {}, r?.note ?? '', view.work.has(d) && el('span', { class: 'muted block' }, `Holiday work: ${holidayWorkStatus(view.work.get(d))}`)),
         el('td', { class: 'no-print' }, canFix(d, today()) ? el('button', { type: 'button', class: 'btn small', 'aria-label': `Fix times for ${fmtDate(d)}`, onclick: () => startFix(d) }, 'Fix') : ''),

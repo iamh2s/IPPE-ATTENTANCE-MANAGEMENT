@@ -408,6 +408,7 @@ select[data-fam] { background-color: var(--f-bg); color: var(--f-fg); box-shadow
 .ci { display: grid; gap: var(--sp-2) var(--sp-3); align-items: center; }
 .ci h3, .ci p { margin: 0; }
 .ci-info { display: grid; gap: var(--sp-1); }
+.ci-info .chip { justify-self: start; }
 .sw { position: relative; display: flex; align-items: center; width: 7.5rem; min-height: 3rem; padding: 0 .75rem 0 2.75rem; border: 2px solid transparent; border-radius: var(--r-pill); background: var(--sw-off); color: var(--sw-off-ink); font-weight: 700; cursor: pointer; }
 .sw[aria-checked="true"] { padding: 0 2.75rem 0 .75rem; background: var(--sw-on); color: var(--sw-on-ink); }
 .sw-t { flex: 1; text-align: center; }

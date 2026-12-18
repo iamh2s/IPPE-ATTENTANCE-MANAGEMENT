@@ -6,6 +6,7 @@ import * as checkin from './checkin.js';
 import { tenureBadge } from './tenure.js';
 import * as balance from './balance.js';
 import * as holidayWork from './holiday-work.js';
+import * as overtime from './overtime.js';
 import * as todayCard from './today.js';
 import { rosterOf } from './today-rules.js';
 import { audience, compTip, UNMARKED_TIP } from './dash-tips.js';
@@ -72,6 +73,7 @@ export function init() {
     todayCard.refresh();
     balance.show();
     holidayWork.show();
+    overtime.show();
     load(true);
   });
 }
@@ -88,6 +90,7 @@ export async function show() {
   todayCard.show();
   balance.show();
   holidayWork.show();
+  overtime.show();
   if (cache?.day === today()) render(false);
   else await load(false);
 }

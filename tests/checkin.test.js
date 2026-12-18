@@ -27,17 +27,18 @@ class Node_ {
 }
 
 const STATE = { me: { id: 'u1', worker_type: 'labour' } }; // one object: the api stub is loaded once and keeps the first state it sees
-let page, calls, server, confirms, answerYes, n = 0;
+let page, calls, argsSeen, server, confirms, answerYes, n = 0;
 const flush = () => new Promise((r) => setImmediate(r));
 const T = indiaDate();
 const row = (o = {}) => ({ employee_id: 'u1', att_date: T, check_in: `${T}T03:30:00Z`, lunch_start: null, lunch_end: null, check_out: null, auto_out: false, ...o });
 
 beforeEach(() => {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
-  page = Object.fromEntries(['#ci-card', '#ci-sw', '#ci-sw-t', '#ci-text', '#ci-note', '#ci-loc', '#h-ci', '#alert', '#status'].map((id) => [id, new Node_(id)]));
+  page = Object.fromEntries(['#ci-card', '#ci-sw', '#ci-sw-t', '#ci-text', '#ci-note', '#ci-ot', '#ci-loc', '#h-ci', '#alert', '#status'].map((id) => [id, new Node_(id)]));
   const listeners = [];
   globalThis.document = { visibilityState: 'visible', activeElement: null, querySelector: (s) => page[s], addEventListener: (t, f) => t === 'visibilitychange' && listeners.push(f), fire: () => listeners.forEach((f) => f()) };
   calls = [];
+  argsSeen = [];
   confirms = [];
   globalThis.confirm = (m) => (confirms.push(m), answerYes);
   answerYes = true;
@@ -48,6 +49,7 @@ beforeEach(() => {
     state: STATE,
     rpc: async (name, args) => {
       calls.push(name);
+      argsSeen.push([name, args]);
       if (name === 'get_checkins') return structuredClone(server.rows);
       if (server.fail?.[name]) throw Object.assign(new Error(name), { code: server.fail[name] });
       return structuredClone(server.reply[name]);
@@ -280,7 +282,7 @@ test('K-19 turning the switch OFF asks first; Cancel does nothing and it stays O
   answerYes = false;
   sw().click();
   await flush();
-  assert.deepEqual(confirms, ["Check out now? You can't check in again today."]);
+  assert.deepEqual(confirms, ['Check out now?']);
   assert.ok(!calls.includes('check_out'));
   assert.deepEqual(state(), ['true', null, 'ON']);
   assert.equal(page['#alert'].textContent, '');
@@ -316,14 +318,17 @@ test('K-21 checking in shows "Checking in…" and flips only after success', asy
   assert.match(page['#ci-text'].textContent, /^Checked in at /);
 });
 
-test('K-22 done: switch OFF and disabled; status says done with the time and hours; clicks do nothing', async () => {
+test('K-22 switched OFF: the switch stays enabled, status says the time and hours so far, a tap switches ON again (no question)', async () => {
   await card({ rows: [row({ check_out: `${T}T12:30:00Z` })] });
-  assert.deepEqual(state(), ['false', 'true', 'OFF']);
-  assert.equal(page['#ci-text'].textContent, 'Done for today. Checked out at 6:00 PM. Worked 9 h 00 min.');
+  assert.deepEqual(state(), ['false', null, 'OFF']);
+  assert.equal(page['#ci-text'].textContent, 'Switched OFF at 6:00 PM. Worked 9 h 00 min so far today.');
+  assert.match(page['#ci-note'].textContent, /Switch ON again/);
+  server.reply.check_in = row({ away_secs: 600 });
   sw().click();
   await flush();
-  assert.deepEqual(confirms, []);
-  assert.ok(!calls.includes('check_in'));
+  assert.deepEqual(confirms, [], 'ON needs no question');
+  assert.ok(calls.includes('check_in'));
+  assert.equal(page['#ci-sw'].getAttribute('aria-checked'), 'true');
 });
 
 test('K-25 a refused check-in leaves the switch OFF with aria-checked="false" and the message shown', async () => {
@@ -351,7 +356,7 @@ test('K-27 an automatic check-out shows the switch OFF with the reason', async (
   withPosition(t);
   server.reply.ping_location = row({ check_out: `${T}T08:40:00Z`, auto_out: true });
   await card({ rows: [row()] });
-  assert.deepEqual(state(), ['false', 'true', 'OFF']);
+  assert.deepEqual(state(), ['false', null, 'OFF']);
   assert.equal(page['#ci-loc'].textContent, 'You left the zone at 2:10 PM and were checked out.');
 });
 
@@ -440,4 +445,67 @@ test('K-31 the status line after check-in has no "(late)" on a Sunday or company
     await flush();
     assert.equal(/\(late\)/.test(page['#status'].textContent), late, iso);
   }
+});
+
+// ---- check-in v2: ON again, after 6:30 PM, the Overtime label, the position with the OFF ----
+const clockAt = (hhmmZ) => mock.timers.setTime(Date.parse(`${T}T${hhmmZ}:00Z`)); // 13:30Z is 7:00 PM in India
+
+test('K-32 hours so far count the time switched OFF: away_secs comes off', async () => {
+  await card({ rows: [row({ check_out: `${T}T12:30:00Z`, away_secs: 3600 })] });
+  assert.equal(page['#ci-text'].textContent, 'Switched OFF at 6:00 PM. Worked 8 h 00 min so far today.');
+  assert.match(page['#ci-note'].textContent, /Switched off 1 h 00 min\./);
+});
+
+test('K-33 after 6:30 PM a labourer can switch ON, and the Overtime label shows while ON', async () => {
+  clockAt('13:30');
+  await card({ rows: [row({ check_out: `${T}T12:00:00Z` })] });
+  assert.equal(page['#ci-ot'].hidden, true, 'OFF: no label');
+  assert.deepEqual(state(), ['false', null, 'OFF']);
+  server.reply.check_in = row({ check_out: null, away_secs: 5400 });
+  sw().click();
+  await flush();
+  assert.equal(page['#ci-sw'].getAttribute('aria-checked'), 'true');
+  assert.equal(page['#ci-ot'].hidden, false, 'ON after 6:30 PM: Overtime');
+});
+
+test('K-34 before 6:30 PM there is no Overtime label', async () => {
+  clockAt('12:59'); // 6:29 PM
+  await card({ rows: [row()] });
+  assert.equal(page['#ci-ot'].hidden, true);
+});
+
+test('K-35 after 6:30 PM admin staff cannot switch ON: greyed out with "Check-in is not allowed for you.", first ON or again', async () => {
+  clockAt('13:30');
+  STATE.me = { id: 'u1', worker_type: 'staff' };
+  for (const rows of [[], [row({ check_out: `${T}T12:30:00Z` })]]) {
+    await card({ rows });
+    assert.equal(page['#ci-sw'].getAttribute('aria-disabled'), 'true');
+    assert.match(page['#ci-note'].textContent, /Check-in is not allowed for you\./);
+    sw().click();
+    await flush();
+    assert.ok(!calls.includes('check_in'));
+  }
+});
+
+test('K-36 the OFF sends the position when there is one, null when there is none; it never waits more than 2 s', async (t) => {
+  withPosition(t);
+  server.reply.check_out = row({ check_out: `${T}T12:30:00Z` });
+  await card({ rows: [row()] });
+  sw().click();
+  await flush();
+  assert.deepEqual(argsSeen.find(([n_]) => n_ === 'check_out')[1], { p_lat: 12.9, p_lng: 77.5, p_accuracy: 20 });
+});
+
+test('K-37 a position that never comes does not block the OFF', async (t) => {
+  Object.defineProperty(globalThis, 'navigator', { value: { geolocation: { getCurrentPosition: () => {} } }, configurable: true }); // never answers
+  t.after(() => delete globalThis.navigator);
+  server.reply.check_out = row({ check_out: `${T}T12:30:00Z` });
+  await card({ rows: [row()] });
+  sw().click();
+  await flush();
+  assert.ok(!calls.includes('check_out'), 'still waiting for the position');
+  mock.timers.tick(2000);
+  await flush();
+  assert.ok(calls.includes('check_out'), 'sent after 2 s without it');
+  assert.deepEqual(argsSeen.find(([n_]) => n_ === 'check_out')[1], { p_lat: null, p_lng: null, p_accuracy: null });
 });

@@ -37,7 +37,7 @@ const flush = () => new Promise((r) => setImmediate(r));
 const created = (k) => `${day(-1)}T0${k}:00:00Z`;
 
 beforeEach(() => {
-  const ids = ['#od-form', '#od-for-wrap', '#od-for', '#od-date', '#od-place', '#od-reason', '#ot-form', '#ot-date', '#ot-from', '#ot-to', '#ot-note', '#pm-form', '#pm-date', '#pm-from', '#pm-to', '#pm-reason', '#pm-count', '#pm-warn', '#more-table tbody', '#ask-note', '#alert', '#status'];
+  const ids = ['#od-form', '#od-for-wrap', '#od-for', '#od-date', '#od-place', '#od-reason', '#ot-form', '#ot-for', '#ot-date', '#ot-from', '#ot-to', '#ot-note', '#pm-form', '#pm-date', '#pm-from', '#pm-to', '#pm-reason', '#pm-count', '#pm-warn', '#more-table tbody', '#ask-note', '#alert', '#status'];
   page = Object.fromEntries(ids.map((s) => [s, new N()]));
   globalThis.document = { activeElement: null, querySelector: (s) => page[s], createElement: (t) => new N(t) };
   STATE.me = { id: 'me', role: 'employee' };
@@ -105,7 +105,9 @@ test('AM-03 a bad form sends nothing and says what to fix (OD without a place, o
   Object.assign(page['#od-date'], { value: workday(1, 1) }); Object.assign(page['#od-place'], { value: '' }); Object.assign(page['#od-reason'], { value: 'x' });
   await send('#od-form');
   assert.match(page['#alert'].textContent, /place/i);
-  Object.assign(page['#ot-date'], { value: day(-1) }); Object.assign(page['#ot-from'], { value: '20:00' }); Object.assign(page['#ot-to'], { value: '18:00' }); Object.assign(page['#ot-note'], { value: 'x' });
+  await send('#ot-form');
+  assert.match(page['#alert'].textContent, /Pick the labourer/);
+  Object.assign(page['#ot-for'], { value: 'l1' }); Object.assign(page['#ot-date'], { value: day(-1) }); Object.assign(page['#ot-from'], { value: '20:00' }); Object.assign(page['#ot-to'], { value: '18:00' }); Object.assign(page['#ot-note'], { value: 'x' });
   await send('#ot-form');
   assert.match(page['#alert'].textContent, /after From/);
   const d = workday(1, 1);
@@ -117,9 +119,12 @@ test('AM-03 a bad form sends nothing and says what to fix (OD without a place, o
 
 test('AM-04 overtime and permission send their own RPC with the HH:MM times and trimmed text', async () => {
   await open();
-  Object.assign(page['#ot-date'], { value: day(-1) }); Object.assign(page['#ot-from'], { value: '18:30' }); Object.assign(page['#ot-to'], { value: '20:00' }); Object.assign(page['#ot-note'], { value: ' Slab casting ' });
+  STATE.me = { id: 'me', role: 'hr' };
+  STATE.profiles = [{ id: 'l1', full_name: 'Lal Labour', worker_type: 'labour', active: true }];
+  await open();
+  Object.assign(page['#ot-for'], { value: 'l1' }); Object.assign(page['#ot-date'], { value: day(-1) }); Object.assign(page['#ot-from'], { value: '18:30' }); Object.assign(page['#ot-to'], { value: '20:00' }); Object.assign(page['#ot-note'], { value: ' Slab casting ' });
   await send('#ot-form');
-  assert.deepEqual(calls('request_overtime')[0][1], { p: { att_date: day(-1), from: '18:30', to: '20:00', note: 'Slab casting' } });
+  assert.deepEqual(calls('request_overtime')[0][1], { p: { employee_id: 'l1', att_date: day(-1), from: '18:30', to: '20:00', note: 'Slab casting' } });
   const d = workday(1, 1);
   Object.assign(page['#pm-date'], { value: d }); Object.assign(page['#pm-from'], { value: '10:00' }); Object.assign(page['#pm-to'], { value: '11:30' }); Object.assign(page['#pm-reason'], { value: ' Bank ' });
   await send('#pm-form');
@@ -178,8 +183,8 @@ test('AM-08 the permission form refuses a Sunday and a company holiday before se
   assert.match(page['#alert'].textContent, /Sunday or a company holiday/);
 });
 
-test('AM-09 the overtime form is shown to labourers only (the server refuses staff, supervisors and HR with forbidden)', async () => {
-  for (const [role, type, shown] of [['employee', 'staff', false], ['supervisor', 'staff', false], ['hr', 'staff', false], ['employee', 'labour', true]]) {
+test('AM-09 the overtime form is for HR only: the switch makes overtime, labourers, supervisors and staff have no typed form', async () => {
+  for (const [role, type, shown] of [['employee', 'staff', false], ['supervisor', 'staff', false], ['employee', 'labour', false], ['hr', 'staff', true]]) {
     STATE.me = { id: 'me', role, worker_type: type };
     await open();
     assert.equal(page['#ot-form'].hidden, !shown, `${role} ${type}`);

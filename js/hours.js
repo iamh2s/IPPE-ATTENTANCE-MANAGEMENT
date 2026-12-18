@@ -17,6 +17,7 @@ export const ruleOn = (day) => {
   return hit;
 };
 
+export const EVENING_MIN = 18 * 60 + 30; // 6:30 PM: the evening auto switch-OFF, the start of overtime, and when check-in closes for everyone but labourers (R4)
 const IST_SECONDS = 330 * 60;
 const ms = (iso) => Date.parse(iso);
 
@@ -59,13 +60,19 @@ export const lateDays = (checkins, marks = []) => {
 /** Whole minutes of the lunch taken; 0 when there was none or it is still running. */
 export const lunchMinutes = (r) => (r?.lunch_start && r.lunch_end ? Math.floor((ms(r.lunch_end) - ms(r.lunch_start)) / 60000) : 0);
 
-/** Minutes worked: check-in to check-out minus the lunch taken. null until checked out. */
-// Rounded down once, on (total - lunch), so 7 h 59 min 30 s is 7 h 59 min.
+/** Whole minutes switched OFF between the first ON and the last OFF (away_secs); 0 on rows from before the one switch. */
+export const awayMinutes = (r) => Math.floor((r?.away_secs ?? 0) / 60);
+
+/** Minutes worked: first check-in to last check-out minus the time switched OFF (and a lunch, on old days). null until switched OFF. */
+// Rounded down once, on the whole sum, so 7 h 59 min 30 s is 7 h 59 min.
 export const netMinutes = (r) => {
   if (!(r?.check_in && r.check_out)) return null;
   const lunchMs = r.lunch_start && r.lunch_end ? ms(r.lunch_end) - ms(r.lunch_start) : 0;
-  return Math.max(0, Math.floor((ms(r.check_out) - ms(r.check_in) - lunchMs) / 60000));
+  return Math.max(0, Math.floor((ms(r.check_out) - ms(r.check_in) - lunchMs - (r.away_secs ?? 0) * 1000) / 60000));
 };
+
+/** India minutes since midnight now. */
+export const nowMin = (d = new Date()) => { const [h, m] = fmtTime(d.toISOString()).split(':'); return Number(h) * 60 + Number(m); };
 
 /** A day before `today` ('YYYY-MM-DD') with a check-in and no check-out: it counts no hours until a fix is approved. */
 export const isMissed = (r, today) => !!r && !r.check_out && r.att_date < today;
@@ -96,6 +103,7 @@ export function dayNotes(r, today) {
   if (net !== null) {
     if (isShort(net, r.att_date)) notes.push(`Short by ${fmtHours(ruleOn(r.att_date).fullMin - net)}`);
     if (overtimeMinutes(net, r)) notes.push(`Overtime ${fmtHours(overtimeMinutes(net, r))}`);
+    if (awayMinutes(r)) notes.push(`Switched off ${fmtHours(awayMinutes(r))}`);
     if (r.auto_out) notes.push('Auto check-out, no overtime');
   } else if (isMissed(r, today)) notes.push('Missed check-out');
   return notes;

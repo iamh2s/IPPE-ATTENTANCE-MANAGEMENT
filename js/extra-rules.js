@@ -1,7 +1,8 @@
 // Pure rules for the OD request (slice O), overtime entry (O) and permission (P) forms. The server checks everything again.
 import { HIDDEN } from './corrections.js';
 import { isOffDay } from './holidays-rules.js';
-import { hm12, fmtHours, showTime, netMinutes } from './hours.js';
+import { hm12, fmtHours, showTime, netMinutes, EVENING_MIN } from './hours.js';
+import { hoursText, timesText } from './overtime-rules.js';
 
 export const FREE_PERMISSIONS = 2; // free per calendar month; the 3rd and later cost half a day
 export const PERMISSION_MAX_MIN = 120;
@@ -36,7 +37,7 @@ export function odProblem({ date, place, reason, today, holidays = new Set() }) 
   return window7to90(date, today) || off || text('place', place, 100) || text('reason', reason, REASON_MAX);
 }
 
-const OT_START = 18 * 60 + 30; // the work day ends at 6:30 PM; request_overtime refuses an earlier start (overtime_outside)
+const OT_START = EVENING_MIN; // the work day ends at 6:30 PM; request_overtime refuses an earlier start (overtime_outside)
 
 export function overtimeProblem({ date, from, to, note, today, now }) {
   if (!real(date)) return 'Pick the day.';
@@ -71,12 +72,13 @@ export function permissionsInMonth(list, date) {
 export const odText = (r) => `On duty at ${r.place}`;
 /** What the approver checks an overtime request against: the day's check-in and check-out, read live by the server. */
 export function overtimeDayText(r) {
+  if (r.auto) return timesText(r); // made by the switch: first ON, last OFF, last seen inside
   if (!r.check_in) return 'No check-in on record for this day';
   if (!r.check_out) return `Checked in ${showTime(r.check_in)}, no check-out yet`;
   return `Checked in ${showTime(r.check_in)}, out ${showTime(r.check_out)}${r.auto_out ? ' (automatic)' : ''}`;
 }
 
-export const overtimeText = (r) => `Overtime ${hm12(r.from)} to ${hm12(r.to)} (${fmtHours(r.minutes)})`;
+export const overtimeText = (r) => (r.auto || r.hr_set ? `Overtime ${hoursText(r)}` : `Overtime ${hm12(r.from)} to ${hm12(r.to)} (${fmtHours(r.minutes)})`);
 export const permissionText = (r) => `Permission ${hm12(r.from)} to ${hm12(r.to)} (${fmtHours(r.minutes)})`;
 
 /** A holiday-work request (get_holiday_work_requests): the day's times in 12-hour form and the hours worked. The times are read live from the check-in. */
