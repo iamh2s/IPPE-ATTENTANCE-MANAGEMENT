@@ -12,7 +12,8 @@ test('late means the India clock minute is after 09:15, so 09:16:00 or later', (
   assert.equal(isLate('2026-12-16T03:46:00+00:00'), true);
   assert.equal(isLate('2026-12-16T09:16:00.123456+05:30'), true);
   assert.equal(isLate('2026-12-16T03:30:00Z'), false); // 9:00
-  assert.equal(isLate('2026-12-16T18:29:00Z'), true);  // 23:59
+  assert.equal(isLate('2026-12-16T12:59:00Z'), true);  // 18:29, the last minute before overtime
+  assert.equal(isLate('2026-12-16T18:29:00Z'), false); // 23:59: an ON from 18:30 is overtime, never late
 });
 
 test('times show in India time (the formatter pins Asia/Kolkata, whatever zone the device is set to)', () => {
@@ -159,4 +160,16 @@ test('H-22 6:30 PM is one constant, and nowMin reads the India clock', async () 
   const { EVENING_MIN, nowMin } = await import('../js/hours.js');
   assert.equal(EVENING_MIN, 1110);
   assert.equal(nowMin(new Date('2026-12-16T13:00:00Z')), 1110, '13:00 UTC is 6:30 PM in India');
+});
+
+test('H-23 an ON from 6:30 PM is overtime, never late; ON again later in the day is not "late" either', () => {
+  assert.equal(isLate(T('13:30')), false, '7:00 PM');
+  assert.equal(isLate(T('12:59')), true, '6:29 PM is still before overtime');
+  assert.equal(isLate(T('04:30')), true, '10:00 AM is still late');
+  const eve = { check_in: T('13:30'), on_at: T('13:30') };
+  assert.equal(actionText('check_in', eve), 'Overtime from 7:00 PM.');
+  assert.equal(actionText('check_in', eve, true), 'Checked in at 7:00 PM.', 'a Sunday or holiday has no overtime and no late');
+  assert.equal(actionText('check_in', { check_in: T('03:30'), on_at: T('03:30') }), 'Checked in at 9:00 AM.');
+  assert.equal(actionText('check_in', { check_in: T('04:30'), on_at: T('04:30') }), 'Checked in at 10:00 AM (late).');
+  assert.equal(actionText('check_in', { check_in: T('04:30'), on_at: T('08:30') }), 'Checked in at 2:00 PM.', 'ON again: this ON\'s time, no late');
 });

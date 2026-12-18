@@ -38,11 +38,12 @@ export const showTime = (iso) => hm12(fmtTime(iso));
 /** The India date ('YYYY-MM-DD') of a moment, whatever zone the device is set to. */
 export const indiaDate = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
 
-/** Late = the India clock minute shown is after start + grace of that day's rule (09:16:00 or later with the built-in rules). */
+/** Late = the India clock minute shown is after start + grace of that day's rule (09:16:00 or later with the built-in rules), and before 6:30 PM: an ON from 6:30 PM is overtime, never late. */
 export const isLate = (checkIn) => {
   const sec = (((ms(checkIn) / 1000 + IST_SECONDS) % 86400) + 86400) % 86400;
   const rule = ruleOn(indiaDate(ms(checkIn)));
-  return Math.floor(sec / 60) > rule.startMin + rule.graceMin;
+  const min = Math.floor(sec / 60);
+  return min > rule.startMin + rule.graceMin && min < EVENING_MIN;
 };
 
 /** The card's line about the hours of one India date, from that day's rule. */
@@ -112,6 +113,10 @@ export function dayNotes(r, today) {
 /** The message after an action succeeds, so a screen reader hears the result. r is the row the server returned. */
 export const actionText = (name, r, offDay = false) => // offDay: a Sunday or company holiday, when nothing is late
   ({
-    check_in: () => `Checked in at ${showTime(r.check_in)}${!offDay && isLate(r.check_in) ? ' (late)' : ''}.`,
+    check_in: () => {
+      const t = r.on_at ?? r.check_in; // the answer's on_at is this ON; check_in stays the day's first
+      if (!offDay && Number(fmtTime(t).slice(0, 2)) * 60 + Number(fmtTime(t).slice(3)) >= EVENING_MIN) return `Overtime from ${showTime(t)}.`;
+      return `Checked in at ${showTime(t)}${!offDay && t === r.check_in && isLate(r.check_in) ? ' (late)' : ''}.`;
+    },
     check_out: () => `Checked out at ${showTime(r.check_out)}. Worked ${fmtHours(netMinutes(r) ?? 0)}.`,
   })[name]();
