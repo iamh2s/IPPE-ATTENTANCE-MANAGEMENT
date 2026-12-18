@@ -827,8 +827,10 @@ begin
     user_id         = case when p ? 'email' and lower(btrim(p ->> 'email')) is distinct from email then null else user_id end
   where x.id = v_id
   returning to_jsonb(x) - 'user_id' - 'created_at' into v_new;
-  -- Another HR's profile is owner-managed (slice L): an HR could otherwise move its email to a Google account of their own.
-  if v_new is distinct from v_old and v_old ->> 'role' = 'hr' and v_id <> p_me.id and not p_me.is_owner then
+  -- HR profiles are owner-managed (slice L): an HR could otherwise move an email to a Google account of their own. On their own
+  -- row an HR who is not an owner changes only full_name and phone (security review of update #2).
+  if v_new is distinct from v_old and v_old ->> 'role' = 'hr' and not p_me.is_owner
+     and (v_id <> p_me.id or v_new - 'full_name' - 'phone' is distinct from v_old - 'full_name' - 'phone') then
     raise exception 'owner_only';
   end if;
   if v_new is distinct from v_old then

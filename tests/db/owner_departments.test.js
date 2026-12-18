@@ -77,6 +77,20 @@ describe('owner-managed HR accounts', { skip: SKIP }, () => {
     assert.equal((await w.db.rpc(w.hr, 'upsert_employee', { p: { id: w.e4.id, phone: '9000000003' } })).phone, '9000000003');
   });
 
+  test('on their own row an HR who is not an owner changes only full_name and phone; anything else is owner_only and changes nothing', async (t) => {
+    const w = await world(t);
+    const row = () => w.db.sql(`select * from public.profiles where id = $1`, [w.hr2.id]);
+    const before = await row();
+    for (const p of [{ email: 'other.account@example.com' }, { wfh_eligible: true }, { worker_type: 'labour' }, { doj: '2020-01-01' },
+      { date_of_leaving: '2026-12-31' }, { emp_code: 'X9' }, { department: 'IT' }]) {
+      await rejectsWith(w.db.rpc(w.hr2, 'upsert_employee', { p: { id: w.hr2.id, ...p } }), 'owner_only');
+    }
+    assert.deepEqual(await row(), before);
+    const r = await w.db.rpc(w.hr2, 'upsert_employee', { p: { id: w.hr2.id, full_name: 'Hari H', phone: '9000000004' } });
+    assert.deepEqual([r.full_name, r.phone], ['Hari H', '9000000004']);
+    assert.equal((await w.db.rpc(w.hr, 'upsert_employee', { p: { id: w.hr.id, wfh_eligible: true } })).wfh_eligible, true, 'an owner edits their own row');
+  });
+
   test('set_owner: an owner adds and removes owners (active HR only); the last active owner stays; audited, no-ops are not', async (t) => {
     const w = await world(t);
     await owner(w, w.hr);
@@ -166,8 +180,10 @@ describe('departments', { skip: SKIP }, () => {
     await rejectsWith(up(w.e2, { department: 'Nowhere' }), 'unknown_department');
     const y = await save(w, w.hr, { name: 'Yard' });
     await up(w.e2, { department: 'Yard' });
+    const people = (await audits(w, 'profile_change')).length;
     await save(w, w.hr, { id: y.id, name: 'Stores' });
     assert.equal((await prof(w, w.e2)).department, 'Stores', 'the rename carried through');
+    assert.equal((await audits(w, 'profile_change')).length, people, 'a rename writes one department_change row, no profile_change rows');
     await save(w, w.hr, { id: y.id, active: false });
     assert.equal((await up(w.e2, { department: 'Stores', phone: '9333333333' })).phone, '9333333333', 'unchanged department passes');
     await rejectsWith(up(w.e1, { department: 'Stores' }), 'unknown_department');
