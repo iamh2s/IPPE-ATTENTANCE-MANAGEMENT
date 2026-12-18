@@ -1,5 +1,6 @@
 // Mark attendance: one day, one row per employee. Supervisor: own team, only P, A and OD. HR: everyone, can clear a day.
 import { rpc, state } from './api.js';
+import { filterNames } from './departments-rules.js';
 import { $, el, run, say, fail, fill, off, on, stamp, today, addDays, isDate, fmtDate, weekday, family, FAMILIES } from './dom.js';
 import { isOffDay, holidayName } from './holidays-rules.js';
 import { markableCodes } from './mark-rules.js';
@@ -73,7 +74,7 @@ function build(date, recs) {
   const locked = !isHr() && sunday; // a supervisor may not change a Sunday or a company holiday (the server refuses it too)
   rows.clear();
 
-  const depts = [...new Set(team.map((p) => p.department).filter(Boolean))].sort();
+  const depts = filterNames(state.departments, team);
   fill($('#mark-dept'), [['', 'All departments'], ...depts.map((d) => [d, d])], $('#mark-dept').value);
 
   for (const p of team) {

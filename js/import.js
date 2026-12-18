@@ -25,7 +25,7 @@ function template() {
   const rows = [
     [text('IPPE people', 'title'), ...COLS.slice(1).map(() => text('', 'title'))],
     COLS.map((c) => text(c, 'head')),
-    ...state.profiles.map((p) => [p.emp_code, p.full_name, p.email, p.department, p.phone, p.doj, p.wfh_eligible ? 'yes' : 'no', p.worker_type === 'labour' ? 'Labour' : 'Staff'].map((v) => text(v))),
+    ...state.profiles.map((p) => [p.emp_code, p.full_name, p.email, p.department, p.phone, p.doj, p.wfh_eligible ? 'yes' : 'no', p.worker_type === 'labour' ? 'Labour' : 'Admin'].map((v) => text(v))),
   ];
   downloadXlsx(`people-${today()}.xlsx`, toXlsx({ rows, styles: { title: { bold: true, size: 14 }, head: { bold: true, fill: 'E6EAF0' }, cell: {} }, widths: [14, 28, 34, 20, 16, 14, 8, 12], freeze: [0, 2], sheet: 'People' }));
 }
@@ -43,7 +43,7 @@ async function pick() {
     } catch (e) {
       return fail(e.importProblem ? e.message : 'This file could not be read. Save it as an Excel Workbook (.xlsx) and try again.');
     }
-    result = checkImport({ rows, people: state.profiles, today: today(), formulas, date1904 });
+    result = checkImport({ rows, people: state.profiles, today: today(), formulas, date1904, departments: state.departments, owner: !!state.me.is_owner });
     if (result.problem) return fail(result.problem);
     draw();
   }, $('#sec-people'));

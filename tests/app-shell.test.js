@@ -5,14 +5,14 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { readdirSync, readFileSync } from 'node:fs';
 
-const SECTIONS = ['dashboard', 'my', 'mark', 'reports', 'people', 'codes', 'zones', 'requests', 'audit', 'workhours', 'payroll', 'late', 'holidays', 'balances', 'policies', 'history'];
+const SECTIONS = ['dashboard', 'my', 'mark', 'reports', 'people', 'departments', 'codes', 'zones', 'requests', 'audit', 'workhours', 'payroll', 'late', 'holidays', 'balances', 'policies', 'history'];
 register(
   'data:text/javascript,' +
     encodeURIComponent(`const SECTIONS = ${JSON.stringify(SECTIONS)};
     const mod = (src) => ({ url: 'data:text/javascript,' + encodeURIComponent(src), shortCircuit: true });
     export async function resolve(s, c, next) {
       if (c.parentURL?.includes('/js/app.js')) {
-        if (s === './api.js') return mod('export const configured = true, sb = { get auth() { return globalThis.__app.sb.auth; } }, state = globalThis.__appState, rpc = (...a) => globalThis.__app.rpc(...a), loadCodes = async () => {}, loadProfiles = async () => {}, loadWorkRules = async () => {}, loadHolidays = async () => {};');
+        if (s === './api.js') return mod('export const configured = true, sb = { get auth() { return globalThis.__app.sb.auth; } }, state = globalThis.__appState, rpc = (...a) => globalThis.__app.rpc(...a), loadCodes = async () => {}, loadProfiles = async () => {}, loadWorkRules = async () => {}, loadHolidays = async () => {}, loadDepartments = async () => {};');
         if (s === './session.js') return mod('export const clear = () => {}, start = () => {}, signedOut = async () => {}, takeWhy = () => ""; ');
         if (s === './gate.js') return mod('export const start = () => {}, verify = async () => {};');
         const name = s.replace('./', '').replace('.js', '');

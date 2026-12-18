@@ -1,6 +1,7 @@
 // Attendance history (slice Q, read-only): every day of one person, or of everyone the signed-in user may see, with the person's header,
 // a month-by-month summary, filters and exports. The server decides who is visible (get_history); the rules and sums are in history-rules.js.
 import { rpc, state } from './api.js';
+import { filterNames } from './departments-rules.js';
 import { $, el, fill, run, say, fail, emptyRow, onExport, download, downloadXlsx, stamp, today, addDays, fmtDate, chip, family, monthName, ROLES } from './dom.js';
 import { toCsv } from './report.js';
 import { toXlsx } from './xlsx.js';
@@ -36,7 +37,7 @@ export async function show() {
   const people = [...state.profiles].sort((a, b) => a.full_name.localeCompare(b.full_name));
   const keep = $('#hist-person').value;
   fill($('#hist-person'), [...(me.role === 'employee' ? [] : [['', 'Everyone I can see']]), ...people.map((p) => [p.id, `${p.full_name} (${p.emp_code ?? ''})`])], keep || (me.role === 'employee' ? me.id : ''));
-  fill($('#hist-dept'), [['', 'All departments'], ...[...new Set(people.map((p) => p.department).filter(Boolean))].sort().map((d) => [d, d])], $('#hist-dept').value);
+  fill($('#hist-dept'), [['', 'All departments'], ...filterNames(state.departments, people).map((d) => [d, d])], $('#hist-dept').value);
   fill($('#hist-status'), [['', 'All statuses'], ['-', 'No record ( - )'], ...state.codes.map((c) => [c.code, `${c.label} (${c.code})`])], $('#hist-status').value);
   $('#hist-note').textContent = `One person: any range, up to all time. Everyone: one month at a time on screen (${EVERYONE_DAYS} days), up to 12 months in a download.`;
   syncDates();
@@ -104,7 +105,7 @@ function header() {
   if (!p) return;
   $('#hist-name').textContent = p.full_name;
   const info = [
-    ['Employee code', p.emp_code], ['Department', p.department], ['Type of work', p.worker_type === 'labour' ? 'Labour' : 'Staff'], ['Role', ROLES[p.role]],
+    ['Employee code', p.emp_code], ['Department', p.department], ['Type of work', p.worker_type === 'labour' ? 'Labour' : 'Admin'], ['Role', ROLES[p.role]],
     ['Supervisor', p.supervisor_name], ['Date of joining', p.doj && fmtDate(p.doj)], ['Date of leaving', p.date_of_leaving && fmtDate(p.date_of_leaving)],
     ['Phone', p.phone], ['Working from home allowed', yes(p.wfh_eligible)], ['Active', yes(p.active)],
   ];
@@ -198,7 +199,7 @@ async function exportFile(kind) {
     const sumCols = ['Person', 'Month', 'Present', 'Leave', 'Absent', 'Permission', 'Late days', 'Hours worked', 'Days deducted'];
     const sumRows = [...data.sum.months, ...data.sum.totals].map((s) => [{ v: s.name, s: 'text' }, { v: s.ym === 'Total' ? 'Total' : monthName(s.ym), s: 'mid' }, ...[s.present, s.leave, s.absent, s.perm, s.late].map((v) => ({ v, s: 'mid' })), { v: decimal(s.minutes), s: 'num' }, { v: s.deducted, s: 'mid' }]);
     const peopleCols = ['Person', 'Code', 'Department', 'Type of work', 'Role', 'Supervisor', 'Date of joining', 'Date of leaving', 'Phone', 'Working from home', 'Active'];
-    const peopleRows = data.people.map((p) => [p.full_name, p.emp_code, p.department, p.worker_type === 'labour' ? 'Labour' : 'Staff', ROLES[p.role], p.supervisor_name, p.doj && fmtDate(p.doj), p.date_of_leaving && fmtDate(p.date_of_leaving), p.phone, yes(p.wfh_eligible), yes(p.active)].map((v) => ({ v: v ?? '', s: 'text' })));
+    const peopleRows = data.people.map((p) => [p.full_name, p.emp_code, p.department, p.worker_type === 'labour' ? 'Labour' : 'Admin', ROLES[p.role], p.supervisor_name, p.doj && fmtDate(p.doj), p.date_of_leaving && fmtDate(p.date_of_leaving), p.phone, yes(p.wfh_eligible), yes(p.active)].map((v) => ({ v: v ?? '', s: 'text' })));
     const head = (c) => c.map((v) => ({ v, s: 'head' }));
     const sheets = [
       { sheet: 'History', rows: [[{ v: `ATTENDANCE HISTORY - ${who.toUpperCase()} - ${fmtDate(data.from)} TO ${fmtDate(data.to)}`, s: 'title' }], head(cols), ...body], widths: [24, 10, 14, 7, 9, 12, 12, 12, 12, 12, 10, 12, 22, 28, 9, 18], freeze: [1, 2] },

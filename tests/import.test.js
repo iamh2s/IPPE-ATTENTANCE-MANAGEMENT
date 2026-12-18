@@ -148,10 +148,43 @@ test('IM-21 a blank cell, or no such column, sends a blank: an existing person i
 test('IM-22 the preview shows a worker type change, and a wrong word is an error naming it', () => {
   const it = typed(['1001', 'Asha Rao', 'asha@gmail.com', 'Stores', '9840012345', '2020-04-03', 'no', 'Labour'], [person({ worker_type: 'staff' })]);
   assert.equal(it.status, 'changed');
-  assert.deepEqual(it.changes, [{ field: 'Worker type', from: 'Staff', to: 'Labour' }]);
+  assert.deepEqual(it.changes, [{ field: 'Worker type', from: 'Admin', to: 'Labour' }]);
   const bad = typed(['1', 'A B', 'a@gmail.com', '', '', '', '', 'contract']);
   assert.equal(bad.status, 'error');
-  assert.match(bad.errors[0], /worker type "contract" should be Staff or Labour/);
+  assert.match(bad.errors[0], /worker type "contract" should be Admin or Labour/);
   const same = typed(['1001', 'Asha Rao', 'asha@gmail.com', 'Stores', '9840012345', '2020-04-03', 'no', 'staff'], [person()]);
-  assert.equal(same.status, 'unchanged', 'a person with no stored type counts as Staff');
+  assert.equal(same.status, 'unchanged', 'a person with no stored type counts as Admin; the old word Staff is accepted');
+});
+
+// Update #2: departments from the list, Admin/Staff, and owner-managed HR rows
+const DEPTS = [{ id: 1, name: 'IT', active: true }, { id: 2, name: 'Logistics', active: true }, { id: 3, name: 'Old', active: false }];
+const withDepts = (cells, people = [], extra = {}) => checkImport({ rows: [HT, cells], people, today: TODAY, ...extra }).items[0];
+
+test('IM-30 a department must be on the list: unknown is a row error that says where to add it; the list\'s spelling is sent', () => {
+  const bad = withDepts(['9', 'A B', 'a@gmail.com', 'Stores', '', '', '', ''], [], { departments: DEPTS });
+  assert.equal(bad.status, 'error');
+  assert.match(bad.errors[0], /not on the list\. Add it on the Departments screen first/);
+  const ok = withDepts(['9', 'A B', 'a@gmail.com', 'logistics', '', '', '', ''], [], { departments: DEPTS });
+  assert.equal(ok.status, 'new');
+  assert.equal(ok.payload.department, 'Logistics');
+  assert.equal(withDepts(['9', 'A B', 'a@gmail.com', 'Old', '', '', '', ''], [], { departments: DEPTS }).status, 'error', 'a switched-off department cannot be picked');
+});
+
+test('IM-31 a person already in a switched-off department keeps it; without the list nothing is checked here', () => {
+  const stay = withDepts(['1001', 'Asha Rao', 'asha@gmail.com', 'Old', '9840012345', '2020-04-03', 'no', ''], [person({ department: 'Old' })], { departments: DEPTS });
+  assert.notEqual(stay.status, 'error');
+  assert.equal(withDepts(['9', 'A B', 'a@gmail.com', 'Stores', '', '', '', '']).status, 'new');
+});
+
+test('IM-32 the worker type column takes Admin and the old Staff, both stored as staff', () => {
+  for (const w of ['Admin', 'admin', 'Staff']) assert.equal(withDepts(['9', 'A B', 'a@gmail.com', '', '', '', '', w]).payload.worker_type, 'staff');
+});
+
+test('IM-33 HR who is not an owner cannot change an HR person by import; an unchanged HR row passes', () => {
+  const hr = person({ role: 'hr' });
+  const changed = withDepts(['1001', 'Asha Rao', 'asha@gmail.com', 'Stores', '9840012345', '2020-04-03', 'no', 'Labour'], [hr], { owner: false });
+  assert.equal(changed.status, 'error');
+  assert.match(changed.errors[0], /Only an owner can change an HR account/);
+  assert.equal(withDepts(['1001', 'Asha Rao', 'asha@gmail.com', 'Stores', '9840012345', '2020-04-03', 'no', ''], [hr], { owner: false }).status, 'unchanged');
+  assert.equal(withDepts(['1001', 'Asha Rao', 'asha@gmail.com', 'Stores', '9840012345', '2020-04-03', 'no', 'Labour'], [hr], { owner: true }).status, 'changed');
 });

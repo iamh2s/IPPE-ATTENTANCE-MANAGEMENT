@@ -2,6 +2,7 @@
 // Pure: no DOM, no network. rows are text cells (from xlsx-read.js or parseCsv); people is state.profiles.
 import { serialToDate } from './xlsx-read.js';
 import { HIDDEN } from './corrections.js';
+import { canonical } from './departments-rules.js';
 
 export const MAX_ROWS = 1000;
 const FIELDS = {
@@ -16,7 +17,7 @@ const FIELDS = {
 };
 const IN_PEOPLE = ['role', 'supervisor', 'active', 'team']; // never changed by an import
 const LABEL = { emp_code: 'Employee code', full_name: 'Name', email: 'Email', department: 'Department', phone: 'Phone', doj: 'Date of joining', wfh_eligible: 'Work from home', worker_type: 'Worker type' };
-const NAME = { staff: 'Staff', labour: 'Labour' };
+const NAME = { staff: 'Admin', labour: 'Labour' }; // 'Admin' is how 'staff' is shown; the file may say either
 const norm = (h) => String(h).toLowerCase().replace(/[^a-z0-9]/g, '');
 
 const dayOk = (y, m, d) => {
@@ -56,11 +57,13 @@ export function parseCsv(text) {
 }
 
 /**
+ * departments: the list ([{ name, active }]) a department must be on, or null when it could not be read (the server still checks);
+ * owner: false when HR is not an owner, so a change to an HR person is refused here (the server refuses it too).
  * Returns { problem } when the file cannot be read as a people list, else
  * { items: [{ row, status: 'new'|'changed'|'unchanged'|'error', errors, changes: [{field, from, to}], notes, payload, cells }],
  *   counts, ignored, inPeople, payload (new and changed rows only), canSave }.
  */
-export function checkImport({ rows, people, today, formulas = [], date1904 = false }) {
+export function checkImport({ rows, people, today, formulas = [], date1904 = false, departments = null, owner = true }) {
   let head = -1;
   let col = {};
   for (let y = 0; y < Math.min(rows.length, 10) && head < 0; y++) {
@@ -135,11 +138,16 @@ export function checkImport({ rows, people, today, formulas = [], date1904 = fal
       else if (/^(no|n|false|0)$/i.test(wfhRaw)) wfh = false;
       else errors.push(`The WFH cell "${wfhRaw.slice(0, 20)}" should be yes or no.`);
     }
-    let type = ''; // blank keeps an existing person's type; a new person becomes Staff on the server
+    let type = ''; // blank keeps an existing person's type; a new person becomes Admin ('staff') on the server
     if (typeRaw) {
-      if (/^staff$/i.test(typeRaw)) type = 'staff';
+      if (/^(admin|staff)$/i.test(typeRaw)) type = 'staff';
       else if (/^(labou?r)$/i.test(typeRaw)) type = 'labour';
-      else errors.push(`The worker type "${typeRaw.slice(0, 20)}" should be Staff or Labour.`);
+      else errors.push(`The worker type "${typeRaw.slice(0, 20)}" should be Admin or Labour.`);
+    }
+    let deptName = dept; // the list's own spelling
+    if (dept && departments && !errors.length) {
+      deptName = canonical(departments, dept, byCode.get(code.toLowerCase())?.department ?? '');
+      if (deptName === null) { errors.push(`The department "${dept.slice(0, 40)}" is not on the list. Add it on the Departments screen first.`); deptName = dept; }
     }
     const dupCode = seenCode.get(code.toLowerCase()), dupEmail = seenEmail.get(email);
     if (code) seenCode.set(code.toLowerCase(), [...(dupCode ?? []), y]);
@@ -152,11 +160,12 @@ export function checkImport({ rows, people, today, formulas = [], date1904 = fal
 
     const diff = (key, from, to) => { if (to !== '' && to !== null && String(from ?? '') !== String(to)) changes.push({ field: LABEL[key], from: from === false ? 'No' : from === true ? 'Yes' : String(from ?? ''), to: to === false ? 'No' : to === true ? 'Yes' : String(to) }); };
     if (existing && !errors.length) {
-      diff('full_name', existing.full_name, name); diff('department', existing.department, dept); diff('phone', existing.phone, phone);
+      diff('full_name', existing.full_name, name); diff('department', existing.department, deptName); diff('phone', existing.phone, phone);
       diff('doj', existing.doj, doj); diff('wfh_eligible', existing.wfh_eligible, wfh);
       diff('worker_type', NAME[existing.worker_type ?? 'staff'], NAME[type] ?? '');
     }
-    const payload = { row: y + 1, emp_code: code, full_name: name, email, department: dept, phone, doj, wfh_eligible: wfh, worker_type: type };
+    if (existing && !owner && existing.role === 'hr' && changes.length) errors.push('Only an owner can change an HR account.');
+    const payload = { row: y + 1, emp_code: code, full_name: name, email, department: deptName, phone, doj, wfh_eligible: wfh, worker_type: type };
     return { row: y + 1, code, name, email, errors, notes, changes, payload, existing: !!existing, status: errors.length ? 'error' : existing ? (changes.length ? 'changed' : 'unchanged') : 'new' };
   });
 

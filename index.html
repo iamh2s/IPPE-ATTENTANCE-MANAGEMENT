@@ -35,6 +35,7 @@
       <p class="nav-h" id="nav-h-general">General</p>
       <ul aria-labelledby="nav-h-general">
         <li><a id="nav-people" href="#people">People</a></li>
+        <li><a id="nav-departments" href="#departments">Departments</a></li>
         <li><a id="nav-codes" href="#codes">Status codes</a></li>
         <li><a id="nav-workhours" href="#workhours">Work hours</a></li>
         <li><a id="nav-requests" href="#requests">Requests</a></li>
@@ -357,18 +358,17 @@
         <label class="field"><span>Full name</span><input id="ppl-name" type="text" required maxlength="100"></label>
         <label class="field"><span>Google email</span><input id="ppl-email" type="email" required maxlength="254"></label>
         <label class="field"><span>Employee code</span><input id="ppl-code" type="text" required maxlength="20"></label>
-        <label class="field"><span>Department</span><input id="ppl-dept" type="text" maxlength="100" list="dept-list"></label>
+        <label class="field"><span>Department</span><select id="ppl-dept"></select></label>
         <label class="field"><span>Date of joining</span><input id="ppl-doj" type="date"></label>
         <label class="field"><span>Date of leaving (leave empty while they work here)</span><input id="ppl-dol" type="date"></label>
         <label class="field"><span>Phone</span><input id="ppl-phone" type="tel" maxlength="20" pattern="[0-9+\(\) \-]{5,20}" autocomplete="off"></label>
-        <label class="field"><span>Type of work</span><select id="ppl-worker"><option value="staff">Staff</option><option value="labour">Labour</option></select></label>
+        <label class="field"><span>Type of work</span><select id="ppl-worker"><option value="staff">Admin</option><option value="labour">Labour</option></select></label>
         <label class="field"><span>Role</span>
           <select id="ppl-role"><option value="employee">Employee</option><option value="supervisor">Supervisor</option><option value="hr">HR</option></select>
         </label>
         <label class="field"><span>Supervisor (marks this person)</span><select id="ppl-sup"></select></label>
       </div>
       <label class="check"><input id="ppl-wfh" type="checkbox"> Work from home allowed</label>
-      <datalist id="dept-list"></datalist>
       <div class="actions">
         <button id="ppl-clear" type="button" class="btn">Clear</button>
         <button type="submit" class="btn primary">Save person</button>
@@ -380,7 +380,7 @@
     </div>
     <details id="imp" class="card no-print">
       <summary>Import people from Excel</summary>
-      <p class="note">Tip: press "Download current list", change it in Excel, and choose the file here. People are matched by employee code; a new code adds a person. The optional "worker type" column takes Staff or Labour; a blank cell keeps the current type and a new person becomes Staff. Roles, teams and who is active are set above, not here. Nothing is saved until you press Save.</p>
+      <p class="note">Tip: press "Download current list", change it in Excel, and choose the file here. People are matched by employee code; a new code adds a person. The optional "worker type" column takes Admin (or Staff) or Labour; a blank cell keeps the current type and a new person becomes Admin. Roles, teams and who is active are set above, not here. Nothing is saved until you press Save.</p>
       <div class="bar">
         <button id="imp-template" type="button" class="btn small">Download current list</button>
         <label class="field"><span>Excel (.xlsx) or CSV file</span><input id="imp-file" type="file" accept=".xlsx,.csv"></label>
@@ -411,6 +411,29 @@
   </section>
 
   <!-- Status codes: HR -->
+  <!-- Departments: HR and owners -->
+  <section id="sec-departments" hidden aria-labelledby="h-departments">
+    <h2 id="h-departments" tabindex="-1">Departments</h2>
+    <p class="note no-print">People can only be put in a department on this list. Renaming one renames it for everyone in it. A department is never deleted: switch it off and nobody new can be put in it.</p>
+    <form id="dep-form" class="card no-print" autocomplete="off">
+      <h3 id="dep-form-h">Add department</h3>
+      <div class="grid">
+        <label class="field"><span>Name</span><input id="dep-name" type="text" required maxlength="100"></label>
+      </div>
+      <div class="actions">
+        <button id="dep-clear" type="button" class="btn">Clear</button>
+        <button type="submit" class="btn primary">Save department</button>
+      </div>
+    </form>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Departments table">
+      <table id="dep-table">
+        <caption>Departments</caption>
+        <thead><tr><th scope="col">Name</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
   <section id="sec-codes" hidden aria-labelledby="h-codes">
     <h2 id="h-codes" tabindex="-1">Status codes</h2>
     <form id="code-form" class="card no-print" autocomplete="off">
@@ -598,7 +621,7 @@
         <label class="field"><span>Person</span><select id="hist-person"></select></label>
         <label class="field"><span>Search name or code</span><input id="hist-q" type="search"></label>
         <label class="field"><span>Department</span><select id="hist-dept"></select></label>
-        <label class="field"><span>Type of work</span><select id="hist-worker"><option value="">All</option><option value="staff">Staff</option><option value="labour">Labour</option></select></label>
+        <label class="field"><span>Type of work</span><select id="hist-worker"><option value="">All</option><option value="staff">Admin</option><option value="labour">Labour</option></select></label>
         <label class="field"><span>Status</span><select id="hist-status"></select></label>
         <label class="field"><span>Range</span><select id="hist-range"><option value="month">This month</option><option value="last">Last month</option><option value="year">This year</option><option value="all">All time</option><option value="custom">Choose dates</option></select></label>
         <label class="field"><span>From</span><input id="hist-from" type="date"></label>

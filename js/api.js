@@ -13,7 +13,7 @@ export const sb = configured
 
 // Shared, read-mostly data: the signed-in profile, every status code (inactive ones too, old rows still use them) and visible profiles.
 // holidays: a Set of 'YYYY-MM-DD' (a year back to a year ahead); holidayNames: the same dates with their names.
-export const state = { me: null, codes: [], codeOf: new Map(), profiles: [], byId: new Map(), rules: [], holidays: new Set(), holidayNames: new Map() };
+export const state = { me: null, codes: [], codeOf: new Map(), profiles: [], byId: new Map(), rules: [], holidays: new Set(), holidayNames: new Map(), departments: null };
 
 // supabase-js reports failures as { error }. The RPC's exception text ('forbidden', ...) becomes .code for errorText().
 const unwrap = ({ data, error }) => {
@@ -30,9 +30,17 @@ export async function loadCodes() {
 
 export async function loadProfiles() {
   state.profiles = unwrap(
-    await sb.from('profiles').select('id,email,full_name,emp_code,department,doj,date_of_leaving,phone,role,worker_type,supervisor_id,wfh_eligible,active').order('full_name'),
+    await sb.from('profiles').select('id,email,full_name,emp_code,department,doj,date_of_leaving,phone,role,worker_type,supervisor_id,wfh_eligible,active,is_owner').order('full_name'),
   );
   state.byId = new Map(state.profiles.map((p) => [p.id, p]));
+}
+
+// The department list ({ id, name, active }), read when a screen needs it; skipped when read in the last minute, unless force.
+let departmentsAt = 0;
+export async function loadDepartments(force = false) {
+  if (!force && state.departments && Date.now() - departmentsAt < 60_000) return;
+  state.departments = await rpc('get_departments');
+  departmentsAt = Date.now();
 }
 
 // Holidays from a year back to a year ahead (get_holidays reads at most 366 days at a time). Skipped when read in the last minute, unless force.

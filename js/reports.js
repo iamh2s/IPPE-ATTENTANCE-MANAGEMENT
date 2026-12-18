@@ -1,5 +1,6 @@
 // Reports (HR): one row per employee for a month, a column per status code, present total, all-time comp-off balance.
 import { rpc, state } from './api.js';
+import { filterNames } from './departments-rules.js';
 import { $, el, chip, emptyRow, run, say, fail, fill, onExport, download, downloadXlsx, stamp, today, monthRange, monthName, isMonth } from './dom.js';
 import { summarizeMonth, toCsv } from './report.js';
 import { buildGrid, gridXlsx, workTotals } from './grid.js';
@@ -36,7 +37,7 @@ export async function show() {
   const checks = new Map();
   for (const c of res[2]) checks.set(c.employee_id, [...(checks.get(c.employee_id) ?? []), c]);
   data = { ym, byEmp, checks, used: new Set(res[0].map((r) => r.status)), comp: new Map(res[1].map((c) => [c.employee_id, c])) };
-  const depts = [...new Set(state.profiles.map((p) => p.department).filter(Boolean))].sort();
+  const depts = filterNames(state.departments, state.profiles);
   fill($('#rep-dept'), [['', 'All departments'], ...depts.map((d) => [d, d])], $('#rep-dept').value);
   fillEmployees();
   render();

@@ -5,6 +5,7 @@ import { toCsv } from './report.js';
 import { tenureBadge } from './tenure.js';
 import { leavingProblem } from './tenure-rules.js';
 import * as importer from './import.js';
+import { pickerItems } from './departments-rules.js';
 
 let editId = ''; // profile being edited; '' = adding
 let shown = [];
@@ -19,9 +20,17 @@ export function init() {
 
 export function show() {
   fillSupervisors('', '');
-  $('#dept-list').replaceChildren(...[...new Set(state.profiles.map((p) => p.department).filter(Boolean))].sort().map((d) => el('option', { value: d })));
+  fillDepartments('');
+  [...$('#ppl-role').options].find((o) => o.value === 'hr').disabled = !owner(); // only an owner makes HR (the server refuses anyone else)
   render();
 }
+
+const owner = () => !!state.me.is_owner;
+// An HR person (an owner too) is changed only by an owner; HR may still edit their own fields.
+const ownerOnly = (p) => p.role === 'hr' && !owner();
+
+// The active departments, and the person's current one even if it was switched off, so saving never drops it silently.
+const fillDepartments = (current) => fill($('#ppl-dept'), pickerItems(state.departments ?? [], current), current);
 
 // Offer active supervisors; keep the person's current one selectable even if it was deactivated, so saving never drops the link silently.
 function fillSupervisors(selfId, current) {
@@ -35,6 +44,8 @@ function reset() {
   editId = '';
   $('#ppl-form').reset();
   $('#ppl-form-h').textContent = 'Add person';
+  $('#ppl-role').disabled = false;
+  fillDepartments('');
   fillSupervisors('', '');
 }
 
@@ -44,11 +55,12 @@ function edit(p) {
   $('#ppl-name').value = p.full_name;
   $('#ppl-email').value = p.email;
   $('#ppl-code').value = p.emp_code;
-  $('#ppl-dept').value = p.department ?? '';
+  fillDepartments(p.department ?? '');
   $('#ppl-doj').value = p.doj ?? '';
   $('#ppl-dol').value = p.date_of_leaving ?? '';
   $('#ppl-phone').value = p.phone ?? '';
   $('#ppl-role').value = p.role;
+  $('#ppl-role').disabled = ownerOnly(p); // an HR person's own role is an owner's to change
   $('#ppl-worker').value = p.worker_type ?? 'staff';
   $('#ppl-wfh').checked = p.wfh_eligible;
   fillSupervisors(p.id, p.supervisor_id ?? '');
@@ -95,6 +107,16 @@ async function submit(ev) {
   }, $('#ppl-form'));
 }
 
+async function setOwner(p, flag) {
+  if (!confirm(flag ? `Make ${p.full_name} an owner? Owners can make and remove HR and owners.` : `Remove ${p.full_name} as an owner? They stay HR.`)) return;
+  await run(async () => {
+    await rpc('set_owner', { p_profile: p.id, p_owner: flag });
+    await loadProfiles();
+    render();
+    say(flag ? `${p.full_name} is now an owner.` : `${p.full_name} is no longer an owner.`);
+  }, $('#sec-people'));
+}
+
 async function toggle(p) {
   if (p.active && !confirm(`Deactivate ${p.full_name}? They lose access until restored.`)) return;
   await run(async () => {
@@ -124,8 +146,8 @@ function render() {
         el('td', {}, p.department ?? ''),
         el('td', {}, p.doj ? fmtDate(p.doj) : ''),
         el('td', {}, p.date_of_leaving ? fmtDate(p.date_of_leaving) : ''),
-        el('td', {}, ROLES[p.role]),
-        el('td', {}, p.worker_type === 'labour' ? 'Labour' : 'Staff'),
+        el('td', {}, ROLES[p.role], p.is_owner && [' ', el('span', { class: 'badge' }, 'Owner')]),
+        el('td', {}, p.worker_type === 'labour' ? 'Labour' : 'Admin'),
         el('td', {}, tenureBadge(p.doj, p.date_of_leaving) ?? el('span', { class: 'muted' }, 'No joining date')),
         el('td', {}, p.supervisor_id ? label(p.supervisor_id) : ''),
         el('td', {}, p.wfh_eligible ? 'Yes' : 'No'),
@@ -133,8 +155,11 @@ function render() {
         el(
           'td',
           { class: 'acts' },
-          el('button', { type: 'button', class: 'btn small', 'aria-label': `Edit ${p.full_name}`, onclick: () => edit(p) }, 'Edit'),
-          el('button', { type: 'button', class: 'btn small toggle', 'aria-label': `${p.active ? 'Deactivate' : 'Restore'} ${p.full_name}`, onclick: () => toggle(p) }, p.active ? 'Deactivate' : 'Restore'),
+          ...(ownerOnly(p) && p.id !== state.me.id ? [el('span', { class: 'muted' }, 'Only an owner can change this person.')] : [
+            el('button', { type: 'button', class: 'btn small', 'aria-label': `Edit ${p.full_name}`, onclick: () => edit(p) }, 'Edit'),
+            ...(ownerOnly(p) ? [] : [el('button', { type: 'button', class: 'btn small toggle', 'aria-label': `${p.active ? 'Deactivate' : 'Restore'} ${p.full_name}`, onclick: () => toggle(p) }, p.active ? 'Deactivate' : 'Restore')]),
+          ]),
+          ...(owner() && p.role === 'hr' && p.active ? [el('button', { type: 'button', class: 'btn small', 'aria-label': `${p.is_owner ? 'Remove owner from' : 'Make owner'} ${p.full_name}`, onclick: () => setOwner(p, !p.is_owner) }, p.is_owner ? 'Remove owner' : 'Make owner')] : []),
         ),
       ),
     ),
@@ -150,7 +175,7 @@ function exportCsv() {
     doj: p.doj ?? '',
     date_of_leaving: p.date_of_leaving ?? '',
     role: p.role,
-    worker_type: p.worker_type ?? 'staff',
+    worker_type: p.worker_type === 'labour' ? 'Labour' : 'Admin',
     supervisor: p.supervisor_id ? label(p.supervisor_id) : '',
     wfh_eligible: p.wfh_eligible ? 'yes' : 'no',
     active: p.active ? 'yes' : 'no',

@@ -1,5 +1,5 @@
 // Shell: Google sign-in, role gating, hash routing. Each section module exports init() (once) and show() (on every visit).
-import { configured, sb, state, rpc, loadCodes, loadProfiles, loadWorkRules, loadHolidays } from './api.js';
+import { configured, sb, state, rpc, loadCodes, loadProfiles, loadWorkRules, loadHolidays, loadDepartments } from './api.js';
 import { $, ROLES, clearMsg, fail, on, run, say, today, weekday, fmtDate, fmtTime } from './dom.js';
 import * as session from './session.js';
 import * as gate from './gate.js';
@@ -9,6 +9,7 @@ import * as mark from './mark.js';
 import * as reports from './reports.js';
 import * as people from './people.js';
 import * as codes from './codes.js';
+import * as departments from './departments.js';
 import * as zones from './zones.js';
 import * as requests from './requests.js';
 import * as audit from './audit.js';
@@ -29,6 +30,7 @@ const SECTIONS = {
   payroll: { title: 'Payroll summary', roles: ['hr'], mod: payroll },
   late: { title: 'Late and absent', roles: ['supervisor', 'hr'], mod: late },
   people: { title: 'People', roles: ['hr'], mod: people },
+  departments: { title: 'Departments', roles: ['hr'], mod: departments },
   codes: { title: 'Status codes', roles: ['hr'], mod: codes },
   workhours: { title: 'Work hours', roles: ['hr'], mod: workhours },
   requests: { title: 'Requests', roles: ['supervisor', 'hr'], mod: requests },
@@ -40,6 +42,7 @@ const SECTIONS = {
   audit: { title: 'Audit log', roles: ['hr'], mod: audit },
 };
 const IDS = Object.keys(SECTIONS);
+const DEPT_FILTERS = ['people', 'mark', 'reports', 'history']; // screens with a department picker or filter
 let allowed = [];
 let jumpTo = '';
 
@@ -156,10 +159,10 @@ function start() {
   const { me } = state;
   $('#who-name').textContent = me.full_name;
   $('#who-init').textContent = [...me.full_name.trim()][0]?.toUpperCase() ?? '';
-  $('#who-role').textContent = ROLES[me.role];
+  $('#who-role').textContent = me.is_owner ? 'Owner' : ROLES[me.role]; // an owner is an HR account with a protected flag
   allowed = IDS.filter((id) => SECTIONS[id].roles.includes(me.role));
   for (const id of IDS) $(`#nav-${id}`).parentElement.hidden = !allowed.includes(id);
-  $('#nav-general').hidden = $('#nav-more').hidden = !['people', 'codes', 'workhours', 'requests', 'balances', 'zones', 'audit'].some((id) => allowed.includes(id));
+  $('#nav-general').hidden = $('#nav-more').hidden = !['people', 'departments', 'codes', 'workhours', 'requests', 'balances', 'zones', 'audit'].some((id) => allowed.includes(id));
   $('#swirl-date').textContent = `${weekday(today())}, ${fmtDate(today())}`;
   for (const id of allowed) SECTIONS[id].mod.init();
   screen('app');
@@ -187,7 +190,7 @@ async function route(focusHeading) {
   if (jump) $(`#${jump}`).focus();
   else if (focusHeading) $(`#h-${id}`).focus();
   // Roster and codes are re-read on every visit so a long-open tab never shows a stale team.
-  const fresh = await run(() => Promise.all([loadCodes(), loadProfiles(), loadWorkRules(), loadHolidays()]).then(() => true), $('#main'));
+  const fresh = await run(() => Promise.all([loadCodes(), loadProfiles(), loadWorkRules(), loadHolidays(), ...(DEPT_FILTERS.includes(id) && state.me.role !== 'employee' ? [loadDepartments()] : [])]).then(() => true), $('#main'));
   if (fresh) await Promise.resolve(SECTIONS[id].mod.show()).catch(fail);
 }
 
