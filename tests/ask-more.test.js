@@ -190,3 +190,13 @@ test('AM-09 the overtime form is for HR only: the switch makes overtime, laboure
     assert.equal(page['#ot-form'].hidden, !shown, `${role} ${type}`);
   }
 });
+
+test('AM-10 a waiting overtime entry made by the switch (auto) has no Cancel; a waiting typed one keeps it', async () => {
+  const base = { employee_id: 'me', att_date: day(-1), from: '18:30', to: '20:00', minutes: 90, status: 'pending', decided_by_name: null };
+  server.ot = [{ ...base, id: 11, auto: true, note: 'Recorded automatically from the switch', created_at: created(5) }, { ...base, id: 12, auto: false, note: 'Slab', created_at: created(4) }];
+  await open();
+  const cancels = page['#more-table tbody'].all().filter((b) => b.tag === 'button' && /Cancel overtime/.test(b.attrs['aria-label']));
+  assert.equal(cancels.length, 1, 'only the typed entry');
+  cancels[0].click(); await flush(); await flush();
+  assert.deepEqual(calls('cancel_overtime')[0][1], { p_id: 12 });
+});

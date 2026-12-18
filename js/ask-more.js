@@ -36,6 +36,7 @@ async function load() {
       // holiday work is made by checking in, so it has no Cancel; its status says what happened
       ...mine(hw).map((r) => ({ r, text: holidayWorkText(r), why: '', label: holidayWorkStatus(r), name: 'holiday work' })),
     ].sort((a, b) => Date.parse(b.r.created_at) - Date.parse(a.r.created_at));
+    // no Cancel on an overtime entry made by the switch (auto): it is not the person's to cancel
     $('#more-table tbody').replaceChildren(
       ...(rows.length ? [] : [emptyRow(6, 'You have not asked for on-duty, overtime or a permission, and no holiday work is waiting.')]),
       ...rows.map((x) =>
@@ -47,7 +48,7 @@ async function load() {
           el('td', {}, x.why),
           el('td', {}, ...pill(x.r, x.label)),
           el('td', {}, askedOn(x.r.created_at)),
-          el('td', { class: 'acts' }, x.cancel && x.r.status === 'pending' ? el('button', { type: 'button', class: 'btn small', 'aria-label': `Cancel ${x.name}, ${fmtDate(x.r.att_date)}`, onclick: () => cancel(x) }, 'Cancel') : ''),
+          el('td', { class: 'acts' }, x.cancel && x.r.status === 'pending' && !x.r.auto ? el('button', { type: 'button', class: 'btn small', 'aria-label': `Cancel ${x.name}, ${fmtDate(x.r.att_date)}`, onclick: () => cancel(x) }, 'Cancel') : ''),
         ),
       ),
     );
