@@ -100,23 +100,10 @@ test('CI-01b2 the key allowlist refuses secret, service-role and malformed keys 
   }
 });
 
-// The backup key pair (THREAT_MODEL T-69): no key file may sit in the repo, and .gitignore names the one keygen.mjs writes.
-test('CI-01e no private-key file in the repo, and .gitignore covers the file keygen.mjs writes', (t) => {
-  const keyFiles = [...walk(ROOT)].map((p) => relative(ROOT, p).replaceAll('\\', '/'))
-    .filter((rel) => /\.(pem|key|p12|pfx)$/i.test(rel) && rel !== 'scripts/backup/backup-public-key.pem');
+// The encrypted GitHub backup and its key pair are retired (13c1b91): no key file of any kind may sit in the repo.
+test('CI-01e no key file in the repo (.pem, .key, .p12, .pfx)', () => {
+  const keyFiles = [...walk(ROOT)].map((p) => relative(ROOT, p).replaceAll('\\', '/')).filter((rel) => /\.(pem|key|p12|pfx)$/i.test(rel));
   assert.deepEqual(keyFiles, []);
-  // Pinned: a swapped public key would send every future backup to someone else. A new key means a new hash here, in review.
-  const pubFile = join(ROOT, 'scripts/backup/backup-public-key.pem');
-  assert.ok(existsSync(pubFile), 'scripts/backup/backup-public-key.pem is missing');
-  assert.match(read('scripts/backup/backup-public-key.pem'), /^-----BEGIN PUBLIC KEY-----/, 'the public key file holds something else');
-  assert.doesNotMatch(read('scripts/backup/backup-public-key.pem'), /PRIVATE/, 'the public key file holds a private key');
-  assert.equal(createHash('sha256').update(readFileSync(pubFile)).digest('hex'),
-    'eb57308a6ebf736bb6e88d27f75df80d1b1375674e966a7a63587f588091aed5', 'the backup public key is not the pinned one');
-  if (!existsSync(join(ROOT, 'scripts/backup/keygen.mjs'))) return t.todo('keygen.mjs not landed');
-  const name = read('scripts/backup/keygen.mjs').match(/['"`]([\w.-]*private-key[\w.-]*\.pem)['"`]/)?.[1];
-  assert.ok(name, 'keygen.mjs names no private-key file');
-  const gi = read('.gitignore').split('\n').map((l) => l.trim());
-  assert.ok(gi.includes(name), `.gitignore must name ${name}`);
 });
 
 test('CI-01e2 the private-key pattern finds a real key file but not a test that only names the header (self-check)', () => {
@@ -158,7 +145,7 @@ test('CI-02 secrets appear only in the two deploy jobs, as step env or action in
 });
 
 // The repo is public: Actions logs are public and artifacts are downloadable by any signed-in GitHub user.
-// The backup runs in a separate PRIVATE repo (CI-14 checks its template), so no workflow here reads data or stores anything.
+// The backup runs as a Google Apps Script in the owner's account (CI-14), so no workflow here reads data or stores anything.
 test('CI-02b no workflow traces commands, prints a secret, saves an artifact, exports data or uploads anything', () => {
   for (const { name, text } of workflows) {
     assert.doesNotMatch(text, /set -x|set -o xtrace|bash -x|\bprintenv\b|^\s*env\s*$|ACTIONS_STEP_DEBUG|ACTIONS_RUNNER_DEBUG/m, `${name}: tracing or an env dump`);
@@ -178,258 +165,160 @@ test('CI-02c jobs that hold secrets run in a branch-locked environment and the s
       if (secretsIn(jt).length) assert.match(jt, /^\s+environment:/m, `${name} job ${job}`);
     }
   }
-  // Repository secrets are fine only in the private backup repo (Free private repos have no environments).
+  // No repository secrets at all: the GitHub backup repo is retired, and the deploy secrets are environment secrets.
   const readme = read('README.md');
-  for (const m of readme.matchAll(/New repository secret/g)) {
-    assert.match(readme.slice(Math.max(0, m.index - 1500), m.index + 300), /ippe-attendance-backups/, 'README tells the owner to add a repository secret to the public repo');
-  }
+  assert.doesNotMatch(readme, /New repository secret/, 'README tells the owner to add a repository secret');
+  // The Drive backup key goes into Script Properties (and the owner's password manager), nowhere else.
+  const at = readme.search(/new_backup_key\(\)/);
+  assert.ok(at >= 0, 'README explains private.new_backup_key()');
+  const setup = readme.slice(at, readme.indexOf('\n### ', at) > 0 ? readme.indexOf('\n### ', at) : undefined);
+  assert.match(setup, /Script Properties/);
+  assert.match(setup, /`BACKUP_KEY`/);
+  assert.doesNotMatch(setup, /secret\b.*\b(GitHub|repository|environment)|\.env\b|config\.js[^\n]*BACKUP_KEY|e-?mail it|chat|WhatsApp|Slack/i, 'the backup key goes only into Script Properties');
 });
 
-test('CI-02d no public workflow references the backup secret or the export script (the job lives in the private repo)', () => {
+test('CI-02d no workflow references the old backup secret or the export script (backups run in Google Apps Script)', () => {
   const hits = workflows.filter(({ text }) => /SUPABASE_BACKUP_DB_URL|export\.mjs/.test(text)).map(({ name }) => name);
   assert.deepEqual(hits, []);
 });
 
-const BACKUP_DB_SECRET = 'SUPABASE_BACKUP_DB_URL';
-const stepsOf = (job) => (job.split(/^\s+steps:\s*$/m)[1] ?? '').split(/\n\s+- (?=[\w-]+:)/).slice(1);
-const SHA = 'a'.repeat(40);
-
-// ---------- CI-14 the backup job template for the PRIVATE repo (scripts/backup/backup-repo-workflow.yml, THREAT_MODEL 5.17) ----------
-// The owner copies this file into iamh2s/ippe-attendance-backups as .github/workflows/backup.yml. It is not a workflow here.
-// Contract: schedule (+ manual) only; contents: write and nothing else; GitHub's own SHA-pinned actions; the public code checked out at
-// a full commit SHA without credentials; the DB URL only in the export step and the token only in gh steps; releases only for .bin
-// files under daily-/monthly- tags, and deletes only of such tags.
-const TEMPLATE = 'scripts/backup/backup-repo-workflow.yml';
-const tokens = (cmd) => [...cmd.matchAll(/"(?:\\.|[^"\\])*"|'[^']*'|[^\s"']+/g)].map((m) => m[0].replace(/^["']|["']$/g, ''));
-const segments = (run) => run.replace(/\\\n\s*/g, ' ').split(/\n|;|&&|\|\||\bthen\b|\bdo\b|\belse\b/).map((s) => s.trim()).filter(Boolean);
-const PRUNE_PATTERNS = ['^daily-[0-9]{4}-[0-9]{2}-[0-9]{2}$', '^monthly-[0-9]{4}-[0-9]{2}$'];
-const backupTemplateProblems = (raw) => {
+// ---------- CI-14 the Google Drive backup (scripts/backup/drive-backup.gs + appsscript.json, THREAT_MODEL 5.28) ----------
+// The script runs in the owner's Google account. Its only secret is BACKUP_KEY, read from Script Properties and sent only as
+// p_key in a POST body (never a URL: Supabase's API logs keep the query string). Nothing is logged, and an error names only
+// the function, the HTTP code or row counts, because Google emails the error text and the run log keeps it.
+const GS = 'scripts/backup/drive-backup.gs';
+const MANIFEST = 'scripts/backup/appsscript.json';
+const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.file', 'https://www.googleapis.com/auth/script.external_request',
+  'https://www.googleapis.com/auth/script.scriptapp'];
+const driveBackupProblems = (gs, manifestText) => {
   const p = [];
-  const text = raw.replace(/^\s*#[^\n]*\n/gm, '').replace(/\s+#[^\n'"]*$/gm, ''); // YAML comments (not ${#arr[@]} or quoted #)
-  const on = text.match(/^on:\s*\n((?: {2,}[^\n]*\n|\s*\n)+)/m)?.[1] ?? '';
-  const triggers = [...on.matchAll(/^ {2}([\w-]+):/gm)].map((m) => m[1]);
-  if (!triggers.includes('schedule') || triggers.some((t) => !['schedule', 'workflow_dispatch'].includes(t))) p.push(`triggers must be schedule (+ workflow_dispatch) only: ${triggers}`);
-  if (/^\s+inputs:/m.test(on)) p.push('workflow_dispatch inputs are attacker-chosen text');
-  const perms = [...text.matchAll(/^\s*permissions:\s*(.*)\n((?:\s{2,}[\w-]+:\s*\w+\s*\n)*)/gm)];
-  const scopes = perms.flatMap((m) => [m[1].trim(), ...[...m[2].matchAll(/([\w-]+):\s*(\w+)/g)].map((s) => `${s[1]}: ${s[2]}`)]).filter(Boolean);
-  if (!perms.length || scopes.some((s) => s !== 'contents: write')) p.push(`permissions must be exactly contents: write (found: ${scopes.join(', ') || 'none'})`);
-  const jobs = Object.entries(jobsOf(text));
-  if (jobs.length !== 1) p.push(`exactly one job: ${jobs.map(([j]) => j)}`);
-  const job = jobs[0]?.[1] ?? '';
-  if (!/^\s+runs-on:\s*ubuntu-[\w.]+\s*$/m.test(job)) p.push('GitHub-hosted ubuntu runner only');
-  if (/if:\s*\$?\{?\{?\s*(always|failure)\(\)|continue-on-error:\s*true/.test(text)) p.push('no step may run after a failure (pruning must follow a stored backup)');
-  for (const [, ref, sha] of text.matchAll(/uses:\s*([^\s@#]+)@?(\S*)/g)) {
-    if (!['actions/checkout', 'actions/setup-node'].includes(ref)) p.push(`action not allowed: ${ref}`);
-    if (!/^[0-9a-f]{40}$/.test(sha)) p.push(`${ref} is not pinned to a full commit SHA`);
+  const code = gs.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/[^\n]*/g, '$1'); // comments say what the code may not
+  // No secret in either file: no JWT, sb_secret_ key, DB URL, or long random-looking literal a key could be.
+  for (const [name, text] of [[GS, gs], [MANIFEST, manifestText]]) {
+    if (/eyJ[\w-]{8,}\.eyJ/.test(text)) p.push(`${name}: a JWT`);
+    if (new RegExp('sb_' + 'secret_').test(text)) p.push(`${name}: an sb_secret_ key`);
+    if (/postgres(?:ql)?:\/\//.test(text)) p.push(`${name}: a database URL`);
+    if (/['"`][A-Za-z0-9+/_=-]{32,}['"`]/.test(text.replace(/https:\/\/www\.googleapis\.com\/auth\/[\w.]+/g, ''))) p.push(`${name}: a long literal that could be a key`);
   }
-  const checkouts = stepsOf(job).filter((s) => /uses:\s*actions\/checkout@/.test(s));
-  if (!checkouts.length || checkouts.some((s) => !/persist-credentials:\s*false/.test(s))) p.push('every checkout needs persist-credentials: false');
-  const code = checkouts.find((s) => /repository:\s*iamh2s\/IPPE-ATTENTANCE-MANAGEMENT\s*$/m.test(s));
-  // The ref is a literal SHA, or ${{ env.X }} where X is set in env and a step before the checkout insists on 40 hex characters.
-  const refVar = code?.match(/^\s+ref:\s*\$\{\{\s*env\.(\w+)\s*\}\}\s*$/m)?.[1];
-  const steps = stepsOf(job);
-  const refOk = code && (/^\s+ref:\s*['"]?[0-9a-f]{40}['"]?\s*$/m.test(code) || (refVar && new RegExp(`^\\s+${refVar}:\\s*\\S+`, 'm').test(text)
-    && steps.slice(0, steps.indexOf(code)).some((st) => new RegExp(`"\\$${refVar}"\\s*=~\\s*\\^\\[0-9a-f\\]\\{40\\}\\$`).test(st) && /exit 1/.test(st))));
-  if (!refOk || !/^\s+path:\s*code\s*$/m.test(code)) p.push('the public code is checked out at a full 40-hex commit SHA into code/');
-  if (secretsIn(job.split(/^\s+steps:\s*$/m)[0]).length || /^ {2}env:/m.test(text.slice(0, text.search(/^jobs:\s*$/m)))) p.push('no workflow- or job-level env: each secret reaches only its own step');
-  const all = [...new Set(secretsIn(text))];
-  if (all.join() !== BACKUP_DB_SECRET) p.push(`the only secret is ${BACKUP_DB_SECRET} (found: ${all.join(', ') || 'none'}); the token is github.token`);
-  const dbStepLine = /^(set -euo pipefail|if \[ -z "\$\w+" \]; then|fi|exit 1|echo "::error::[\w ]*"|(mkdir -p|cd) "\$RUNNER_TEMP\/[\w/-]*"|node "?(\$GITHUB_WORKSPACE\/)?code\/scripts\/backup\/export\.mjs"?( >\s*\/dev\/null)?|\|)$/;
-  for (const step of stepsOf(job)) {
-    const run = step.match(/run:\s*(\|[\s\S]*|[^\n]*)/)?.[1] ?? '';
-    const hasDb = secretsIn(step).includes(BACKUP_DB_SECRET);
-    const hasTok = /\$\{\{\s*(github\.token|secrets\.GITHUB_TOKEN)\s*\}\}/.test(step);
-    if (hasDb && /\bnpm\b/.test(run)) p.push('npm runs in the step that holds the DB URL: every install script would see it');
-    if (hasDb && (hasTok || !/code\/scripts\/backup\/export\.mjs/.test(run) || run.split('\n').map((l) => l.trim()).some((l) => l && !/\bnpm\b/.test(l) && !dbStepLine.test(l)))) p.push('the DB URL may only reach a step that runs code/scripts/backup/export.mjs and nothing else');
-    if (hasTok && (/\bnode\b|\bnpm\b|\bnpx\b/.test(run) || !/\bgh release\b/.test(run))) p.push('the token may only reach gh release steps, never node or npm');
-    const varOf = (x) => x.replace(/^"|"$/g, '').match(/^\$\{?(\w+)(?:\[\d+\])?\}?$/)?.[1];
-    // A variable's values, following plain copies (file="${files[0]}") a few hops.
-    const assigned = (v, depth = 3) => [...run.matchAll(new RegExp(`(?:^|\\s)${v}=([^\\n]*)`, 'g'))].map((m) => m[1].trim())
-      .flatMap((a) => (depth && varOf(a) && varOf(a) !== v ? assigned(varOf(a), depth - 1) : [a]));
-    for (const [, sub] of run.matchAll(/\bgh\s+(\S+(?:\s+\S+)?)/g)) {
-      if (!/^(release (create|upload|delete|list|view)|api)\b/.test(sub)) p.push(`gh may only manage releases: gh ${sub}`);
+  // Settings come only from Script Properties; the key is never written back, logged or sent anywhere but p_key.
+  if (!/getProperty\(\s*names\.key\s*\)|getProperty\(\s*['"]BACKUP_KEY['"]\s*\)/.test(code)) p.push('BACKUP_KEY is read from Script Properties');
+  if (/setProperty\(\s*['"]BACKUP_KEY|setProperties\(/.test(code)) p.push('the script never writes the key');
+  const keyUses = [...code.matchAll(/(\w+\s*:\s*)?cfg\.key\b/g)];
+  if (keyUses.some((m) => !/^p_key\s*:\s*$/.test(m[1] ?? ''))) p.push('cfg.key may only appear as p_key in an RPC body');
+  if (/\b(Logger|console)\s*\.|\bprint\s*\(/.test(code)) p.push('nothing is logged (no Logger or console)');
+  // The one part of a reply an error may carry: errorCode_ keeps a bare database code such as forbidden, and drops anything else.
+  const ecBody = code.match(/function errorCode_\(\w+\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+  const codeOnly = (ecBody.match(/\breturn\b/g) ?? []).length === 1
+    && /return \/\^\[a-z0-9_\]\{1,\d+\}\$\/\.test\((\w+)\) \? ` ?\$\{\1\}` : '';/.test(ecBody);
+  for (const [, msg] of code.matchAll(/new Error\(([^;]*)\)\s*;/g)) {
+    for (const [, expr] of msg.matchAll(/\$\{((?:[^}()]|\((?:[^()]|\([^()]*\))*\))*)\}/g)) {
+      if (codeOnly && /^errorCode_\(res\.getContentText\(\)\)$/.test(expr.trim())) continue;
+      if (/key|getContentText|getBlob|payload|body|headers|cfg\b|JSON|res\b(?!\.getResponseCode\(\))/.test(expr)) p.push(`an error message carries ${expr}`);
     }
-    const ownTags = [], deleteVars = [];
-    for (const seg of segments(run)) {
-      if (/\bgh api\b/.test(seg) && (/\s(-X|--method|-f|-F|--field|--raw-field|--input)\b/.test(seg) || !/"?repos\/\$\{?\w+\}?\/releases"?(\s|$)/.test(seg))) p.push(`gh api may only GET the release list: ${seg}`);
-      const at = seg.search(/\bgh release (create|upload|delete)\b/);
-      if (at < 0) continue;
-      const [, , verb, ...rest] = tokens(seg.slice(at));
-      const args = [];
-      for (let i = 0; i < rest.length; i++) {
-        if (/^(--repo|-R|--title|-t|--notes|-n|--target)$/.test(rest[i])) i++;
-        else if (!rest[i].startsWith('-') && !/^(\d|&)?>/.test(rest[i]) && rest[i] !== '/dev/null') args.push(rest[i]);
-      }
-      const [tag, ...files] = args;
-      if (/--notes-file|-F\b/.test(seg)) p.push('release notes come from a file: data could land in the notes');
-      const tv = varOf(tag ?? '');
-      const guarded = tv && new RegExp(`\\[\\[\\s*"?\\$\\{?${tv}\\}?"?\\s*=~\\s*\\^\\(?(daily|monthly)`).test(run);
-      if (!/^(daily|monthly)-/.test(tag ?? '') && !guarded) p.push(`gh release ${verb} only on daily-/monthly- tags: ${tag}`);
-      if (verb === 'delete' && files.length) p.push(`gh release delete takes one tag: ${args}`);
-      if (verb === 'create') ownTags.push(tag ?? '');
-      if (verb === 'delete') {
-        // Prune only full daily-YYYY-MM-DD / monthly-YYYY-MM tags, and never this run's own releases.
-        const pats = tv ? [...run.matchAll(new RegExp(`"\\$\\{?${tv}\\}?"\\s*=~\\s*(\\S+)`, 'g'))].map((m) => m[1]) : [];
-        if (!pats.length || pats.some((x) => !PRUNE_PATTERNS.includes(x))) p.push(`prune deletes only exact daily-YYYY-MM-DD or monthly-YYYY-MM tags: ${pats.join(' ') || tag}`);
-        if (tv) deleteVars.push(tv);
-      }
-      // Replacing an asset (--clobber) is only for a same-day re-run: never on a monthly- release.
-      const dailyGuard = tv && new RegExp(`\\[\\[\\s*"?\\$\\{?${tv}\\}?"?\\s*=~\\s*\\^daily-`).test(run);
-      if ((verb === 'upload' || /--clobber/.test(seg)) && !/^daily-/.test(tag ?? '') && !dailyGuard) p.push(`gh release upload/--clobber only on daily- tags: ${tag}`);
-      if (verb !== 'delete' && (!files.length || files.some((f) => { const v = varOf(f); return v ? !(assigned(v).length && assigned(v).every((a) => /\.bin\b/.test(a))) : !/\.bin$/.test(f); }))) {
-        p.push(`only .bin files may be stored: ${files.join(' ') || '(none)'}`);
-      }
-    }
-    for (const tv of deleteVars) {
-      const skip = run.split('\n').find((l) => /\bcontinue\b/.test(l) && ownTags.every((t) => l.includes(`"$${tv}" == "${t}"`)));
-      if (!ownTags.length || !skip) p.push(`prune must skip this run's own releases (${ownTags.join(', ') || 'none created'})`);
-    }
+    if (!/^[`'"]/.test(msg.trim())) p.push(`an error message is not a literal: ${msg}`);
   }
-  // Every backup release points at the same setup commit, so created_at/published_at would age them all together (D-10).
-  if (/created_?at|published_?at/i.test(text)) p.push('releases are aged by the date in their tag, never by created_at or published_at');
-  if (!/npm ci --omit=dev --ignore-scripts/.test(text) || /npm (install|i)\b|\bnpx\b/.test(text)) p.push('install with `npm ci --omit=dev --ignore-scripts` only');
-  if (/set -x|set -o xtrace|bash -x|\bprintenv\b|^\s*env\s*$|ACTIONS_STEP_DEBUG|ACTIONS_RUNNER_DEBUG/m.test(text)) p.push('tracing or an env dump');
-  if (/\b(echo|printf)\b[^\n]*\$\{?\w*(DB_URL|PASSPHRASE|TOKEN|PASSWORD|SECRET)/.test(text)) p.push('prints a secret');
-  const bad = text.match(/\b(curl|wget|rclone|scp|sftp|nc|cat|head|tail|less|more|xxd|od|hexdump|base64|gunzip|zcat|openssl|tee|psql|pg_dump|pg_restore|git push)\b|upload-artifact|download-artifact|actions\/cache|^\s+cache:|GITHUB_STEP_SUMMARY|>>?\s*"?\$GITHUB_(OUTPUT|ENV|PATH)|restore\.mjs|keygen\.mjs/m);
-  if (bad) p.push(`forbidden in the backup job: ${bad[0].trim()}`);
+  // The request: POST with a JSON body, the key never in the URL, the reply body read only after a 200.
+  const fetches = [...code.matchAll(/UrlFetchApp\.fetch\(([^,]*),\s*\{([\s\S]*?)\}\s*\)/g)];
+  if (!fetches.length) p.push('the database is called through UrlFetchApp');
+  for (const [, url, opts] of fetches) {
+    if (/\?|key|p_/.test(url)) p.push(`the URL carries parameters: ${url}`);
+    if (!/method:\s*['"]post['"]/.test(opts)) p.push('every call is a POST');
+    if (/[`'"]Bearer\s*\$\{\s*cfg\.key/.test(opts) || /apikey:\s*cfg\.key/.test(opts)) p.push('the backup key is never sent as a header');
+  }
+  const rest = code.replace(/errorCode_\(res\.getContentText\(\)\)/g, '');
+  const ok = rest.search(/(getResponseCode\(\)|\bcode)\s*!==?\s*200\)\s*throw/), read = rest.search(/getContentText\(\)/);
+  if (read >= 0 && (ok < 0 || ok > read)) p.push('the reply body is read only after a 200 check');
+  // The manifest: exactly the three scopes (no broader Drive scope), V8, and Drive as the only advanced service.
+  let m;
+  try { m = JSON.parse(manifestText); } catch { return [...p, `${MANIFEST} is not JSON`]; }
+  const scopes = m.oauthScopes ?? [];
+  if ([...scopes].sort().join() !== [...DRIVE_SCOPES].sort().join()) p.push(`oauthScopes must be exactly ${DRIVE_SCOPES.join(', ')} (found: ${scopes.join(', ') || 'none'})`);
+  const services = (m.dependencies?.enabledAdvancedServices ?? []).map((s) => s.serviceId);
+  if (services.join() !== (services.length ? 'drive' : '')) p.push(`the only advanced service is drive (found: ${services.join(', ')})`);
+  if (m.dependencies?.libraries?.length) p.push('no Apps Script libraries: their code would run with the key');
+  if (m.webapp || m.executionApi) p.push('no web app or API executable: the script is never callable from outside');
+  if (m.runtimeVersion !== 'V8') p.push('runtimeVersion V8');
   return p;
 };
-const GOOD_TEMPLATE = `name: Daily backup
 
-on:
-  schedule:
-    - cron: '0 13 * * *'
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-concurrency:
-  group: backup
-  cancel-in-progress: false
-
-jobs:
-  backup:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@${SHA} # v6
-        with:
-          repository: iamh2s/IPPE-ATTENTANCE-MANAGEMENT
-          ref: ${'b'.repeat(40)}
-          path: code
-          persist-credentials: false
-      - uses: actions/setup-node@${SHA} # v6
-        with:
-          node-version: '22'
-      - name: Install packages
-        working-directory: code
-        run: npm ci --omit=dev --ignore-scripts
-      - name: Export and encrypt
-        env:
-          BACKUP_DB_URL: \${{ secrets.SUPABASE_BACKUP_DB_URL }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/backup"
-          cd "$RUNNER_TEMP/backup"
-          node "$GITHUB_WORKSPACE/code/scripts/backup/export.mjs"
-      - name: Store as a release
-        env:
-          GH_TOKEN: \${{ github.token }}
-        run: |
-          set -euo pipefail
-          files=("$RUNNER_TEMP/backup"/*.bin)
-          day=$(date -u +%F)
-          month=$(date -u +%Y-%m)
-          if gh release view "daily-$day" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "daily-$day" "\${files[0]}" --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "daily-$day" "\${files[0]}" --repo "$GITHUB_REPOSITORY" --title "daily-$day" --notes "" > /dev/null
-          fi
-          if ! gh release view "monthly-$month" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "monthly-$month" "\${files[0]}" --repo "$GITHUB_REPOSITORY" --notes "" > /dev/null
-          fi
-          keep_daily=$(date -u -d '30 days ago' +%F)
-          keep_monthly=$(date -u -d '365 days ago' +%Y-%m)
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > "$RUNNER_TEMP/tags.txt"
-          while read -r tag; do
-            if [[ "$tag" == "daily-$day" || "$tag" == "monthly-$month" ]]; then continue; fi
-            if { [[ "$tag" =~ ^daily-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [[ "\${tag#daily-}" < "$keep_daily" ]]; } \\
-              || { [[ "$tag" =~ ^monthly-[0-9]{4}-[0-9]{2}$ ]] && [[ "\${tag#monthly-}" < "$keep_monthly" ]]; }; then
-              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
-            fi
-          done < "$RUNNER_TEMP/tags.txt"
-`;
-
-test('CI-14 the private-repo backup template keeps its contract (contents: write only, pinned code, split secrets, .bin releases)', (t) => {
-  if (!existsSync(join(ROOT, TEMPLATE))) return t.todo(`pending D-07: ${TEMPLATE} not landed`);
-  // Includes the install rule: npm ci --omit=dev --ignore-scripts in a step of its own, never beside the DB URL (was CI-14c).
-  assert.deepEqual(backupTemplateProblems(read(TEMPLATE)), []);
+test('CI-14 the Drive backup script and manifest: no secret, three scopes, no logging, the key only as p_key in a POST body', (t) => {
+  if (!existsSync(join(ROOT, GS)) || !existsSync(join(ROOT, MANIFEST))) return t.todo(`pending: ${GS} and ${MANIFEST} not landed`);
+  assert.deepEqual(driveBackupProblems(read(GS), read(MANIFEST)), []);
 });
 
-test('CI-14b the template check accepts the reference job and catches every way to widen it (self-check)', () => {
-  assert.deepEqual(backupTemplateProblems(GOOD_TEMPLATE), []);
-  const G = GOOD_TEMPLATE, r = (a, b) => G.replace(a, () => b);
+test('CI-14a the Drive backup check accepts a minimal script and catches each way to leak the key or widen access (self-check)', () => {
+  const GOOD = `function config_() {
+  const p = PropertiesService.getScriptProperties();
+  const names = { url: 'SUPABASE_URL', pub: 'SUPABASE_PUBLISHABLE_KEY', key: 'BACKUP_KEY' };
+  const cfg = { url: p.getProperty(names.url), pub: p.getProperty(names.pub), key: p.getProperty(names.key) };
+  const missing = Object.keys(names).filter((k) => !cfg[k]).map((k) => names[k]);
+  if (missing.length) throw new Error(\`Set these Script Properties first: \${missing.join(', ')}.\`);
+  return cfg;
+}
+function backup() { const cfg = config_(); const head = rpc_(cfg, 'backup_page', { p_key: cfg.key }); if (!head) throw new Error('No manifest.'); }
+function rpc_(cfg, fn, body) {
+  const res = UrlFetchApp.fetch(\`\${cfg.url}/rest/v1/rpc/\${fn}\`, {
+    method: 'post',
+    contentType: 'application/json',
+    muteHttpExceptions: true,
+    headers: { apikey: cfg.pub, Authorization: \`Bearer \${cfg.pub}\` },
+    payload: JSON.stringify(body),
+  });
+  const code = res.getResponseCode();
+  if (code !== 200) throw new Error(\`\${fn} failed: HTTP \${code}\${errorCode_(res.getContentText())}.\`);
+  return JSON.parse(res.getContentText());
+}
+function errorCode_(text) {
+  let msg = '';
+  try { msg = String(JSON.parse(text).message || ''); } catch (e) { msg = ''; }
+  return /^[a-z0-9_]{1,100}$/.test(msg) ? \` \${msg}\` : '';
+}
+`;
+  const MAN = JSON.stringify({ timeZone: 'Asia/Kolkata', dependencies: { enabledAdvancedServices: [{ userSymbol: 'Drive', serviceId: 'drive', version: 'v3' }] },
+    runtimeVersion: 'V8', oauthScopes: DRIVE_SCOPES });
+  assert.deepEqual(driveBackupProblems(GOOD, MAN), []);
+  const r = (a, b) => GOOD.replace(a, () => b);
+  const man = (f) => { const m = JSON.parse(MAN); f(m); return JSON.stringify(m); };
   const bad = {
-    'push trigger': r('  workflow_dispatch:\n', '  workflow_dispatch:\n  push:\n'),
-    'pull_request trigger': r('  workflow_dispatch:\n', '  pull_request:\n'),
-    'dispatch inputs': r('  workflow_dispatch:\n', '  workflow_dispatch:\n    inputs:\n      day:\n        type: string\n'),
-    'extra permission': r('  contents: write\n', '  contents: write\n  actions: write\n'),
-    'write-all': r('permissions:\n  contents: write\n', 'permissions: write-all\n'),
-    'job-level permission': r('    timeout-minutes: 15\n', '    timeout-minutes: 15\n    permissions:\n      id-token: write\n'),
-    'self-hosted runner': r('runs-on: ubuntu-24.04', 'runs-on: self-hosted'),
-    'third-party action': r('      - name: Install packages', `      - uses: some/action@${SHA}\n      - name: Install packages`),
-    'action on a tag': r(`actions/setup-node@${SHA}`, 'actions/setup-node@v6'),
-    'code checkout on main': r(`ref: ${'b'.repeat(40)}`, 'ref: main'),
-    'code checkout short SHA': r(`ref: ${'b'.repeat(40)}`, 'ref: bbbbbbb'),
-    'code checkout keeps credentials': r('          path: code\n          persist-credentials: false', '          path: code'),
-    'job-level env secret': r('    timeout-minutes: 15\n', '    timeout-minutes: 15\n    env:\n      BACKUP_DB_URL: ${{ secrets.SUPABASE_BACKUP_DB_URL }}\n'),
-    'token in the export step': r('          BACKUP_DB_URL: ${{', '          GH_TOKEN: ${{ github.token }}\n          BACKUP_DB_URL: ${{'),
-    'DB URL in a gh step': r('          GH_TOKEN: ${{ github.token }}\n        run: |\n          set -euo pipefail\n          files', '          GH_TOKEN: ${{ github.token }}\n          BACKUP_DB_URL: ${{ secrets.SUPABASE_BACKUP_DB_URL }}\n        run: |\n          set -euo pipefail\n          files'),
-    'export step runs more': r('node "$GITHUB_WORKSPACE/code/scripts/backup/export.mjs"', 'node "$GITHUB_WORKSPACE/code/scripts/backup/export.mjs"\n          ls -la'),
-    'a PAT': r('GH_TOKEN: ${{ github.token }}\n        run: |\n          set -euo pipefail\n          files', 'GH_TOKEN: ${{ secrets.BACKUP_PAT }}\n        run: |\n          set -euo pipefail\n          files'),
-    'node in a token step': r('          keep_daily=$(date', '          node code/scripts/x.mjs\n          keep_daily=$(date'),
-    'plaintext asset': r('files=("$RUNNER_TEMP/backup"/*.bin)', 'files=("$RUNNER_TEMP/backup"/*.csv)'),
-    'literal CSV asset': r('"daily-$day" "${files[0]}"', '"daily-$day" "attendance.csv"'),
-    'clobber on a monthly release': r('gh release create "monthly-$month" "${files[0]}" --repo "$GITHUB_REPOSITORY" --notes "" > /dev/null', 'gh release upload "monthly-$month" "${files[0]}" --repo "$GITHUB_REPOSITORY" --clobber'),
-    'upload of a non-.bin': r('"daily-$day" "${files[0]}" --repo "$GITHUB_REPOSITORY" --clobber', '"daily-$day" "$RUNNER_TEMP/backup/manifest.csv" --repo "$GITHUB_REPOSITORY" --clobber'),
-    'upload of an extra file': r('"daily-$day" "${files[0]}" --repo "$GITHUB_REPOSITORY" --clobber', '"daily-$day" "${files[0]}" notes.txt --repo "$GITHUB_REPOSITORY" --clobber'),
-    'upload to another tag': r('gh release upload "daily-$day"', 'gh release upload "v1.0"'),
-    'other tag': r('gh release create "daily-$day"', 'gh release create "public-$day"'),
-    'unguarded delete': r('[[ "$tag" =~ ^daily-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && ', '').replace('[[ "$tag" =~ ^monthly-[0-9]{4}-[0-9]{2}$ ]] && ', () => ''),
-    'delete any tag': r('gh release delete "$tag"', 'gh release delete "v1.0"'),
-    'loose daily pattern': r('^daily-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]', '^daily- ]]'),
-    'loose monthly pattern': r('^monthly-[0-9]{4}-[0-9]{2}$ ]]', '^monthly-.* ]]'),
-    'aged by created_at': r("--jq '.[].tag_name'", "--jq '.[] | [.tag_name, .created_at] | @tsv'"),
-    "deletes this run's daily": r('"$tag" == "daily-$day" || ', ''),
-    "deletes this run's monthly": r(' || "$tag" == "monthly-$month"', ''),
-    'no skip of own releases': r('            if [[ "$tag" == "daily-$day" || "$tag" == "monthly-$month" ]]; then continue; fi\n', ''),
-    'gh api delete': r('          keep_daily=$(date', '          gh api -X DELETE repos/x/y\n          keep_daily=$(date'),
-    'gh api on another path': r('          keep_daily=$(date', '          gh api repos/x/y/contents/a\n          keep_daily=$(date'),
-    'npm in the DB step': r('          mkdir -p "$RUNNER_TEMP/backup"', '          (cd code && npm ci --omit=dev --ignore-scripts)\n          mkdir -p "$RUNNER_TEMP/backup"'),
-    'ref from an unchecked env var': r(`ref: ${'b'.repeat(40)}`, 'ref: ${{ env.CODE_REF }}').replace('    timeout-minutes: 15\n', () => '    timeout-minutes: 15\n    env:\n      CODE_REF: main\n'),
-    'gh repo': r('          keep_daily=$(date', '          gh repo delete x --yes\n          keep_daily=$(date'),
-    'notes from a file': r('--title "daily-$day" --notes ""', '--title "daily-$day" --notes-file "$RUNNER_TEMP/backup/manifest.csv"'),
-    'runs after failure': r('      - name: Store as a release\n', '      - name: Store as a release\n        if: always()\n'),
-    'install scripts run': r(' --ignore-scripts', ''),
-    'dev deps installed': r('npm ci --omit=dev', 'npm ci'),
-    'tracing': r('          set -euo pipefail\n          mkdir', '          set -x\n          mkdir'),
-    'cat of data': r('          day=$(date', '          cat "$RUNNER_TEMP"/backup/*\n          day=$(date'),
-    'artifact': r('      - name: Store as a release', `      - uses: actions/upload-artifact@${SHA}\n      - name: Store as a release`),
-    'npm cache': r("node-version: '22'", "node-version: '22'\n          cache: npm"),
-    'GITHUB_PATH write': r('          day=$(date', '          echo x >> "$GITHUB_PATH"\n          day=$(date'),
-    'second job': G + '  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n',
+    'logs the key': [r('  return cfg;', '  Logger.log(cfg.key);\n  return cfg;'), MAN],
+    'console': [r('  return cfg;', '  console.log(cfg);\n  return cfg;'), MAN],
+    'reply body in an error': [r('HTTP ${code}${errorCode_(res.getContentText())}.', 'HTTP ${code} ${res.getContentText()}'), MAN],
+    'whole response in an error': [r('HTTP ${code}${errorCode_(res.getContentText())}.', '${res}'), MAN],
+    'error code unfiltered': [r('return /^[a-z0-9_]{1,100}$/.test(msg) ? ` ${msg}` : \'\';', 'return ` ${msg}`;'), MAN],
+    'error code filter too loose': [r('/^[a-z0-9_]{1,100}$/', '/^.{1,100}$/'), MAN],
+    'request body in an error': [r('failed: HTTP', 'failed ${JSON.stringify(body)}: HTTP'), MAN],
+    'computed error message': [r("throw new Error('No manifest.')", 'throw new Error(head)'), MAN],
+    'key in the URL': [r('/rest/v1/rpc/${fn}`', '/rest/v1/rpc/${fn}?p_key=${cfg.key}`'), MAN],
+    'GET': [r("method: 'post'", "method: 'get'"), MAN],
+    'key as bearer': [r('Authorization: `Bearer ${cfg.pub}`', 'Authorization: `Bearer ${cfg.key}`'), MAN],
+    'key sent elsewhere': [r("{ p_key: cfg.key }", "{ p_key: cfg.key, note: cfg.key }"), MAN],
+    'key written back': [r('  return cfg;', "  p.setProperty('BACKUP_KEY', 'x');\n  return cfg;"), MAN],
+    'hard-coded key': [r('key: p.getProperty(names.key) }', "key: 'q3Zr8Kx1VvB7pLw2Nn5Tt9Yy4Hh6Jj0MmAaSsDd' }"), MAN],
+    'body before the status check': [r('  if (code !== 200)', '  const t = res.getContentText();\n  if (code !== 200)'), MAN],
+    'full drive scope': [GOOD, man((m) => { m.oauthScopes[0] = 'https://www.googleapis.com/auth/drive'; })],
+    'extra scope': [GOOD, man((m) => m.oauthScopes.push('https://www.googleapis.com/auth/gmail.send'))],
+    'no scopes listed': [GOOD, man((m) => delete m.oauthScopes)],
+    'another advanced service': [GOOD, man((m) => m.dependencies.enabledAdvancedServices.push({ userSymbol: 'Gmail', serviceId: 'gmail', version: 'v1' }))],
+    'a library': [GOOD, man((m) => { m.dependencies.libraries = [{ userSymbol: 'L', libraryId: 'x', version: '1' }]; })],
+    'web app': [GOOD, man((m) => { m.webapp = { access: 'ANYONE_ANONYMOUS', executeAs: 'USER_DEPLOYING' }; })],
   };
-  for (const [what, text] of Object.entries(bad)) {
-    assert.notEqual(text, G, `mutation "${what}" did not apply`);
-    assert.ok(backupTemplateProblems(text).length > 0, what);
+  for (const [what, [gs, mt]] of Object.entries(bad)) {
+    assert.ok(gs !== GOOD || mt !== MAN, `mutation "${what}" did not apply`);
+    assert.ok(driveBackupProblems(gs, mt).length > 0, what);
   }
 });
 
-// ---------- CI-15 the backup scripts (scripts/backup/*.mjs) ----------
-// The DB URL, the passphrase and row data must never reach a log (Actions logs are public), the connection must use TLS,
-// export.mjs may write only the encrypted .bin, and restore.mjs works in memory and never takes a passphrase from argv or env.
-const BACKUP_MJS = ['export.mjs', 'keygen.mjs', 'restore.mjs'];
+// T-140: UrlFetch is limited to the Supabase host, so an edited script cannot send the key anywhere else (5eca431).
+test('CI-14b appsscript.json limits UrlFetchApp to the Supabase host (urlFetchWhitelist)', () => {
+  const list = JSON.parse(read(MANIFEST)).urlFetchWhitelist;
+  assert.ok(Array.isArray(list) && list.length && list.every((u) => /^https:\/\/[a-z0-9-]+\.supabase\.co\/$/.test(u)), `urlFetchWhitelist: ${list}`);
+});
+
+// ---------- CI-15 the restore (scripts/backup/restore.mjs + lib.mjs + prompt.mjs, THREAT_MODEL T-142) ----------
+// The restore runs on the owner's PC with the new project's database URL typed at a hidden prompt. That URL and the rows must
+// never reach a log, the connection uses TLS, nothing is written to disk, and every table name or key in its SQL comes from
+// lib.mjs's own TABLES list: a planted manifest.json can choose none of them.
+const BACKUP_MJS = ['restore.mjs', 'lib.mjs', 'prompt.mjs'];
 const backupMjsProblems = (files) => {
   const p = [];
   const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*$/gm, '');
@@ -440,121 +329,115 @@ const backupMjsProblems = (files) => {
     for (const line of src.split('\n')) {
       if (!/console\.\w+\(|process\.(stdout|stderr)\.write\(/.test(line)) continue;
       const c = code(line);
-      // Identifiers defined as file paths (const X = join(…) / resolve(…) / fileURLToPath(…)) are paths, not secrets.
-      const isPath = (id) => new RegExp(`\\bconst ${id}\\s*=\\s*(join|resolve|fileURLToPath)\\(`).test(src);
-      const ids = [...c.matchAll(/\b\w*(url|uri|dsn|conn\w*|pass\w*|secret|private\w*|token|row\w*)\b/gi)].map((m) => m[0]).filter((id) => !isPath(id));
+      const ids = [...c.matchAll(/\b\w*(url|uri|dsn|conn\w*|pass\w*|secret|private\w*|token|row\w*|backup|doc)\b/gi)].map((m) => m[0]);
       if (/process\.env/.test(c) || ids.length) p.push(`${f}: logs a secret or data: ${line.trim()}`);
       if (/(console\.\w+|\.write)\((?:[^()]*,\s*)?(e|err|error)\s*\)/.test(c)) p.push(`${f}: logs a whole error object (may carry the query, parameters or URL): ${line.trim()}`);
     }
     if (/ssl:\s*(false|'(disable|allow|prefer)')|rejectUnauthorized:\s*false|sslmode=(disable|allow|prefer)/.test(src)) p.push(`${f}: TLS is optional or unverified-by-choice`);
     if (/\bpostgres\(/.test(src) && !/ssl:\s*('require'|'verify-full'|\{[^}]*\bca\b)/.test(src)) p.push(`${f}: postgres() without ssl: 'require' (or verify-full / a ca)`);
-    if (/process\.(argv|env)[^\n]*passphrase|passphrase\w*\s*=\s*process\.(argv|env)/i.test(src)) p.push(`${f}: the key passphrase from argv or env (shell history, process list, CI)`);
-    if (PRIVATE_PEM.test(raw)) p.push(`${f}: holds a private key`); // a whole key, not code that names the header
-    const writes = [...src.matchAll(/\b(writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|openSync|copyFileSync|cpSync|mkdtempSync|mkdtemp|tmpdir)\s*\(([^\n]*)/g)];
-    for (const [, fn, args] of writes) {
-      if (f === 'restore.mjs') p.push(`restore.mjs: writes a file (${fn}): restore in memory`);
-      if (!['export.mjs', 'lib.mjs', 'seal.mjs'].includes(f)) continue; // keygen.mjs writes the key pair
-      const v = args.match(/^\s*(\w+)/)?.[1];
-      const isBin = /^\s*['"`][^'"`]*\.bin['"`]/.test(args) || [v, ...args.matchAll(/\b(\w+)\b/g)].flatMap((x) => (Array.isArray(x) ? [x[1]] : [x]))
-        .some((id) => id && new RegExp(`\\b(const|let)\\s+${id}\\s*=[^\\n]*\\.bin\\b`).test(src));
-      if (!/^(writeFileSync|writeFile)$/.test(fn) || !isBin) p.push(`${f}: may write only the encrypted .bin (${fn}(${args.trim().slice(0, 40)}))`);
+    if (/process\.(argv|env)[^\n]*(url|passphrase|password)|(url|password)\w*\s*=\s*process\.(argv|env)/i.test(src)) p.push(`${f}: the database URL or a password from argv or env (shell history, process list)`);
+    if (PRIVATE_PEM.test(raw)) p.push(`${f}: holds a private key`);
+    if (/\b(writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|copyFileSync|cpSync|mkdtempSync|mkdtemp|tmpdir)\s*\(/.test(src)) p.push(`${f}: writes a file: restore works in memory`);
+    // SQL text takes only TABLES names (the loop variable table) and the force flag; every value goes in as a parameter.
+    for (const [, sql] of src.matchAll(/\.exec\(\s*`((?:\\.|[^`\\])*)`/g)) {
+      for (const [, expr] of sql.matchAll(/\$\{([^}]*)\}/g)) {
+        if (!/^(table|force \? 1 : 0)$/.test(expr.trim())) p.push(`${f}: SQL built from ${expr.trim()}`);
+      }
     }
+    for (const [, args] of src.matchAll(/\bcolumnsOf\(([^)]*)\)/g)) if (!/^\s*t,\s*table\s*$/.test(args) && !/^\s*t,\s*table\s*$/.test(args.replace(/async \(|\)$/g, ''))) p.push(`${f}: columnsOf(${args})`);
+    for (const [, , v] of src.matchAll(/for \(const \[(\w+)\] of ([\w.]+)\)/g)) if (v !== 'TABLES') p.push(`${f}: a SQL loop over ${v}, not TABLES`);
+    for (const [, v] of src.matchAll(/\.\.\.([\w.]+)\.map\(\(\[table\]\)/g)) if (v !== 'TABLES') p.push(`${f}: restore steps from ${v}, not TABLES`);
   }
-  const lib = strip(files['lib.mjs'] ?? '') + strip(files['seal.mjs'] ?? ''); // shared helpers count for every side
-  const ex = strip(files['export.mjs'] ?? '') + lib, kg = strip(files['keygen.mjs'] ?? '') + lib, rs = strip(files['restore.mjs'] ?? '') + lib;
-  for (const [re, what] of [[/createCipheriv\(\s*['"]aes-256-gcm['"]/, 'AES-256-GCM'], [/randomBytes\(\s*32\s*\)/, 'a random 32-byte data key'],
-    [/randomBytes\(\s*12\s*\)/, 'a random 12-byte IV'], [/getAuthTag\(\)/, 'the GCM tag'], [/publicEncrypt\(/, 'RSA key wrap'],
-    [/RSA_PKCS1_OAEP_PADDING/, 'OAEP padding'], [/oaepHash:\s*['"]sha256['"]/, 'OAEP-SHA256'], [/backup-public-key\.pem/, 'the committed public key']]) {
-    if (!re.test(ex)) p.push(`export.mjs: missing ${what}`);
-  }
-  if (/createCipher\(|createCipheriv\(\s*['"]aes-\d+-(cbc|ecb|ctr|cfb|ofb)/.test(ex)) p.push('export.mjs: weak or unauthenticated cipher'); // a PKCS#8 key file's aes-256-cbc is fine
-  const bits = Number(kg.match(/modulusLength:\s*(\d+)/)?.[1] ?? 0);
-  if (!/generateKeyPair(Sync)?\(\s*['"]rsa['"]/.test(kg) || bits < 3072) p.push(`keygen.mjs: RSA of at least 3072 bits (found ${bits})`);
-  const priv = kg.match(/privateKeyEncoding:\s*\{([^}]*)\}/)?.[1] ?? '';
-  if (!/type:\s*['"]pkcs8['"]/.test(priv) || !/cipher:\s*['"]aes-256-\w+['"]/.test(priv) || !/passphrase/.test(priv)) p.push('keygen.mjs: the private key must be PKCS#8, encrypted with AES-256 and a passphrase');
-  for (const [re, what] of [[/createDecipheriv\(\s*['"]aes-256-gcm['"]/, 'AES-256-GCM'], [/setAuthTag\(/, 'the GCM tag check'],
-    [/privateDecrypt\(/, 'RSA unwrap'], [/oaepHash:\s*['"]sha256['"]/, 'OAEP-SHA256']]) {
-    if (!re.test(rs)) p.push(`restore.mjs: missing ${what}`);
-  }
+  const lib = strip(files['lib.mjs'] ?? '');
+  if (!/\.map\(\(x\) => x\.table\)\.sort\(\)\.join\(\) !== \[\.\.\.names\]\.sort\(\)\.join\(\)/.test(lib) || !/const names = TABLES\.map/.test(lib)) p.push("lib.mjs: readDriveFolder must refuse a manifest whose tables are not exactly TABLES");
+  if (!/Object\.keys\(r\)\.sort\(\)\.join\(\) !== want/.test(lib)) p.push("lib.mjs: every row must have exactly this database's columns");
+  if (!/update r_profiles set user_id = null/.test(lib)) p.push('lib.mjs: restored profiles must drop user_id (people re-link through link_profile)');
   return p;
 };
 const GOOD_MJS = {
-  'export.mjs': `import postgres from 'postgres';
-import { createCipheriv, publicEncrypt, randomBytes, constants } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-const sql = postgres(process.env.SUPABASE_BACKUP_DB_URL, { ssl: 'require', max: 1 });
-const pub = readFileSync(new URL('./backup-public-key.pem', import.meta.url), 'utf8');
-const key = randomBytes(32), iv = randomBytes(12);
-const c = createCipheriv('aes-256-gcm', key, iv);
-const body = Buffer.concat([c.update(Buffer.from('gz')), c.final()]);
-const wrapped = publicEncrypt({ key: pub, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, key);
-const out = \`ippe-attendance-\${new Date().toISOString().slice(0, 10)}.bin\`;
-writeFileSync(out, Buffer.concat([wrapped, iv, c.getAuthTag(), body]));
-console.log(\`Backup written: \${out} (\${body.length} bytes)\`);
+  'restore.mjs': `import { connectUrl, pgTransport, readDriveFolder, restoreFile, restoreFailLine } from './lib.mjs';
+import { askHidden, askLine } from './prompt.mjs';
+let sql;
+try {
+  const backup = readDriveFolder(dir);
+  const done = await restoreFile(backup, {
+    ask: askLine,
+    print: (text) => console.log(text),
+    open: async () => pgTransport(sql = connectUrl(await askHidden('Database URL of the new project (postgresql://...): '))),
+  });
+  if (done) console.log('Restore complete.');
+} catch (e) {
+  console.error(restoreFailLine(e));
+}
 `,
-  'keygen.mjs': `import { generateKeyPairSync } from 'node:crypto';
-const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 4096,
-  publicKeyEncoding: { type: 'spki', format: 'pem' },
-  privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase } });
-console.log('Key pair created.');
+  'lib.mjs': `import postgres from 'postgres';
+export const TABLES = [['profiles', 'id'], ['attendance', 'id']];
+const LOAD = \`do $$ begin update r_profiles set user_id = null; end $$\`;
+const columnsOf = async (t, table) => (await t.exec(\`select 1 from information_schema.columns where table_name = '\${table}'\`))[0];
+async function staging(t, force) {
+  await t.exec(\`set local restore.force = '\${force ? 1 : 0}'\`);
+  for (const [table] of TABLES) await t.exec(\`create temp table r_\${table} (like public.\${table}) on commit drop\`);
+}
+export function readDriveFolder(dir) {
+  const names = TABLES.map(([t]) => t);
+  if (m.tables.map((x) => x.table).sort().join() !== [...names].sort().join()) throw new Error('tables differ');
+}
+export const runRestore = (t, doc) => steps(t, [
+  ...TABLES.map(([table]) => [table, async () => {
+    const want = (await columnsOf(t, table)).split(',').sort().join();
+    if (doc.tables[table].some((r) => Object.keys(r).sort().join() !== want)) throw new Error('columns');
+    await t.exec(\`insert into r_\${table} select * from jsonb_populate_recordset(null::r_\${table}, $1::jsonb)\`, [JSON.stringify(doc.tables[table])]);
+  }]),
+  ['manifest', () => t.exec(\`insert into r_manifest select * from jsonb_to_recordset($1::jsonb) m("table" text, rows bigint)\`, [JSON.stringify(doc.manifest)])],
+]);
+const OPTIONS = { ssl: 'require', max: 1 };
+export const connectUrl = (url) => postgres(url, OPTIONS);
 `,
-  'restore.mjs': `import postgres from 'postgres';
-import { createDecipheriv, privateDecrypt, constants } from 'node:crypto';
-const key = privateDecrypt({ key: pem, passphrase, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, wrapped);
-const d = createDecipheriv('aes-256-gcm', key, iv);
-d.setAuthTag(tag);
-const sql = postgres(url, { ssl: 'require', max: 1 });
-console.error('Restore failed:', e.code ?? 'unknown');
+  'prompt.mjs': `export const askLine = (q) => q;
 `,
 };
 
-test('CI-15 scripts/backup/*.mjs never log secrets or data, use TLS, encrypt before writing, restore in memory', (t) => {
+test('CI-15 the restore never logs the URL or data, uses TLS, writes no file, and builds SQL only from its own TABLES', (t) => {
   const missing = BACKUP_MJS.filter((f) => !existsSync(join(ROOT, 'scripts/backup', f)));
-  if (missing.length) return t.todo(`pending B-06: ${missing.join(', ')} not landed`);
+  if (missing.length) return t.todo(`pending: ${missing.join(', ')} not landed`);
   const all = readdirSync(join(ROOT, 'scripts/backup')).filter((f) => f.endsWith('.mjs'));
   assert.deepEqual(backupMjsProblems(Object.fromEntries(all.map((f) => [f, read(`scripts/backup/${f}`)]))), []);
 });
 
-// T-73: restore shows the backup and asks before it connects; VERSION.txt names the code commit the restore needs.
-test('CI-15c restore asks "yes" before it connects, and VERSION.txt records CODE_REF', () => {
+// T-73: restore shows the backup and asks before it connects; the URL is asked for only then, at a hidden prompt.
+test('CI-15c restore asks "yes" before it connects, and the database URL comes only from a hidden prompt', () => {
   const rs = read('scripts/backup/restore.mjs').replace(/^\s*\/\/[^\n]*$/gm, '');
   assert.match(rs, /\brestoreFile\(/, 'restore.mjs must go through restoreFile (summary, then "yes")');
   assert.doesNotMatch(rs, /\brunRestore\(/, 'restore.mjs must restore only through restoreFile');
-  // The connection (and its password prompt) lives only in restoreFile's open(), which runs after "yes".
+  // The connection (and its URL prompt) lives only in restoreFile's open(), which runs after "yes".
   const connects = rs.split('\n').filter((l) => /\b(connect|connectUrl|postgres)\(/.test(l));
   assert.ok(connects.length > 0 && connects.every((l) => /^\s*open:/.test(l)), `restore.mjs connects outside open(): ${connects.join(' | ')}`);
+  assert.ok(connects.every((l) => /connectUrl\(await askHidden\(/.test(l)), 'the database URL comes only from askHidden');
   assert.match(read('scripts/backup/lib.mjs'), /trim\(\) !== 'yes'\) return false;\s*await runRestore\(await open\(\)/, 'the answer is checked before open() connects');
-  assert.match(read('scripts/backup/seal.mjs'), /process\.env\.CODE_REF/, 'versionText must record CODE_REF, not the private repo GITHUB_SHA');
 });
 
-test('CI-15b the backup script check accepts the reference scripts and catches each leak or weak setting (self-check)', () => {
+test('CI-15b the restore check accepts the reference scripts and catches each leak or loose input (self-check)', () => {
   assert.deepEqual(backupMjsProblems(GOOD_MJS), []);
   const m = (file, from, to) => ({ ...GOOD_MJS, [file]: GOOD_MJS[file].replace(from, () => to) });
   const bad = {
-    'env dumped': m('export.mjs', "console.log(`Backup", 'console.log(process.env.SUPABASE_BACKUP_DB_URL);\nconsole.log(`Backup'),
-    'URL in a template': m('export.mjs', "console.log(`Backup", 'console.log(`connecting to ${dbUrl}`);\nconsole.log(`Backup'),
-    'whole error logged': m('restore.mjs', "e.code ?? 'unknown')", 'e)'),
-    'key path is fine, the passphrase is not': m('keygen.mjs', "console.log('Key pair created.');", 'console.log(`Key pair created with ${passphrase}`);'),
-    'seal writes plaintext': { ...GOOD_MJS, 'seal.mjs': "writeFileSync(join(dir, 'bundle.json'), plain);\n" },
-    'rows logged': m('export.mjs', "console.log(`Backup", 'console.log(rows);\nconsole.log(`Backup'),
-    'ssl prefer': m('export.mjs', "ssl: 'require'", "ssl: 'prefer'"),
-    'no ssl': m('restore.mjs', "{ ssl: 'require', max: 1 }", '{ max: 1 }'),
-    'cert check off': m('export.mjs', "max: 1 }", 'max: 1, rejectUnauthorized: false }'),
-    'plaintext CSV written': m('export.mjs', 'writeFileSync(out,', "writeFileSync('profiles.csv', 'x');\nwriteFileSync(out,"),
-    'temp dir': m('export.mjs', 'writeFileSync(out,', "mkdtempSync('x');\nwriteFileSync(out,"),
-    'CBC cipher': m('export.mjs', "'aes-256-gcm'", "'aes-256-cbc'"),
-    'no OAEP-SHA256': m('export.mjs', ", oaepHash: 'sha256'", ''),
-    '2048-bit RSA': m('keygen.mjs', '4096', '2048'),
-    'private key unencrypted': m('keygen.mjs', " cipher: 'aes-256-cbc', passphrase", ''),
-    'passphrase from argv': m('restore.mjs', 'const key =', 'const passphrase = process.argv[3];\nconst key ='),
-    'passphrase from env': m('keygen.mjs', 'const {', 'const passphrase = process.env.BACKUP_PASSPHRASE;\nconst {'),
-    'lib writes a CSV': { ...GOOD_MJS, 'lib.mjs': "export const save = (d) => createWriteStream(join(d, 'attendance.csv'));\n" },
-    'restore writes plaintext': m('restore.mjs', 'd.setAuthTag(tag);', "d.setAuthTag(tag);\nwriteFileSync('people.csv', d.update(x));"),
-    'no tag check': m('restore.mjs', 'd.setAuthTag(tag);\n', ''),
-    'private key committed': m('keygen.mjs', 'console.log', `const K = \`${['-----BEGIN ENCRYPTED', 'PRIVATE KEY-----'].join(' ')}\n${'MIIJrTBXBgkqhkiG9w0BBQ0wSjApBgkqhkiG9w0BBQwwHAQI'.repeat(2)}\n${['-----END ENCRYPTED', 'PRIVATE KEY-----'].join(' ')}\`;\nconsole.log`),
+    'URL printed': m('restore.mjs', "if (done) console.log('Restore complete.');", "if (done) console.log(`Restored into ${url}`);"),
+    'env dumped': m('restore.mjs', "if (done) console.log('Restore complete.');", 'console.log(process.env.DATABASE_URL);'),
+    'whole error logged': m('restore.mjs', 'console.error(restoreFailLine(e));', 'console.error(e);'),
+    'rows logged': m('restore.mjs', "if (done) console.log('Restore complete.');", 'console.log(backup.tables);'),
+    'URL from argv': m('restore.mjs', 'let sql;', 'const url = process.argv[3];\nlet sql;'),
+    'ssl prefer': m('lib.mjs', "ssl: 'require'", "ssl: 'prefer'"),
+    'no ssl': m('lib.mjs', "{ ssl: 'require', max: 1 }", '{ max: 1 }'),
+    'cert check off': m('lib.mjs', 'max: 1 }', 'max: 1, rejectUnauthorized: false }'),
+    'plaintext written': m('lib.mjs', 'const OPTIONS', "writeFileSync('people.json', '[]');\nconst OPTIONS"),
+    'temp dir': m('lib.mjs', 'const OPTIONS', "mkdtempSync('x');\nconst OPTIONS"),
+    'table from the manifest': m('lib.mjs', '...TABLES.map(([table])', '...doc.manifest.map(([table])'),
+    'staging loop over the manifest': m('lib.mjs', 'for (const [table] of TABLES)', 'for (const [table] of doc.manifest)'),
+    'key from the manifest in SQL': m('lib.mjs', "await t.exec(`insert into r_${table} select", "await t.exec(`delete from r_${table} where ${x.key} is null`);\n    await t.exec(`insert into r_${table} select"),
+    'value spliced into SQL': m('lib.mjs', 'jsonb_to_recordset($1::jsonb)', "jsonb_to_recordset('${JSON.stringify(doc.manifest)}'::jsonb)"),
+    'manifest tables not checked': m('lib.mjs', "  if (m.tables.map((x) => x.table).sort().join() !== [...names].sort().join()) throw new Error('tables differ');\n", ''),
+    'columns not checked': m('lib.mjs', "    if (doc.tables[table].some((r) => Object.keys(r).sort().join() !== want)) throw new Error('columns');\n", ''),
+    'user_id kept': m('lib.mjs', 'update r_profiles set user_id = null; ', ''),
   };
-  // keygen --check refuses an unencrypted key by looking for the header: naming it is not holding a key.
-  assert.deepEqual(backupMjsProblems({ ...GOOD_MJS, 'seal.mjs': (GOOD_MJS['seal.mjs'] ?? '') + "const ENC = pem.includes('-----BEGIN ENCRYPTED PRIVATE KEY-----');\n" }), []);
   for (const [what, files] of Object.entries(bad)) {
     assert.notDeepEqual(files, GOOD_MJS, `mutation "${what}" did not apply`);
     assert.ok(backupMjsProblems(files).length > 0, what);

@@ -1142,3 +1142,52 @@ Tester's `holidays.test.js` covers the rest.
 - **B-02:** `holidays` and `work_rules` are granted to `backup_reader` but missing from `lib.mjs` `TABLES` (Backend).
 - **F-09:** a server error code, `rules_past`, has no frontend text (Frontend).
 - **K-08 (T-87) now passes:** `decide_correction` no longer marks a supervisor's approval past the window. That was fixed elsewhere; re-checked here.
+
+
+## Order S-15 (2026-12-22): backups move to Google Drive
+
+**Design review:** sound. "No extra encryption" was accepted on the owner's 2-step verification, with the folder and script never shared (THREAT_MODEL 5.28, T-140).
+
+### Re-review of c09ac63..13c1b91 (37 commits): no High, no Medium
+- **Backup functions (5ce2f8a, 42d2ecb):**
+  - a wrong, null, over-long or not-yet-made key is `forbidden` before anything is written;
+  - the key is checked with `=` against the one stored hash;
+  - only right-key calls count, 1000 an hour;
+  - `backup_page` serves only `private.backup_tables()`, with names through `%I`, the key column's type taken from the catalog, and `p_after` as a parameter;
+  - `new_backup_key` refuses a signed-in session, and nothing in `private` is callable by clients.
+
+  The catalog sweep shows anon can call only `ping`, `backup_page` and `backup_done`, with no direct table access beyond SELECT on profiles and status_codes. tests/db/drive_backup.test.js covers each case.
+- **restore.mjs (13c1b91):**
+  - the manifest must name exactly `TABLES`, and the working copy also requires the same keys;
+  - all SQL names come from `TABLES`, and every value is a parameter;
+  - each row must have exactly this database's columns, and `user_id` is cleared;
+  - it asks yes before it connects, and the URL comes from a hidden prompt and is never stored or printed;
+  - `backup_reader` is NOLOGIN with no password.
+- **Drive script (d1c2f12, 3a8edbc, 5eca431):** CI-14 passes on the committed script, and CI-14b now passes.
+- **The rest:**
+  - **d5f6679:** `save_day` refuses everyone's own row, which closes this audit's Medium.
+  - **8a0a551:** `get_job_health` is HR only, rate-limited, and returns no job command or return message.
+  - **5359477, 37bbc95:** `night_close` creates no overtime for daytime rows.
+  - **b9575c4:** `export_all` is still HR only and audited, now with the year.
+  - **8e2c09f, 37edb3c, e6c4658:** each is a narrowing check.
+  - **03b2e28, 1b63250:** CI fails closed.
+  - **9414ea3:** every preload is pinned and already allowed by the CSP.
+  - **Frontend:** no new DOM sink, and `_headers` is unchanged.
+- **Low, carried:**
+  - T-23: the preloads carry no SRI;
+  - `backup_reader` keeps its select grants (harmless while NOLOGIN; revoke them when convenient);
+  - T-141's child-first order is in the working copy of lib.mjs, not yet committed.
+
+**Run:** `node --test security` gives 112 tests: 110 pass, 0 fail, 2 skipped (CI-10: another session's server holds port 5199).
+
+### Test changes (security/ci.attack.test.js)
+- **CI-14 (new):** the Drive script and manifest. CI-14a is its self-check with 21 mutations.
+- **CI-14b:** `urlFetchWhitelist` is the Supabase host only. This is now a real test (5eca431).
+- **CI-15, CI-15b and CI-15c (new):** the restore.
+  - It never logs the URL or data, needs TLS, and writes no file.
+  - SQL is built only from `TABLES`, the manifest must match `TABLES`, and `user_id` is cleared.
+  - It asks yes before it connects, and the URL comes from `askHidden`.
+  - CI-15b has 17 mutations.
+- **CI-01e:** no key file of any kind is in the repo; the public-key pin is gone with 13c1b91.
+- **CI-02c:** no repository secret anywhere in the README, and the key goes only to Script Properties.
+- **CI-02d:** reworded only.

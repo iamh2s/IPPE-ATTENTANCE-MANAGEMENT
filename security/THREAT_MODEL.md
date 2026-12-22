@@ -116,7 +116,7 @@ Trust follows who wrote a value:
 
 - **T-17 Rate-limit bypass** (Medium). How: (a) the key is a value the client chooses; (b) a parallel burst passes because count-then-insert lets N concurrent calls through; (c) a call that raises rolls back its own log row, so only successful calls count; (d) per-RPC buckets multiply the budget (the current `schema.sql` counts per user and per RPC, so writes allow 30 per minute for each write RPC); (e) the log is writable. Control: key on `auth.uid()`; take a per-user `pg_advisory_xact_lock` before count and insert; fix the bucket rule in the contract (G-5); keep the log in `private` with no grants; prune old rows. Accept (c). Check: R-01 to R-07, review R-08.
 - **T-18 Quota exhaustion with the anon key** (Low, accepted). How: unlimited requests to PostgREST, Auth, Realtime and `ping`; Google users with no profile have no rate-limit row; huge `p_rows`; 366-day reads for all staff near the statement timeout (about 8 s for `authenticated`). Control: cheap checks first (array length, date range) before real work. Accept the platform limits.
-- **T-19 Paused or lost free project** (Low). Control: the keep-alive workflow, the daily encrypted backup (5.17), and the monthly HR CSV export (README).
+- **T-19 Paused or lost free project** (Low). Control: the keep-alive workflow, the daily Google Drive backup (5.28), and the monthly HR CSV export (README).
 
 ### 5.7 Browser
 
@@ -172,8 +172,8 @@ Workflows as of this pass: `ci-deploy.yml`, `db-deploy.yml`, `keepalive.yml`, `c
 
 ### 5.14 Backups on the owner's PC: retired (S-08)
 
-The PC backup (`backup.ps1`, `pg_dump` to Google Drive, unencrypted) and its threats T-49 to T-53 are gone; the daily encrypted backup in 5.17 replaced it.
-- **T-54 Deleted data lingers in backups** (Info) still holds. A removed person's data stays in the `monthly-` releases for up to 365 days, and in any offline copies. State this in the staff privacy notice.
+The PC backup (`backup.ps1`, `pg_dump` to Google Drive, unencrypted) and its threats T-49 to T-53 are gone; the GitHub backup in 5.17 replaced it, and the Drive backup in 5.28 replaced that.
+- **T-54 Deleted data lingers in backups** (Info) still holds. A removed person's data stays in the monthly Drive files for up to 365 days, plus 30 days in the Drive trash after pruning,, and in any offline copies. State this in the staff privacy notice.
 
 ### 5.15 Turnstile gate before Google sign-in (`js/gate.js`, `functions/api/verify.js`)
 
@@ -193,7 +193,9 @@ The PC backup (`backup.ps1`, `pg_dump` to Google Drive, unencrypted) and its thr
 | T-61 | A copied access token is used after a timeout | Low | `signOut` revokes this session's refresh token on a best-effort basis. The access token stays valid until it expires (default 1 h). |
 | T-62 | Unsaved marks are dropped by a timeout | Low (integrity: none) | Nothing partial is written. The idle warning gives 60 s and the cap warning 5 min. The supervisor re-marks. |
 
-### 5.17 Daily encrypted backup in a private GitHub repo (`scripts/backup/backup-repo-workflow.yml`, `scripts/backup/*.mjs`, S-08)
+### 5.17 Daily encrypted backup in a private GitHub repo (`scripts/backup/backup-repo-workflow.yml`, `scripts/backup/*.mjs`, S-08): retired
+
+**Retired on 2026-12-22.** The Google Drive backup in 5.28 replaced it. 21dc116 deleted the template, and 13c1b91 removed export, keygen, seal and the public key. This section stays as history, and T-63 to T-74 are not reused. Every schema run makes `backup_reader` NOLOGIN with no password (T-144). The owner still deletes the `SUPABASE_BACKUP_DB_URL` secret and the old releases in the private repo.
 
 **The flow.** The private repo `ippe-attendance-backups` holds the workflow (a copy of the template), the repository secret `SUPABASE_BACKUP_DB_URL`, and the backups as release assets. It is in the HR GitHub account, separate from the code account (master, S-08). Public docs and tests never name that account. The public repo holds no backup workflow and no DB secret (CI-02, CI-02b, CI-02d).
 
@@ -374,6 +376,33 @@ A person asks for CL, SL, HL, LOP or CO, from 7 days back to 90 ahead, over at m
 | T-130 | **The import changes roles, links or more than one batch's worth.** | High if open | **Mitigated** (Tester). Only the listed keys pass (`role`, `active`, `supervisor_id`, `user_id` can't be set); all or nothing; at most `max_rows()`; `worker_type` must be `staff` or `labour`. |
 | T-131 | **Formula cells.** The import refuses a name or department that starts with `=`, `+`, `-` or `@`, but not an `emp_code`. | Info | **Accepted.** CSV writers prefix such cells with `'` (`js/report.js`) and the .xlsx writer writes inline strings, so nothing runs as a formula. |
 
+### 5.28 Daily backup to Google Drive (`scripts/backup/drive-backup.gs`, `appsscript.json`, `backup_page`, `backup_done`, S-15)
+
+**The flow.** An Apps Script in the owner's Google account runs daily between 01:00 and 02:00 India time.
+1. It calls the anon-callable SECURITY DEFINER RPC `backup_page(p_key, …)`: first for the manifest, then for each table page by page.
+2. It writes one gzipped JSON file a day into a Drive folder it created itself. It keeps 30 daily files, plus the 1st of each month for 12 months.
+3. It records the run with `backup_done`, which `get_job_health` reports as late after 26 h.
+
+The key is 32 random bytes. The owner makes it with `private.new_backup_key()` in the SQL Editor. The database keeps only its SHA-256 hash in `private.backup_keys`, and the key itself lives in Script Properties and the owner's password manager. There is no extra encryption in Drive, by the owner's decision (T-140).
+
+**Status (2026-12-22):**
+- The script, manifest, README and restore are checked by CI-14, CI-14a, CI-14b, CI-02c, CI-15, CI-15b and CI-15c.
+- The database side (5ce2f8a, 42d2ecb) was reviewed in S-15; its DB test is A-01.
+
+| ID | Threat | Rating | Control and status |
+|---|---|---|---|
+| T-135 | **The backup key leaks.** With the public anon key it reads every table: emails, phones, GPS check-ins and the audit. | Medium | A random 256-bit key, stored hashed. It is never in the repo, chat or a URL, and running `new_backup_key()` again rotates it. The script and folder are never shared. CI-14: no secret in either file, and the key only as `p_key`. |
+| T-136 | **The key or data reaches a log.** Supabase's API logs keep the URL, and Google emails a failed run's error text. | Low | **Mitigated** (CI-14). Every call is a POST with the key in the JSON body. Nothing is logged. An error carries only the function, the HTTP code, row counts, or a bare `[a-z0-9_]` database code; the reply body is never read before a 200. |
+| T-137 | **Wrong-key floods** block the nightly run or fill `rate_log`. | Medium if open | **Pending the schema review.** The key is checked first, and a wrong key gets `forbidden` and writes nothing. Only right-key calls count toward the global rate limit. A 256-bit key can't be guessed, so a wrong-key limit isn't needed. |
+| T-138 | **A missing hash matches.** No key row, or a null compare (`is not distinct from`), lets any `p_key` through. | High if open | **Pending.** Compare with `=` against an existing row, and refuse when there is none. Needs a test: no row plus any key, and a null key, are both refused. |
+| T-139 | **`backup_page` reaches other tables:** `private.*`, `backup_keys`, `rate_log`, or an injected name. | High if open | **Pending.** Match `p_table` against a fixed list (the backup TABLES), build the query with `format('%I')`, and page with keyset paging. `new_backup_key` stays in `private` with no anon or authenticated grant, and refuses a signed-in session. |
+| T-140 | **The owner's Google account or the script is taken over:** files read or deleted, or the script edited to send the key elsewhere. | Medium, accepted | No extra encryption: the same account already opens the app as HR. Controls: 2-step verification, never sharing the folder or adding editors to the script, `drive.file` only, and no libraries or web app (CI-14). **Fixed** (5eca431, CI-14b): `urlFetchWhitelist` is the Supabase host only. |
+| T-141 | **No single snapshot.** Pages are read over minutes, so a child row can name a parent created after the parent table was read. | Medium | The script throws when a count differs from the manifest. **Routed:** the manifest goes child-first, so parents are read last (nothing is hard-deleted); the restore stays parent-first and checks counts in one transaction. |
+| T-142 | **A restore that fails or is fooled.** | Medium (availability) | **Mitigated** (13c1b91; CI-15, CI-15b, CI-15c; Tester's round trip in PGlite). `restore.mjs` checks the whole day folder in memory first: the format, the manifest's tables against its own `TABLES`, every part, the counts and each row's columns. Every table name in its SQL comes from `TABLES`, and values go in as parameters. It shows a summary and asks for yes before it connects. The URL is typed at a hidden prompt and never stored or printed, and `user_id` is cleared so people re-link. **Owner's list:** a real drill into a spare free project before real staff start. |
+| T-143 | **Scopes broader than needed.** | Low | **Mitigated** (CI-14). Exactly `drive.file`, `script.external_request` and `script.scriptapp`; Drive is the only advanced service, and there are no libraries, web app or API executable. |
+| T-144 | **The old `backup_reader` login** survives the switch. | Low | **Fixed** (13c1b91). Every `schema.sql` run sets `nologin password null`. Its select grants stay but need a login to be used. The owner deletes the GitHub secret. |
+| T-145 | **A forged `backup_done`** makes job health show green while nothing is saved. | Low | **Pending.** The same key check as `backup_page`, and the script calls it only after the file is created. |
+
 ## 6. Platform settings checklist (owner and devops)
 
 | Where | Value | Status |
@@ -432,7 +461,7 @@ A person asks for CL, SL, HL, LOP or CO, from 7 days back to 90 ahead, over at m
 - Since spec M a fake GPS position also pays comp-off: it can hold a labourer's evening ON "inside" a zone, and that time becomes automatic overtime (8 h = 1 comp-off day). The control is the approval: the supervisor or HR sees the ON, OFF and last-sighting times.
 - **No 2FA on the code GitHub account (owner's decision, S-11).**
   - **Risk:** a password takeover of that account can push to `main`. That deploys the app (Pages, plus `schema.sql` through db-deploy) and can replace the repo's Actions secrets, or push a workflow on `main` that uses them.
-  - **What limits it for the backups:** the backup job runs only the commit pinned in `CODE_REF`, so a takeover can't change what that job runs until someone bumps the pin after reviewing the diff (T-66). The backups live in the HR account, which the code account can't reach (T-67). Every change to `main` shows in the history and in GitHub's push emails.
+  - **What limits it for the backups:** the backup files live in the owner's Google Drive, which the code account can't reach. The Apps Script is pasted in by hand, so a push doesn't change it. A push can change `backup_page` through db-deploy, like any other function, but it can't delete or read the files already in Drive (5.28). Every change to `main` shows in the history and in GitHub's push emails.
   - **Not limited:** the live app and database schema. A takeover can change both through a normal push.
   - **Mitigation the owner keeps:** a long unique password, a passkey if the owner later agrees, and review of push notification emails.
   - **Revisit** if the code account gains collaborators or other repos.
