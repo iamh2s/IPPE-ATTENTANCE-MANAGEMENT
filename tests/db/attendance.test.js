@@ -285,6 +285,18 @@ describe('save_day', { skip: SKIP }, () => {
       await w.db.rpc(w.hr, 'set_active', { p_profile: w.hr2.id, p_active: false });
       await rejectsWith(save(w, w.hr2, await w.db.today(), [row(w.e1, 'P')]), 'inactive');
     });
+
+    test('nobody marks or clears their own day, HR included; HR marks another HR (security Medium)', async (t) => {
+      const w = await world(t);
+      const day = await w.db.today();
+      await rejectsWith(save(w, w.hr, day, [row(w.hr, 'P')]), 'forbidden');
+      await rejectsWith(save(w, w.hr, day, [row(w.e1, 'P'), row(w.hr, 'P')]), 'forbidden');  // in a batch too, all or nothing
+      assert.deepEqual(await w.db.attendanceOf(w.e1), []);
+      await save(w, w.hr2, day, [row(w.hr, 'CL')]);
+      await rejectsWith(save(w, w.hr, day, [row(w.hr, null)]), 'forbidden');  // clearing their own CL would give the day back
+      assert.equal((await w.db.attendanceOf(w.hr))[0].status, 'CL');
+      assert.deepEqual(await save(w, w.hr, day, [row(w.hr2, 'P')]), { saved: 1, deleted: 0 });
+    });
   });
 
   describe('input checks', () => {

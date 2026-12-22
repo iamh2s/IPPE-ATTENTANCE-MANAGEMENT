@@ -727,7 +727,8 @@ begin
 
   for v_row in select * from jsonb_to_recordset(p_rows) as x(employee_id uuid, status text, note text) loop
     select * into v_emp from public.profiles where id = v_row.employee_id;
-    if v_me.role = 'supervisor' and (v_emp.supervisor_id is distinct from v_me.id or v_emp.id = v_me.id) then
+    -- nobody marks or clears their own day, HR included (as decide_* and adjust_leave): a P on a holiday earns, a cleared CL comes back
+    if v_emp.id = v_me.id or (v_me.role = 'supervisor' and v_emp.supervisor_id is distinct from v_me.id) then
       raise exception 'forbidden';
     end if;
     if v_emp.id is null or not v_emp.active then raise exception 'invalid_input'; end if;
