@@ -34,6 +34,7 @@ describe('get_job_health', { skip: SKIP }, () => {
     assert.deepEqual(rows.map((r) => ({ ...r, last_run: r.last_run && new Date(r.last_run).toISOString() })), [
       { job: 'auto-absent', last_run: null, last_ok: null, fails_7d: 0, late: false },
       { job: 'auto-checkout', last_run: '2026-12-21T13:00:00.000Z', last_ok: true, fails_7d: 0, late: false },
+      { job: 'drive-backup', last_run: null, last_ok: null, fails_7d: 0, late: false },  // tests/db/drive_backup.test.js
       { job: 'night-close', last_run: '2026-12-21T18:35:00.000Z', last_ok: false, fails_7d: 1, late: false },
     ]);
     assert.ok(!JSON.stringify(rows).includes('secret detail') && !JSON.stringify(rows).includes('select'), 'no commands, no messages');
@@ -51,8 +52,8 @@ describe('get_job_health', { skip: SKIP }, () => {
     await denied(w.db.rpc('anon', 'get_job_health', {}));
   });
 
-  test('without pg_cron (a fresh project) HR gets an empty list', async (t) => {
+  test('without pg_cron (a fresh project) HR gets the Drive backup alone', async (t) => {
     const w = await world(t);
-    assert.deepEqual(await health(w), []);
+    assert.deepEqual(await health(w), [{ job: 'drive-backup', last_run: null, last_ok: null, fails_7d: 0, late: false }]);
   });
 });

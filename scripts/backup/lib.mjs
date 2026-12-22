@@ -1,11 +1,14 @@
 // Nightly backup v1 (docs/CONTRACT.md section 13): every statement export.mjs and restore.mjs run, in one place.
 // They go through a transport { exec(sql) -> rows, copyOut(sql, file), copyIn(sql, file), text(file) } over a Map of file name -> text:
 // postgres.js streams in production (pgTransport below), PGlite in tests/db/backup.test.js. Nothing touches the disk.
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { gunzipSync } from 'node:zlib';
 import postgres from 'postgres';
 
-const TABLES = [['profiles', 'id'], ['status_codes', 'code'], ['attendance', 'id'], ['zones', 'id'], ['checkins', 'id'], ['correction_requests', 'id'], ['holidays', 'id'], ['work_rules', 'effective_from'], ['leave_requests', 'id'], ['overtime_requests', 'id'], ['od_requests', 'id'], ['leave_adjustments', 'id'], ['permission_requests', 'id'], ['policies', 'key'], ['holiday_work_requests', 'id'], ['departments', 'id'], ['attendance_audit', 'id']];
+export const TABLES = [['profiles', 'id'], ['status_codes', 'code'], ['attendance', 'id'], ['zones', 'id'], ['checkins', 'id'], ['correction_requests', 'id'], ['holidays', 'id'], ['work_rules', 'effective_from'], ['leave_requests', 'id'], ['overtime_requests', 'id'], ['od_requests', 'id'], ['leave_adjustments', 'id'], ['permission_requests', 'id'], ['policies', 'key'], ['holiday_work_requests', 'id'], ['departments', 'id'], ['attendance_audit', 'id']];
 const CSV_OUT = 'with (format csv, header)';
 const CSV_IN = 'with (format csv, header match)'; // a file whose columns differ from the table's fails before anything changes
 
@@ -135,16 +138,25 @@ begin
   end if;
 end $$`;
 
+/** The table's columns in this database, comma separated, in order. */
+const columnsOf = async (t, table) => (await t.exec(`select string_agg(column_name::text, ',' order by ordinal_position) as columns
+    from information_schema.columns where table_schema = 'public' and table_name = '${table}'`))[0]?.columns;
+
+const columnsDiffer = (table) => Object.assign(new Error(`the backup's columns for ${table} don't match this database; use schema.sql and restore.mjs from the commit the summary shows, then run today's schema.sql`),
+  { code: 'COLUMNS_DIFFER' });
+
 /** The backup's CSV header must name the table's columns, in order: otherwise say so before COPY does, and what to do. */
 async function sameColumns(t, table) {
-  const [{ columns } = {}] = await t.exec(`select string_agg(column_name::text, ',' order by ordinal_position) as columns
-    from information_schema.columns where table_schema = 'public' and table_name = '${table}'`);
   const text = t.text(`${table}.csv`) ?? '';
   const header = (text.includes('\n') ? text.slice(0, text.indexOf('\n')) : text).replace(/\r$/, '');
-  if (header !== columns) {
-    throw Object.assign(new Error(`the backup's columns for ${table} don't match this database; use schema.sql and restore.mjs from the commit the summary shows, then run today's schema.sql`),
-      { code: 'COLUMNS_DIFFER' });
-  }
+  if (header !== await columnsOf(t, table)) throw columnsDiffer(table);
+}
+
+/** Both restores load into these temp tables, then LOAD moves them in. */
+async function staging(t, force) {
+  await t.exec(`set local restore.force = '${force ? 1 : 0}'`);
+  for (const [table] of TABLES) await t.exec(`create temp table r_${table} (like public.${table}) on commit drop`);
+  await t.exec(`create temp table r_manifest ("table" text, row_count bigint) on commit drop`);
 }
 
 /** Runs named steps in order; on failure rolls back an open transaction and tags the error with the step's name. */
@@ -181,19 +193,73 @@ export const runExport = (t) => steps(t, [
   ['commit', () => t.exec('commit')],
 ]);
 
-/** Loads a backup in one transaction. A target that already has data is refused unless force is true. */
-export const runRestore = (t, { force = false } = {}) => steps(t, [
+/** Loads a backup in one transaction. A target that already has data is refused unless force is true.
+ *  With drive (readDriveFolder's result) it loads that instead of the CSV files. */
+export const runRestore = (t, { force = false, drive = null } = {}) => (drive ? runRestoreJson(t, drive, { force }) : steps(t, [
   ['connect', () => t.exec(`set client_encoding = 'UTF8'`)],
   ['begin', () => t.exec('begin')],
-  ['staging tables', async () => {
-    await t.exec(`set local restore.force = '${force ? 1 : 0}'`);
-    for (const [table] of TABLES) await t.exec(`create temp table r_${table} (like public.${table}) on commit drop`);
-    await t.exec(`create temp table r_manifest ("table" text, row_count bigint) on commit drop`);
-  }],
+  ['staging tables', () => staging(t, force)],
   ...[...TABLES.map(([table]) => table), 'manifest'].map((name) => [`${name}.csv`, async () => {
     if (name !== 'manifest') await sameColumns(t, name);
     await t.copyIn(`copy r_${name} from stdin ${CSV_IN}`, `${name}.csv`);
   }]),
+  ['load', () => t.exec(LOAD)],
+  ['commit', () => t.exec('commit')],
+]));
+
+// The daily Google Drive backup (scripts/backup/drive-backup.gs): one folder per day, unzipped from Drive's download,
+// holding <table>-<n>.json.gz parts (each a JSON array of rows as stored) and manifest.json {format, taken_at, tables: [{table, key, rows, parts}]}.
+const DRIVE_FORMAT = 'ippe-backup-1';
+
+/** Reads and checks a day folder before any connection: this format, exactly the saved tables, every part and no other,
+ *  and each table's row count. Returns {format, taken_at, manifest: [{table, key, rows}], tables: {name: [rows]}}. */
+export function readDriveFolder(dir) {
+  const file = join(dir, 'manifest.json');
+  if (!existsSync(file)) throw new Error('the folder has no manifest.json: it is not a whole day of the backup');
+  let m = null;
+  try { m = JSON.parse(readFileSync(file, 'utf8')); } catch {}
+  if (m?.format !== DRIVE_FORMAT || !Array.isArray(m.tables) || !m.tables.every((x) => Number.isSafeInteger(x?.parts) && x.parts >= 0 && Number.isSafeInteger(x.rows))) {
+    throw new Error(`manifest.json is not an attendance backup (${DRIVE_FORMAT})`);
+  }
+  const names = TABLES.map(([t]) => t);
+  if (m.tables.map((x) => x.table).sort().join() !== [...names].sort().join()) {
+    throw new Error("the backup's tables don't match this restore; use restore.mjs from the release that made the backup");
+  }
+  const listed = new Set(m.tables.flatMap((x) => Array.from({ length: x.parts }, (_, i) => `${x.table}-${i + 1}.json.gz`)));
+  const stray = readdirSync(dir).find((f) => /^\w+-\d+\.json\.gz$/.test(f) && !listed.has(f));
+  if (stray) throw new Error(`${visible(stray)} is not in the manifest: the folder mixes two backups`);
+  const tables = {};
+  for (const x of m.tables) {
+    let rows = [];
+    for (let n = 1; n <= x.parts; n++) {
+      const part = `${x.table}-${n}.json.gz`;
+      if (!existsSync(join(dir, part))) throw new Error(`${part} is missing: download the whole day folder again`);
+      const got = JSON.parse(gunzipSync(readFileSync(join(dir, part))).toString('utf8'));
+      if (!Array.isArray(got)) throw new Error(`${part} is not an attendance backup part`);
+      rows = rows.concat(got); // a part is up to 50,000 rows: too many to spread into push()
+    }
+    if (rows.length !== x.rows) throw new Error(`${x.table}: ${rows.length} rows, the manifest says ${x.rows}`);
+    tables[x.table] = rows;
+  }
+  return { format: m.format, taken_at: m.taken_at, manifest: m.tables.map(({ table, key, rows }) => ({ table, key, rows })), tables };
+}
+
+/** Loads a Drive backup (readDriveFolder's result) in one transaction: each table's rows into its staging table with
+ *  jsonb_populate_recordset, after checking every row has exactly this database's columns, then the same LOAD as the CSV
+ *  restore, which checks the counts against the manifest. */
+export const runRestoreJson = (t, doc, { force = false } = {}) => steps(t, [
+  ['connect', () => t.exec(`set client_encoding = 'UTF8'`)],
+  ['begin', () => t.exec('begin')],
+  ['staging tables', () => staging(t, force)],
+  ...TABLES.map(([table]) => [table, async () => {
+    const want = (await columnsOf(t, table)).split(',').sort().join();
+    const rows = doc.tables[table];
+    if (rows.some((r) => r === null || typeof r !== 'object' || Object.keys(r).sort().join() !== want)) throw columnsDiffer(table);
+    for (let i = 0; i < rows.length; i += 5000) { // one parameter per 5000 rows
+      await t.exec(`insert into r_${table} select * from jsonb_populate_recordset(null::r_${table}, $1::jsonb)`, [JSON.stringify(rows.slice(i, i + 5000))]);
+    }
+  }]),
+  ['manifest', () => t.exec(`insert into r_manifest select m."table", m.rows from jsonb_to_recordset($1::jsonb) m("table" text, rows bigint)`, [JSON.stringify(doc.manifest)])],
   ['load', () => t.exec(LOAD)],
   ['commit', () => t.exec('commit')],
 ]);
@@ -231,11 +297,20 @@ export function summarize(files) {
     .map(visible).join('\n');
 }
 
-/** Shows the summary and restores only if the answer is "yes". open() connects; nothing calls it otherwise. */
-export async function restoreFile(files, { ask, print, open, force = false }) {
-  print(summarize(files));
+/** The same check for a Drive backup (readDriveFolder's result). */
+export function summarizeDrive(doc) {
+  const hr = doc.tables.profiles.filter((p) => p.role === 'hr').map((p) => `  ${p.email}`);
+  return [`Backup made: ${doc.taken_at}`, ...doc.manifest.map((m) => `  ${m.table}: ${m.rows} rows`), `HR profiles (${hr.length}):`, ...hr]
+    .map((line) => visible(String(line))).join('\n');
+}
+
+/** Shows the summary and restores only if the answer is "yes". open() connects; nothing calls it otherwise.
+ *  backup is the decrypted files (a Map, the older encrypted backup) or a Drive backup (readDriveFolder). */
+export async function restoreFile(backup, { ask, print, open, force = false }) {
+  const csv = backup instanceof Map;
+  print(csv ? summarize(backup) : summarizeDrive(backup));
   if ((await ask('Type yes to restore this backup, anything else to stop: ')).trim() !== 'yes') return false;
-  await runRestore(await open(), { force });
+  await runRestore(await open(), { force, drive: csv ? null : backup });
   return true;
 }
 
@@ -256,7 +331,7 @@ export const connect = (pass = process.env.PGPASSWORD) => postgres({
 
 /** The production transport: COPY data streamed between the server and the in-memory files. */
 export const pgTransport = (sql, files) => ({
-  exec: (q) => sql.unsafe(q),
+  exec: (q, params) => (params ? sql.unsafe(q, params) : sql.unsafe(q)),
   async copyOut(q, file) {
     const chunks = [];
     for await (const chunk of await sql.unsafe(q).readable()) chunks.push(Buffer.from(chunk));

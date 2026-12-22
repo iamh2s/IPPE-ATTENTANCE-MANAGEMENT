@@ -233,18 +233,20 @@ language sql stable security definer set search_path = '' as $$
   )
 $$;
 
--- Sliding one-minute window per user and class ('write', 'read' or 'link').
+-- Sliding one-minute window per user and class ('write', 'read', 'link' or 'backup').
 -- The per-user lock makes parallel calls wait, so they cannot all read the same count.
 -- shortcut: a failing call rolls back its own log row, so only successful calls count; fine while failed calls change nothing.
 create or replace function private.check_rate(p_class text, p_max int) returns void
 language plpgsql security definer set search_path = '' as $$
+declare
+  v_who uuid := coalesce(auth.uid(), '00000000-0000-0000-0000-000000000000');  -- anon (the Drive backup) has no uid: one shared budget
 begin
-  perform pg_advisory_xact_lock(hashtextextended(auth.uid()::text, 0));
-  delete from private.rate_log where user_id = auth.uid() and called_at < now() - interval '1 minute';
-  if (select count(*) from private.rate_log where user_id = auth.uid() and rpc = p_class) >= p_max then
+  perform pg_advisory_xact_lock(hashtextextended(v_who::text, 0));
+  delete from private.rate_log where user_id = v_who and called_at < now() - interval '1 minute';
+  if (select count(*) from private.rate_log where user_id = v_who and rpc = p_class) >= p_max then
     raise exception 'rate_limited';
   end if;
-  insert into private.rate_log (user_id, rpc) values (auth.uid(), p_class);
+  insert into private.rate_log (user_id, rpc) values (v_who, p_class);
 end $$;
 
 -- Locks every active HR row in id order. set_role, set_active and set_owner take it before their target row, and both guards
@@ -2625,25 +2627,134 @@ begin
   end if;
 end $$;
 
--- Job health for HR (devops: nobody learned when a pg_cron job failed). One item per job in cron.job:
--- {job, last_run, last_ok, fails_7d, late}. last_run: start of the latest run, null if it never ran; last_ok: that run's
--- status = 'succeeded'; fails_7d: failed runs in 7 days; late: it ran, but over 26 h ago (never run is no alarm).
--- No command text, no return messages. Without pg_cron (tests, a fresh project): [].
+-- ===========================================================================
+-- Daily backup to Google Drive (scripts/backup/drive-backup.gs, docs/CONTRACT.md section 13)
+-- ===========================================================================
+-- The owner's Apps Script calls backup_page as anon with a secret key, page by page, writes the day's folder to Drive,
+-- then calls backup_done. The database keeps only the key's sha256 (one row) and each success (for get_job_health).
+create table if not exists private.backup_keys (
+  id         boolean primary key default true check (id),  -- one row
+  hash       bytea not null,
+  created_at timestamptz not null default now()
+);
+create table if not exists private.backup_runs (
+  id         bigint generated always as identity primary key,
+  done_at    timestamptz not null default now(),
+  total_rows bigint not null check (total_rows >= 0)
+);
+alter table private.backup_keys enable row level security;
+alter table private.backup_runs enable row level security;
+
+-- The tables the backup saves, in order, and the key it pages by: scripts/backup/lib.mjs TABLES (tests/db/drive_backup.test.js
+-- keeps them equal, and every public table in one or named as left out).
+create or replace function private.backup_tables() returns table (ord int, name text, key text)
+language sql immutable set search_path = '' as $$
+  select * from (values (1, 'profiles', 'id'), (2, 'status_codes', 'code'), (3, 'attendance', 'id'), (4, 'zones', 'id'),
+    (5, 'checkins', 'id'), (6, 'correction_requests', 'id'), (7, 'holidays', 'id'), (8, 'work_rules', 'effective_from'),
+    (9, 'leave_requests', 'id'), (10, 'overtime_requests', 'id'), (11, 'od_requests', 'id'), (12, 'leave_adjustments', 'id'),
+    (13, 'permission_requests', 'id'), (14, 'policies', 'key'), (15, 'holiday_work_requests', 'id'), (16, 'departments', 'id'),
+    (17, 'attendance_audit', 'id')) t(ord, name, key)
+$$;
+
+-- The backup key, made once in the SQL Editor:  select private.new_backup_key();  It is shown only now: put it in the Apps
+-- Script's Script Properties (BACKUP_KEY) and the password manager. Run again to replace it; the old key stops working.
+-- 32 bytes: sha256 of two gen_random_uuid() (the server's strong random, 244 random bits); pgcrypto is not needed.
+create or replace function private.new_backup_key() returns text
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_key text := encode(sha256(uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid())), 'hex');
+begin
+  if auth.uid() is not null then raise exception 'new_backup_key: run this in the SQL Editor'; end if;
+  insert into private.backup_keys (id, hash, created_at) values (true, sha256(convert_to(v_key, 'UTF8')), now())
+  on conflict (id) do update set hash = excluded.hash, created_at = excluded.created_at;
+  return v_key;
+end $$;
+
+-- forbidden unless p_key is the current key. Then the rate check: anon has no uid, so all anon calls share one budget;
+-- checked only after the key, so calls with a wrong key cannot use up the real backup's budget.
+create or replace function private.check_backup_key(p_key text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if p_key is null or char_length(p_key) > 200
+     or not exists (select 1 from private.backup_keys k where k.hash = sha256(convert_to(p_key, 'UTF8'))) then
+    raise exception 'forbidden';
+  end if;
+  perform private.check_rate('backup', 300);  -- a backup makes one call per 5000 rows of each table, plus two
+end $$;
+
+-- p_table null: the head, {format: 'ippe-backup-1', taken_at, tables: [{table, key, rows}]}, in private.backup_tables() order.
+-- Else one page of that table in key order: {rows: [rows as stored], next: the page's last key as text, or null on the last
+-- page}; pass next as p_after for the following page. p_limit 1 to 5000. Each call is its own snapshot: the script compares
+-- the rows it read with the head's count. anon only (the grants below), with the key.
+create or replace function public.backup_page(p_key text, p_table text default null, p_after text default null, p_limit int default 2000)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_t     record;
+  v_type  text;
+  v_limit int := least(greatest(coalesce(p_limit, 2000), 1), 5000);
+  v_rows  jsonb;
+  v_n     bigint;
+  v_head  jsonb := '[]';
+begin
+  perform private.check_backup_key(p_key);
+  if p_table is null then
+    for v_t in select * from private.backup_tables() b order by b.ord loop
+      execute format('select count(*) from public.%I', v_t.name) into v_n;
+      v_head := v_head || jsonb_build_object('table', v_t.name, 'key', v_t.key, 'rows', v_n);
+    end loop;
+    return jsonb_build_object('format', 'ippe-backup-1', 'taken_at', now(), 'tables', v_head);
+  end if;
+  select * into v_t from private.backup_tables() b where b.name = p_table;
+  if v_t.name is null then raise exception 'invalid_input'; end if;
+  select format_type(a.atttypid, a.atttypmod) into v_type from pg_catalog.pg_attribute a
+   where a.attrelid = format('public.%I', v_t.name)::regclass and a.attname = v_t.key;
+  execute format('select coalesce(jsonb_agg(to_jsonb(x) order by x.%1$I), ''[]''), count(*)
+                    from (select * from public.%2$I t where $1 is null or t.%1$I > $1::%3$s order by t.%1$I limit $2) x',
+                 v_t.key, v_t.name, v_type)
+    into v_rows, v_n using p_after, v_limit;
+  return jsonb_build_object('rows', v_rows, 'next', case when v_n = v_limit then v_rows -> -1 ->> v_t.key end);
+exception
+  when data_exception then raise exception 'invalid_input';  -- a p_after that is no key of that table
+end $$;
+
+-- The script's last call, once the day's folder is whole in Drive: records the success get_job_health shows. {done_at}.
+create or replace function public.backup_done(p_key text, p_rows bigint)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_at timestamptz;
+begin
+  perform private.check_backup_key(p_key);
+  if p_rows is null or p_rows < 0 then raise exception 'invalid_input'; end if;
+  insert into private.backup_runs (total_rows) values (p_rows) returning done_at into v_at;
+  return jsonb_build_object('done_at', v_at);
+end $$;
+
+-- Job health for HR (devops: nobody learned when a pg_cron job failed). One item per job in cron.job, then the Drive backup:
+-- {job, last_run, last_ok, fails_7d, late}. A cron job: last_run is the start of its latest run, null if it never ran;
+-- last_ok that run's status = 'succeeded'; fails_7d its failed runs in 7 days. 'drive-backup': last_run is the last success
+-- (backup_done), last_ok true, fails_7d 0 (a failed run records nothing). late: it ran, but over 26 h ago; never run (null)
+-- is no alarm. No command text, no return messages. Without pg_cron the list has the Drive backup only.
 create or replace function public.get_job_health()
 returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_cron  jsonb := '[]';
+  v_drive timestamptz := (select max(b.done_at) from private.backup_runs b);
 begin
   perform private.require_hr();
   perform private.check_rate('read', private.read_limit());
-  if to_regclass('cron.job_run_details') is null then return '[]'; end if;
-  return coalesce((
-    select jsonb_agg(jsonb_build_object('job', j.jobname, 'last_run', r.start_time, 'last_ok', r.status = 'succeeded',
-             'fails_7d', (select count(*) from cron.job_run_details f
-                           where f.jobid = j.jobid and f.status = 'failed' and f.start_time > now() - interval '7 days'),
-             'late', coalesce(r.start_time < now() - interval '26 hours', false)) order by j.jobname)
-    from cron.job j
-    left join lateral (select d.start_time, d.status from cron.job_run_details d
-                        where d.jobid = j.jobid order by d.runid desc limit 1) r on true  -- runid rises with each run
-  ), '[]');
+  if to_regclass('cron.job_run_details') is not null then
+    v_cron := coalesce((
+      select jsonb_agg(jsonb_build_object('job', j.jobname, 'last_run', r.start_time, 'last_ok', r.status = 'succeeded',
+               'fails_7d', (select count(*) from cron.job_run_details f
+                             where f.jobid = j.jobid and f.status = 'failed' and f.start_time > now() - interval '7 days'),
+               'late', coalesce(r.start_time < now() - interval '26 hours', false)) order by j.jobname)
+      from cron.job j
+      left join lateral (select d.start_time, d.status from cron.job_run_details d
+                          where d.jobid = j.jobid order by d.runid desc limit 1) r on true  -- runid rises with each run
+    ), '[]');
+  end if;
+  return v_cron || jsonb_build_array(jsonb_build_object('job', 'drive-backup', 'last_run', v_drive,
+    'last_ok', case when v_drive is not null then true end, 'fails_7d', 0, 'late', coalesce(v_drive < now() - interval '26 hours', false)));
 end $$;
 
 -- HR sets an entry's hours, waiting or approved (R6), with a plain-text reason (M3): 0 to 480, so work past midnight can be
@@ -2701,6 +2812,9 @@ grant select on public.profiles, public.status_codes to authenticated;
 revoke execute on all functions in schema public, private from public, anon, authenticated;
 grant execute on all functions in schema public to authenticated;
 grant execute on function public.ping() to anon;
+-- The Drive backup's two calls: anon only, and each needs the backup key (the Apps Script has nothing else).
+revoke execute on function public.backup_page(text, text, text, int), public.backup_done(text, bigint) from authenticated;
+grant execute on function public.backup_page(text, text, text, int), public.backup_done(text, bigint) to anon;
 
 -- The two read policies call these as the signed-in user. PostgREST does not expose this schema.
 grant usage on schema private to authenticated;

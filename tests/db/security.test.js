@@ -21,7 +21,9 @@ const RPCS = [
   'get_departments', 'save_department', 'set_owner',                    // slice L (Backend)
   'set_overtime_minutes',                                                // spec M (Backend)
   'get_job_health',                                                      // job health for HR (Backend)
+  'backup_page', 'backup_done',                                          // Drive backup, anon with the key (Backend)
 ];
+const ANON_ONLY = ['backup_page', 'backup_done']; // the Drive backup's calls: signed-in users cannot run them
 const TABLES = ['profiles', 'status_codes', 'attendance', 'attendance_audit', 'checkins', 'zones', 'correction_requests', 'holidays'];
 
 describe('privileges and structure', { skip: SKIP }, () => {
@@ -53,15 +55,15 @@ describe('privileges and structure', { skip: SKIP }, () => {
     }
   });
 
-  test('anon can execute ping and nothing else; the schema also has no function reachable through PUBLIC', async (t) => {
+  test('anon can execute ping and the Drive backup\'s two calls (they need the backup key), nothing else; nothing is reachable through PUBLIC', async (t) => {
     const { db } = await world(t);
     const rows = await db.sql(`select n.nspname || '.' || p.proname as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                                where n.nspname in ('public', 'private') and p.prokind = 'f' and has_function_privilege('anon', p.oid, 'execute')
                                order by 1`);
-    assert.deepEqual(rows, [{ f: 'public.ping' }]);
+    assert.deepEqual(rows, [{ f: 'public.backup_done' }, { f: 'public.backup_page' }, { f: 'public.ping' }]);
   });
 
-  test('anon: ping works, every other RPC is permission denied, tables are unreadable', async (t) => {
+  test('anon: ping works, every other RPC (but the Drive backup\'s two, which need the key) is permission denied, tables are unreadable', async (t) => {
     const w = await world(t);
     assert.equal(await w.db.rpc('anon', 'ping'), 'ok');
     const calls = {
@@ -97,7 +99,7 @@ describe('privileges and structure', { skip: SKIP }, () => {
     const rows = await db.sql(`select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                                where n.nspname = 'public' and p.prokind = 'f' and has_function_privilege('authenticated', p.oid, 'execute')
                                order by 1`);
-    assert.deepEqual(rows.map((r) => r.proname), [...RPCS].sort());
+    assert.deepEqual(rows.map((r) => r.proname), RPCS.filter((f) => !ANON_ONLY.includes(f)).sort());
   });
 
   test('helper functions that can write are not callable by clients (only read-only RLS helpers may be)', async (t) => {

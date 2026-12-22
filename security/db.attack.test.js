@@ -351,12 +351,15 @@ describe('P: what PostgREST reads would expose', { skip: SKIP }, () => {
 });
 
 describe('A: what anon can run', { skip: SKIP }, () => {
-  test('A-01 (S-02) anon runs no SECURITY DEFINER code, and ping still answers ok', async (t) => {
+  test('A-01 (S-02) anon runs no SECURITY DEFINER code but the Drive backup\'s two calls, which refuse without the key; ping still answers ok', async (t) => {
       const w = await world(t);
       assert.equal(await w.db.rpc('anon', 'ping'), 'ok');
       const rows = await w.db.sql(`select p.oid::regprocedure::text as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                                     where n.nspname in ('public', 'private') and p.prosecdef and has_function_privilege('anon', p.oid, 'execute')`);
-      assert.deepEqual(rows, []);
+      assert.deepEqual(rows.map((r) => r.f).sort(), ['backup_done(text,bigint)', 'backup_page(text,text,text,integer)']);
+      for (const [name, args] of [['backup_page', { p_key: 'guess' }], ['backup_done', { p_key: 'guess', p_rows: 0 }]]) {
+        await assert.rejects(w.db.rpc('anon', name, args), /forbidden/);  // no key made yet, and a guess is not it
+      }
     });
 });
 
