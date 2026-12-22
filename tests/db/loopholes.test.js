@@ -12,14 +12,14 @@ const approvedLeave = async (w, who, day) => {
 };
 
 describe('loopholes found by the tester (todo until fixed)', { skip: SKIP }, () => {
-  test('LH-01 (Low) a permission cannot be asked for a day that is already approved leave', { todo: 'bug' }, async (t) => {
+  test('LH-01 (Low) a permission cannot be asked for a day that is already approved leave', async (t) => {
     const w = await world(t);
     await approvedLeave(w, w.e1, '2026-12-29');
     // Today the request is accepted and HR can only reject it later (decide_permission says day_marked).
     await rejectsWith(rpc(w, w.e1, 'request_permission', { p: { att_date: '2026-12-29', from: '10:00', to: '11:00', reason: 'Bank' } }), 'overlap');
   });
 
-  test('LH-02 (Low) an OD cannot be asked for a day that is already approved leave', { todo: 'bug' }, async (t) => {
+  test('LH-02 (Low) an OD cannot be asked for a day that is already approved leave', async (t) => {
     const w = await world(t);
     await approvedLeave(w, w.e1, '2026-12-29');
     await rejectsWith(rpc(w, w.e1, 'request_od', { p: { att_date: '2026-12-29', place: 'Client', reason: 'Visit' } }), 'overlap');

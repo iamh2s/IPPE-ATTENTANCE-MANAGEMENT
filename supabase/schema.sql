@@ -1776,7 +1776,9 @@ begin
   end if;
   if private.is_off_day(v_day) then raise exception 'off_day'; end if;  -- no OD on a Sunday or company holiday (the owner, 2026-12-16)
   perform 1 from public.profiles where id = v_emp for update;  -- one request at a time per person
-  if exists (select 1 from public.od_requests r where r.employee_id = v_emp and r.att_date = v_day and r.status in ('pending', 'approved')) then
+  if exists (select 1 from public.od_requests r where r.employee_id = v_emp and r.att_date = v_day and r.status in ('pending', 'approved'))
+             or exists (select 1 from public.leave_requests l where l.employee_id = v_emp and l.status = 'approved'  -- a day of approved leave (LH-01, LH-02)
+                        and v_day between l.from_date and l.to_date) then
     raise exception 'overlap';
   end if;
   insert into public.od_requests (employee_id, att_date, place, reason, requested_by)
@@ -2094,7 +2096,9 @@ begin
   end if;
   perform 1 from public.profiles where id = v_me.id for update;  -- one request at a time per person
   if exists (select 1 from public.permission_requests r where r.employee_id = v_me.id and r.att_date = v_day
-             and r.status in ('pending', 'approved')) then
+             and r.status in ('pending', 'approved'))
+             or exists (select 1 from public.leave_requests l where l.employee_id = v_me.id and l.status = 'approved'  -- a day of approved leave (LH-01, LH-02)
+                        and v_day between l.from_date and l.to_date) then
     raise exception 'overlap';
   end if;
   insert into public.permission_requests (employee_id, att_date, from_min, to_min, reason)
