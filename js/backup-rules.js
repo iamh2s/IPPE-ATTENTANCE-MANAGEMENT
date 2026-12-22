@@ -13,11 +13,12 @@ const cell = (v) => {
 };
 
 /** data: the export_all reply { table: [rows] }. Returns the sheets for toXlsx: an info sheet, then one per table in the server's order. */
-export function backupSheets(data, day) {
+export function backupSheets(data, day, year = null) {
   const tables = Object.entries(data);
   const info = [
     [{ v: 'IPPE attendance backup', s: 'title' }, { v: '', s: 'title' }],
     [{ v: 'Made on', s: 'head' }, { v: day, s: 'cell' }],
+    ...(year ? [[{ v: 'Records of year', s: 'head' }, { v: year, s: 'cell' }], [{ v: 'Check-ins and the audit log are not in this file. They are in the nightly Google Drive backup.', s: 'cell' }]] : []),
     [{ v: 'Table', s: 'head' }, { v: 'Rows', s: 'head' }],
     ...tables.map(([name, rows]) => [{ v: name, s: 'cell' }, { v: rows.length, s: 'cell' }]),
   ];
@@ -33,4 +34,4 @@ export function backupSheets(data, day) {
   ];
 }
 
-export const backupFile = (data, day) => toXlsx({ styles: STYLES, sheets: backupSheets(data, day) });
+export const backupFile = (data, day, year) => toXlsx({ styles: STYLES, sheets: backupSheets(data, day, year) });

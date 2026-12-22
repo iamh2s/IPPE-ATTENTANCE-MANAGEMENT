@@ -731,8 +731,9 @@
       <button id="aud-csv" type="button" class="btn">Download CSV</button>
     </form>
     <div class="bar no-print">
+      <label class="field"><span>Year of records in the file</span><select id="bk-year"></select></label>
       <button id="bk-btn" type="button" class="btn">Download full backup (Excel)</button>
-      <p class="note">Every table in one workbook, one sheet each. It holds everyone's data, so keep it private. Each download is recorded in this log.</p>
+      <p class="note">Every table in one workbook, one sheet each, with the records of the year you pick. Check-ins and the audit log are not in it: they are in the nightly Google Drive backup. It holds everyone's data, so keep it private. Each download is recorded in this log.</p>
     </div>
     <div class="table-wrap tall" tabindex="0" role="region" aria-label="Audit log table">
       <table id="aud-table">
