@@ -11,7 +11,7 @@ register(
       if (c.parentURL?.includes('/js/dashboard.js')) {
         if (s === './api.js') return { url: 'data:text/javascript,' + encodeURIComponent('export const state = globalThis.__db.state; export const rpc = (...a) => globalThis.__db.rpc(...a);'), shortCircuit: true };
         if (s === './checkin.js') return { url: 'data:text/javascript,' + encodeURIComponent('export const init = (cb) => { globalThis.__db.afterAction = cb; }, show = () => {};'), shortCircuit: true };
-        if (['./balance.js', './holiday-work.js', './overtime.js', './today.js'].includes(s)) return { url: 'data:text/javascript,' + encodeURIComponent('export const init = () => {}, show = () => {}, refresh = () => {}, quiet = () => {};'), shortCircuit: true };
+        if (['./balance.js', './holiday-work.js', './overtime.js', './job-health.js', './today.js'].includes(s)) return { url: 'data:text/javascript,' + encodeURIComponent('export const init = () => {}, show = () => {}, refresh = () => {}, quiet = () => {};'), shortCircuit: true };
       }
       return next(s, c);
     }`),

@@ -7,6 +7,7 @@ import { tenureBadge } from './tenure.js';
 import * as balance from './balance.js';
 import * as holidayWork from './holiday-work.js';
 import * as overtime from './overtime.js';
+import * as jobHealth from './job-health.js';
 import * as todayCard from './today.js';
 import { rosterOf } from './today-rules.js';
 import { audience, compTip, UNMARKED_TIP } from './dash-tips.js';
@@ -73,7 +74,7 @@ export function init() {
     setTimeout(() => off(btn, false), 10000);
     btn.textContent = 'Refreshing…';
     // Refresh re-reads the check-in card too
-    await Promise.allSettled([checkin.show(), todayCard.refresh(), balance.show(), holidayWork.show(), overtime.show(), load(true)]);
+    await Promise.allSettled([checkin.show(), todayCard.refresh(), balance.show(), holidayWork.show(), overtime.show(), jobHealth.show(), load(true)]);
     btn.textContent = 'Refresh';
     if (!$('#alert').textContent) say(`Refreshed ${fmtTime(new Date())}.`, 'info'); // a failure keeps its own message
   });
@@ -92,6 +93,7 @@ export async function show() {
   balance.show();
   holidayWork.show();
   overtime.show();
+  jobHealth.show();
   if (cache?.day === today()) render(false);
   else await load(false);
 }
