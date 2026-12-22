@@ -2585,7 +2585,7 @@ begin
   end if;
   perform 1 from public.profiles where id = p_row.employee_id for update;  -- as request_overtime: one entry per day
   select * into v_r from public.overtime_requests where employee_id = p_row.employee_id and att_date = p_row.att_date
-     and status in ('pending', 'approved');
+     and status in ('pending', 'approved') for update;  -- waits for an approval or HR's hours in flight, then reads them
   if v_r.id is null and not exists (select 1 from public.overtime_requests where employee_id = p_row.employee_id and att_date = p_row.att_date) then
     insert into public.overtime_requests (employee_id, att_date, from_min, to_min, note, minutes)
     values (p_row.employee_id, p_row.att_date, private.india_min(v_from),
