@@ -1,7 +1,7 @@
 // Dashboard: today's numbers, this week, this month, the team, comp-off. Every role.
 // Two reads per session (get_attendance for the week and month, get_comp_off for me), then cached; Refresh and a save on Mark re-read.
 import { rpc, state } from './api.js';
-import { $, el, family, initials, run, off, on, stamp, today, addDays, fmtDate, weekday } from './dom.js';
+import { $, el, family, initials, run, off, on, say, stamp, today, addDays, fmtDate, fmtTime, weekday } from './dom.js';
 import * as checkin from './checkin.js';
 import { tenureBadge } from './tenure.js';
 import * as balance from './balance.js';
@@ -14,6 +14,7 @@ import { audience, compTip, UNMARKED_TIP } from './dash-tips.js';
 const fresh = stamp();
 let cache = null; // { day, rows, co }
 let seq = 0;
+let running = null; // the load in flight
 
 // Called after a save on Mark: the numbers are stale, and so is the bell.
 export const invalidate = () => {
@@ -66,15 +67,15 @@ export function init() {
     todayCard.quiet();
   });
   todayCard.init();
-  on($('#dash-refresh'), () => {
-    off($('#dash-refresh'), true); // 10 s pause: Refresh costs 5 reads (+2 a minute from the Today poll), so at most 6 x 5 + 2 = 32 of the 60 reads a minute
-    setTimeout(() => off($('#dash-refresh'), false), 10000);
-    checkin.show(); // Refresh re-reads the check-in card too
-    todayCard.refresh();
-    balance.show();
-    holidayWork.show();
-    overtime.show();
-    load(true);
+  on($('#dash-refresh'), async () => {
+    const btn = $('#dash-refresh');
+    off(btn, true); // 10 s pause: Refresh costs 5 reads (+2 a minute from the Today poll), so at most 6 x 5 + 2 = 32 of the 60 reads a minute
+    setTimeout(() => off(btn, false), 10000);
+    btn.textContent = 'Refreshing…';
+    // Refresh re-reads the check-in card too
+    await Promise.allSettled([checkin.show(), todayCard.refresh(), balance.show(), holidayWork.show(), overtime.show(), load(true)]);
+    btn.textContent = 'Refresh';
+    if (!$('#alert').textContent) say(`Refreshed ${fmtTime(new Date())}.`, 'info'); // a failure keeps its own message
   });
 }
 
@@ -95,7 +96,17 @@ export async function show() {
   else await load(false);
 }
 
+// A background load that meets a running one is dropped. Refresh (announce) waits for it, then reads again.
 async function load(announce) {
+  while ($('#sec-dashboard').getAttribute('aria-busy') === 'true') {
+    if (!announce || !running) return;
+    await running;
+  }
+  running = go(announce);
+  return running;
+}
+
+async function go(announce) {
   const t = today();
   const mon = monday(t);
   const monthStart = `${t.slice(0, 8)}01`;

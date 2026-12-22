@@ -10,6 +10,7 @@ const fresh = stamp();
 let card = null;
 let active = false; // the signed-in person is a supervisor or HR
 let timer = null;
+let running = null; // the load in flight
 let marks = new Map(); // employee id -> status code, today
 let checks = new Map(); // employee id -> checkins row, today
 let shown = { counts: '', groups: '' }; // what is on screen: the live region and the lists change only when this does
@@ -61,8 +62,17 @@ const stop = () => {
 };
 
 // loud goes through run(), which clears and fills #alert. A background load calls rpc itself and keeps the last numbers.
+// A background load that meets a running one is dropped (the running answer is kept). The Refresh button waits for it, then reads again.
 async function load(loud) {
-  if (card.getAttribute('aria-busy') === 'true') return; // a load is running: keep its answer
+  while (card.getAttribute('aria-busy') === 'true') {
+    if (!loud || !running) return;
+    await running;
+  }
+  running = go(loud);
+  return running;
+}
+
+async function go(loud) {
   const t = today();
   const ok = fresh();
   const get = () => Promise.all([rpc('get_attendance', { p_from: t, p_to: t }), rpc('get_checkins', { p_from: t, p_to: t })]);

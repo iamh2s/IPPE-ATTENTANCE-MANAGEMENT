@@ -10,7 +10,8 @@ register(
     encodeURIComponent(`export async function resolve(s, c, next) {
       if (c.parentURL?.includes('/js/dashboard.js')) {
         if (s === './api.js') return { url: 'data:text/javascript,' + encodeURIComponent('export const state = globalThis.__db.state; export const rpc = (...a) => globalThis.__db.rpc(...a);'), shortCircuit: true };
-        if (['./checkin.js', './balance.js', './holiday-work.js', './overtime.js', './today.js'].includes(s)) return { url: 'data:text/javascript,' + encodeURIComponent('export const init = () => {}, show = () => {}, refresh = () => {}, quiet = () => {};'), shortCircuit: true };
+        if (s === './checkin.js') return { url: 'data:text/javascript,' + encodeURIComponent('export const init = (cb) => { globalThis.__db.afterAction = cb; }, show = () => {};'), shortCircuit: true };
+        if (['./balance.js', './holiday-work.js', './overtime.js', './today.js'].includes(s)) return { url: 'data:text/javascript,' + encodeURIComponent('export const init = () => {}, show = () => {}, refresh = () => {}, quiet = () => {};'), shortCircuit: true };
       }
       return next(s, c);
     }`),
@@ -152,4 +153,27 @@ test('DB-10 every id the dashboard script reads or writes exists on the page (th
   const ids = [...js.matchAll(/\$\(\s*[`'"]#([\w-]+)/g)].map((m) => m[1]);
   assert.ok(ids.length > 20);
   for (const id of ids) assert.match(html, new RegExp(`id="${id}"`), id);
+});
+
+test('DB-20 Refresh says it is working, waits for a read already running, reads again, then says it is done', async () => {
+  await open('employee', 'a');
+  const base = globalThis.__db.rpc;
+  let release;
+  const hold = new Promise((r) => (release = r));
+  globalThis.__db.rpc = async (...a) => (await hold, base(...a));
+  calls = [];
+  globalThis.__db.afterAction = globalThis.__db.afterAction; // the check-in card's callback starts a background read
+  globalThis.__db.afterAction();
+  await flush();
+  assert.equal(page['#sec-dashboard'].getAttribute('aria-busy'), 'true');
+  page['#dash-refresh'].fns.click();
+  await flush();
+  assert.equal(page['#dash-refresh'].textContent, 'Refreshing…');
+  assert.equal(page['#dash-refresh'].getAttribute('aria-disabled'), 'true');
+  assert.equal(calls.length, 0, 'both wait on the held read');
+  release();
+  await flush(); await flush();
+  assert.equal(calls.filter((c) => c[0] === 'get_attendance').length, 2, 'the background read, then the one Refresh asked for');
+  assert.equal(page['#dash-refresh'].textContent, 'Refresh');
+  assert.match(page['#status'].textContent, /^Refreshed /);
 });

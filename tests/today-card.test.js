@@ -184,7 +184,7 @@ test('the Refresh path reports a failure in #alert', async () => {
   assert.notEqual(page['#alert'].textContent, 'KEEP-ALERT');
 });
 
-test('an overlapping load is dropped while the card is busy, and the first answer is kept', async () => {
+test('an overlapping background load is dropped while the card is busy, and the first answer is kept', async () => {
   const m = await card();
   calls.length = 0;
   let open;
@@ -194,7 +194,7 @@ test('an overlapping load is dropped while the card is busy, and the first answe
   assert.equal(page['.dash'].after_[0].getAttribute('aria-busy'), 'true');
   m.quiet();
   mock.timers.tick(60000);
-  m.refresh();
+  m.quiet();
   await flush();
   assert.equal(calls.length, 2);
   chk = [];
@@ -217,4 +217,24 @@ test('#today-counts is replaced only when its text changes', async () => {
   await flush();
   assert.notEqual(counts().kids[0], before);
   assert.match(counts().textContent, /3\s*Not checked in/);
+});
+
+test('Refresh while a load is running waits for it and then reads again (it is not dropped)', async () => {
+  const m = await card();
+  calls.length = 0;
+  let open;
+  gate = new Promise((r) => (open = r));
+  const first = m.quiet();
+  await flush();
+  const again = m.refresh(); // the button, pressed during the background read
+  await flush();
+  assert.equal(calls.length, 2, 'still only the first read: the second waits');
+  chk = [];
+  gate = null;
+  open();
+  await first;
+  await again;
+  assert.equal(calls.length, 4, 'the second read ran after the first');
+  assert.match(counts().textContent, /3\s*Not checked in/, 'and its newer answer is on screen');
+  assert.equal(page['.dash'].after_[0].getAttribute('aria-busy'), null);
 });
