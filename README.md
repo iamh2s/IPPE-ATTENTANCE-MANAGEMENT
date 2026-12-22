@@ -148,6 +148,16 @@ Open **https://ippe-attendance.pages.dev/** and sign in with the Gmail address y
 
 ---
 
+## Owner checklist (all free)
+
+1. **Failure emails on, for both repos.** GitHub → Settings → Notifications → Actions: email for failed workflow runs. Do this for this public repo and for the private backup repo.
+2. **Cloudflare Git integration off.** The site is uploaded by GitHub Actions. The `ippe-attendance` Pages project must not be connected to a Git repository.
+3. **Google sign-in only.** Supabase → Authentication → Sign In / Providers: turn **Email** off and turn anonymous sign-ins off.
+4. **After each release, check the backup.** In the private backup repo, the latest **Daily backup** run must be green, and `CODE_REF` in its `backup.yml` must be the release commit.
+5. **Once a week, check the cron jobs.** In the Supabase SQL Editor, run `select j.jobname, d.status, d.start_time from cron.job_run_details d join cron.job j using (jobid) order by d.start_time desc limit 10;`. Every row must say `succeeded`.
+
+---
+
 ## Preview the app on your own computer
 
 You need Node.js (version 26 is installed on this machine). Nothing else is installed.
@@ -249,7 +259,7 @@ Every evening at 18:30 (Indian time), a job in a **private** repo, `ippe-attenda
    - The public key lands in the project. The developer commits it.
    - Then run `node scripts/backup/keygen.mjs --check` and type the passphrase from paper. It must say OK.
 3. **Apply the database role.** With your OK, the master agent uploads the code and applies the `backup_reader` database change. Then, in the Supabase SQL Editor, set its password to 32 or more letters and digits: `alter role backup_reader with login password 'CHOOSE-A-LONG-PASSWORD';`. Save the password in your password manager. Then delete that query from the SQL editor's saved snippets.
-4. **Add the secret.** In the private repo, open **Settings → Secrets and variables → Actions**, choose **New repository secret**, and name it `SUPABASE_BACKUP_DB_URL`. Its value is the **Session pooler** string from Supabase, with the user changed to `backup_reader.vthxvazuzshcetnjihxy` and the password from step 3.
+4. **Add the secret.** In the private repo, open **Settings → Secrets and variables → Actions**, choose **New repository secret**, and name it `SUPABASE_BACKUP_DB_URL`. Its value is the **Session pooler** string from Supabase, with the user changed to `backup_reader.vthxvazuzshcetnjihxy` and the password from step 3. Then open the **Variables** tab on the same page and add two variables, not secrets: `SUPABASE_URL` and `SUPABASE_ANON_KEY`, copied from `js/config.js`. The daily job uses them to keep the project awake.
 5. **Add the workflow.** Signed in to the HR GitHub account, open the backup repo, choose **Add file → Create new file**, name it `.github/workflows/backup.yml`, and paste in the file the developer gives you: the template with the code commit filled in. That commit must already contain the committed public key; the developer handles this. Commit to `main`. If the repo is still empty, that first commit creates `main`.
 6. **Run it once.** In the repo's **Actions** tab, open **Daily backup**, choose **Run workflow**, and check that a `daily-…` release appears under **Releases**.
 7. **Download a backup.** In the private repo, open **Releases**, pick a date, and download the `.bin` file.
@@ -324,7 +334,7 @@ Check-in only works inside a work zone (a circle set on the Zones page by a supe
 
 ## Keep-alive and the free-tier limits
 
-**Supabase pauses free projects** after about a week with no activity. The keep-alive workflow calls the database twice a week to prevent that.
+**Supabase pauses free projects** after about a week with no activity. The keep-alive workflow calls the database twice a week, and the private daily backup job calls it every day, to prevent that. The daily job turns red when this public repo has had no push for 50 days, which gives you time to act before GitHub stops the keep-alive workflow.
 
 If the app stops working, check the Supabase dashboard:
 
