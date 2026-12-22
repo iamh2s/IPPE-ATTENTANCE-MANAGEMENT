@@ -402,6 +402,7 @@ declare
   v_status text := 'P';
 begin
   perform private.check_rate('write', private.write_limit());
+  if not private.on_books(v_me, private.today()) then raise exception 'not_employed'; end if;  -- before the joining date or after leaving
   if private.sunday_closed(v_me.worker_type, private.today()) then raise exception 'sunday_closed'; end if;
   if private.india_min(now()) >= private.auto_out_min() and v_me.worker_type <> 'labour' then raise exception 'checkin_closed'; end if;  -- spec M, R5
   select * into v_row from public.checkins where employee_id = v_me.id and att_date = private.today() for update;

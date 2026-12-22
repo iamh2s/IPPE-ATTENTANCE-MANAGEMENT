@@ -274,3 +274,17 @@ describe('lunch is gone (R9, R12)', { skip: SKIP }, () => {
     assert.equal((await ask('check_in')).field, 'check_in');
   });
 });
+
+describe('check-in only while employed', { skip: SKIP }, () => {
+  test('before the joining date or after the leaving date the switch is refused with not_employed; on those days it works', async (t) => {
+    const w = await world(t);
+    const dates = (doj, left) => w.db.sql(`update public.profiles set doj = $2, date_of_leaving = $3 where id = $1`, [w.e1.id, doj, left]);
+    await dates('2026-12-17', null);
+    await rejectsWith(on(w, w.e1, '09:00'), 'not_employed');
+    await dates('2026-11-01', '2026-12-15');
+    await rejectsWith(on(w, w.e1, '09:00'), 'not_employed');
+    assert.equal(await row(w, w.e1), undefined, 'nothing written');
+    await dates('2026-12-16', '2026-12-16');
+    assert.equal((await on(w, w.e1, '09:00')).check_out, null);
+  });
+});
