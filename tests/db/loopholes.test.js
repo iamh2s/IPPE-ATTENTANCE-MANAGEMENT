@@ -37,7 +37,7 @@ describe('loopholes found by the tester (todo until fixed)', { skip: SKIP }, () 
     await assert.rejects(rpc(w, w.hr, 'import_employees', { p: [{ emp_code: 'N2', full_name: ' =cmd|x', email: 'n2@example.com' }] }), /invalid_input/);
   });
 
-  test('LH-05 (Low) night_close also closes a row left open from an earlier night (a missed run)', { todo: 'bug' }, async (t) => {
+  test('LH-05 (Low) night_close also closes a row left open from an earlier night (a missed run)', async (t) => {
     const w = await world(t);
     await w.db.addZone({ by: w.hr });
     const day = '2026-12-28';
