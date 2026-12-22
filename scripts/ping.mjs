@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url';
 
 const CONFIG = new URL('../js/config.js', import.meta.url);
 
+// Exit 1, not 0: a skip means the keep-alive did not run, so the scheduled run must show red.
 const skip = (why) => {
-  console.log(`Skipped keep-alive: ${why}. See README.`);
-  process.exit(0);
+  console.error(`Keep-alive did not run: ${why}. See README.`);
+  process.exit(1);
 };
 
 if (!existsSync(fileURLToPath(CONFIG))) skip('js/config.js does not exist yet');
