@@ -69,7 +69,7 @@ function statusOptions(p, current) {
 
 function build(date, recs) {
   const me = state.me;
-  const team = state.profiles.filter((p) => p.active && (isHr() || (p.supervisor_id === me.id && p.id !== me.id)));
+  const team = state.profiles.filter((p) => p.active && p.id !== me.id && (isHr() || p.supervisor_id === me.id)); // never the caller's own row: the server refuses it, and one such row fails the whole save
   const sunday = isOffDay(date, state.holidays); // a Sunday or a company holiday
   const locked = !isHr() && sunday; // a supervisor may not change a Sunday or a company holiday (the server refuses it too)
   rows.clear();

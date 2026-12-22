@@ -129,3 +129,16 @@ test('MK-06 a supervisor on a Sunday: rows read-only, Mark all P hidden, the rea
   assert.deepEqual(selects().map((s) => s.disabled), [true, true]);
   assert.match(page['#mark-hint'].textContent, /read-only/);
 });
+
+test('MK-07 HR\'s own row is not in the grid (the server refuses the caller\'s own row, so one would fail the whole save); another HR is', async () => {
+  const hr = (id, name) => ({ id, full_name: name, emp_code: id, department: 'Office', active: true, supervisor_id: null, wfh_eligible: false, role: 'hr' });
+  STATE.profiles.push(hr('boss', 'Hema Boss'), hr('hr2', 'Hari Two'));
+  await open(workday(T));
+  assert.equal(selects().length, 3, 'Asha, Ravi and the other HR');
+  page['#mark-allp'].click();
+  page['#mark-save'].click();
+  await flush();
+  const saved = server.calls.find((c) => c[0] === 'save_day');
+  assert.ok(saved, 'save_day was called');
+  assert.equal(JSON.stringify(saved[1]).includes('boss'), false, 'the caller\'s own id is not in the batch');
+});
