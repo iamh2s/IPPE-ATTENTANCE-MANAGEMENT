@@ -20,6 +20,7 @@ const RPCS = [
   'get_holiday_work_requests', 'decide_holiday_work',                 // slice HW (Backend)
   'get_departments', 'save_department', 'set_owner',                    // slice L (Backend)
   'set_overtime_minutes',                                                // spec M (Backend)
+  'get_job_health',                                                      // job health for HR (Backend)
 ];
 const TABLES = ['profiles', 'status_codes', 'attendance', 'attendance_audit', 'checkins', 'zones', 'correction_requests', 'holidays'];
 

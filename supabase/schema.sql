@@ -2619,6 +2619,27 @@ begin
   end if;
 end $$;
 
+-- Job health for HR (devops: nobody learned when a pg_cron job failed). One item per job in cron.job:
+-- {job, last_run, last_ok, fails_7d, late}. last_run: start of the latest run, null if it never ran; last_ok: that run's
+-- status = 'succeeded'; fails_7d: failed runs in 7 days; late: it ran, but over 26 h ago (never run is no alarm).
+-- No command text, no return messages. Without pg_cron (tests, a fresh project): [].
+create or replace function public.get_job_health()
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  perform private.require_hr();
+  perform private.check_rate('read', private.read_limit());
+  if to_regclass('cron.job_run_details') is null then return '[]'; end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('job', j.jobname, 'last_run', r.start_time, 'last_ok', r.status = 'succeeded',
+             'fails_7d', (select count(*) from cron.job_run_details f
+                           where f.jobid = j.jobid and f.status = 'failed' and f.start_time > now() - interval '7 days'),
+             'late', coalesce(r.start_time < now() - interval '26 hours', false)) order by j.jobname)
+    from cron.job j
+    left join lateral (select d.start_time, d.status from cron.job_run_details d
+                        where d.jobid = j.jobid order by d.runid desc limit 1) r on true  -- runid rises with each run
+  ), '[]');
+end $$;
+
 -- HR sets an entry's hours, waiting or approved (R6), with a plain-text reason (M3): 0 to 480, so work past midnight can be
 -- recorded. The labourer and the supervisor then see HR's minutes and the switch stops adding to them. Audited as
 -- overtime_change, {id, minutes} to {id, minutes, reason}; no change, no audit.
