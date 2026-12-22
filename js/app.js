@@ -45,6 +45,7 @@ const IDS = Object.keys(SECTIONS);
 const DEPT_FILTERS = ['people', 'mark', 'reports', 'history']; // screens with a department picker or filter
 let allowed = [];
 let jumpTo = '';
+let visit = 0; // the newest screen visit; an older, slower one must not show
 
 // One of: loading, login, app.
 const screen = (name) => {
@@ -190,7 +191,12 @@ async function route(focusHeading) {
   if (jump) $(`#${jump}`).focus();
   else if (focusHeading) $(`#h-${id}`).focus();
   // Roster and codes are re-read on every visit so a long-open tab never shows a stale team.
-  const fresh = await run(() => Promise.all([loadCodes(), loadProfiles(), loadWorkRules(), loadHolidays(), ...(DEPT_FILTERS.includes(id) && state.me.role !== 'employee' ? [loadDepartments()] : [])]).then(() => true), $('#main'));
+  // No busy host on run(): its re-entry guard would make a quick second visit skip its own show() and leave that screen empty.
+  const mine = ++visit;
+  $('#main').setAttribute('aria-busy', 'true');
+  const fresh = await run(() => Promise.all([loadCodes(), loadProfiles(), loadWorkRules(), loadHolidays(), ...(DEPT_FILTERS.includes(id) && state.me.role !== 'employee' ? [loadDepartments()] : [])]).then(() => true));
+  if (mine !== visit) return; // a newer visit took over
+  $('#main').removeAttribute('aria-busy');
   if (fresh) await Promise.resolve(SECTIONS[id].mod.show()).catch(fail);
 }
 

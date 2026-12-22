@@ -12,7 +12,7 @@ register(
     const mod = (src) => ({ url: 'data:text/javascript,' + encodeURIComponent(src), shortCircuit: true });
     export async function resolve(s, c, next) {
       if (c.parentURL?.includes('/js/app.js')) {
-        if (s === './api.js') return mod('export const configured = true, sb = { get auth() { return globalThis.__app.sb.auth; } }, state = globalThis.__appState, rpc = (...a) => globalThis.__app.rpc(...a), loadCodes = async () => {}, loadProfiles = async () => {}, loadWorkRules = async () => {}, loadHolidays = async () => {}, loadDepartments = async () => {};');
+        if (s === './api.js') return mod('export const configured = true, sb = { get auth() { return globalThis.__app.sb.auth; } }, state = globalThis.__appState, rpc = (...a) => globalThis.__app.rpc(...a), loadCodes = async () => { const s = globalThis.__app.slow; globalThis.__app.slow = null; return s; }, loadProfiles = async () => {}, loadWorkRules = async () => {}, loadHolidays = async () => {}, loadDepartments = async () => {};');
         if (s === './session.js') return mod('export const clear = () => {}, start = () => {}, signedOut = async () => {}, takeWhy = () => ""; ');
         if (s === './gate.js') return mod('export const start = () => {}, verify = async () => {};');
         const name = s.replace('./', '').replace('.js', '');
@@ -85,4 +85,19 @@ test('AS-04 no js file imports or declares a top-level history, location, docume
     if (rules.some((r) => r.test(src))) bad.push(f);
   }
   assert.deepEqual(bad, [], 'rename the import or declaration (for example historyPage)');
+});
+
+test('AS-05 a second visit while the first screen is still loading still loads its own screen (and the late first one does not show)', async () => {
+  const hashchange = [];
+  globalThis.addEventListener = (type, fn) => type === 'hashchange' && hashchange.push(fn);
+  let release;
+  A.slow = new Promise((r) => (release = r)); // only the first load is slow
+  await boot();
+  location.hash = '#my';
+  hashchange.forEach((fn) => fn());
+  await flush();
+  release();
+  await flush();
+  assert.deepEqual(A.shown, ['my']);
+  assert.equal(nodes.get('#main').attrs['aria-busy'] ?? null, null, 'busy ends when the newest load ends');
 });
