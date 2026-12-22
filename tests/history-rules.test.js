@@ -106,3 +106,29 @@ test('HR-13 the one switch: first in, last out, the off time between them, and h
   const [old] = historyRows({ people: [eve], days: [{ ...oneDay, away_secs: undefined }], from: '2026-12-15', to: '2026-12-15', today: TODAY });
   assert.equal(old.awayMin, 0, 'a day from before the switch has no off time');
 });
+
+test('HR-14 the months cut by a range are read whole, up to today, for the permission count', async () => {
+  const { monthEdges } = await import('../js/history-rules.js');
+  assert.deepEqual(monthEdges('2026-12-10', '2026-12-12', '2026-12-22'), [['2026-12-01', '2026-12-09'], ['2026-12-13', '2026-12-22']]);
+  assert.deepEqual(monthEdges('2026-12-01', '2026-12-22', '2026-12-22'), [], 'a whole month so far needs nothing more');
+  assert.deepEqual(monthEdges('2026-11-01', '2026-11-30', '2026-12-22'), []);
+  assert.deepEqual(monthEdges('2026-11-15', '2026-12-05', '2026-12-22'), [['2026-11-01', '2026-11-14'], ['2026-12-06', '2026-12-22']]);
+});
+
+test('HR-15 the 3rd permission of a calendar month costs half a day however the dates cut the month', async () => {
+  const { permCounts } = await import('../js/history-rules.js');
+  const codeOf = new Map([['P', { present_value: 1 }]]);
+  const mk = (date, extra = {}) => day({ att_date: date, status: 'P', check_in: `${date}T03:30:00Z`, check_out: `${date}T11:30:00Z`, ...extra });
+  const perm = { perm_from: '10:00', perm_to: '11:00' };
+  const eve = { id: 'e1', full_name: 'Eve One', emp_code: 'E1', department: 'Site', worker_type: 'staff', doj: '2020-01-01', date_of_leaving: null };
+  // two permissions on 1-2 Dec, outside the range asked (from 10 Dec); one inside it
+  const inRange = historyRows({ people: [eve], days: [mk('2026-12-10'), mk('2026-12-17', perm)], from: '2026-12-10', to: '2026-12-17', today: TODAY });
+  const before = historyRows({ people: [eve], days: [mk('2026-12-01', perm), mk('2026-12-02', perm)], from: '2026-12-01', to: '2026-12-09', today: TODAY });
+  assert.equal(monthSummary(inRange, codeOf).months[0].deducted, 0, 'on the dates alone: one permission, free');
+  const counts = permCounts([...inRange, ...before]);
+  assert.equal(counts.get('e1|2026-12'), 3);
+  const m = monthSummary(inRange, codeOf, counts).months[0];
+  assert.equal(m.perm, 1, 'the Permission column still counts the days shown');
+  assert.equal(m.deducted, 0.5, 'but the deduction counts the whole month');
+  assert.equal(monthSummary(inRange, codeOf, counts).totals[0].deducted, 0.5);
+});

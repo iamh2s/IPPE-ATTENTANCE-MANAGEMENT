@@ -3,6 +3,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { today, addDays } from '../js/dom.js';
+import { monthEdges } from '../js/history-rules.js';
 
 register(
   'data:text/javascript,' +
@@ -95,7 +96,9 @@ test('HS-03 everyone on a long range is cut to 31 days, with a note; one person 
   page['#hist-range'].value = 'year';
   await open();
   const piece = (h) => (Date.parse(h.p_to) - Date.parse(h.p_from)) / 864e5 + 1;
-  assert.equal(history().reduce((sum, h) => sum + piece(h), 0), 31); // 31 days, read in calendar-month pieces
+  // 31 days, read in calendar-month pieces, plus the cut months' other days (read whole for the permission count)
+  const edgeDays = monthEdges(addDays(T, -30), T, T).reduce((n, [a, b]) => n + (Date.parse(b) - Date.parse(a)) / 864e5 + 1, 0);
+  assert.equal(history().reduce((sum, h) => sum + piece(h), 0), 31 + edgeDays);
   assert.ok(history().every((h) => piece(h) <= 31));
   assert.match(page['#hist-limit'].textContent, /one month at a time/);
   server.calls = [];
@@ -103,7 +106,7 @@ test('HS-03 everyone on a long range is cut to 31 days, with a note; one person 
   page['#hist-range'].value = 'all';
   page['#hist-form'].submit();
   await flush(); await flush();
-  assert.equal(history().length, 2); // 401 days of history: two pieces of at most 366 days
+  assert.ok(history().length >= 2 && history().length <= 4); // 401 days of history: two pieces of at most 366 days, plus at most two edge months
   assert.ok(history().every((h) => h.p_person === 'e1' && (Date.parse(h.p_to) - Date.parse(h.p_from)) / 864e5 + 1 <= 366));
   assert.equal(page['#hist-limit'].textContent, '');
   assert.equal(page['#hist-head'].hidden, false);
@@ -126,7 +129,7 @@ test('HS-05 the CSV download: BOM, 12-hour times, a formula-looking name neutral
   page['#hist-from'].value = addDays(T, -800);
   page['#hist-to'].value = T;
   await open();
-  assert.ok(history().length >= 1 && history().length <= 2); // the screen: 31 days only
+  assert.ok(history().length >= 1 && history().length <= 4); // the screen: 31 days only (in month pieces), plus at most two edge months
   server.calls = [];
   page['#hist-csv'].click();
   await flush(); await flush(); await flush();
@@ -161,4 +164,15 @@ test('HS-07 a reversed custom range is refused in words and nothing is read', as
   await flush();
   assert.match(page['#alert'].textContent, /first date must be on or before/);
   assert.equal(history().length, 0);
+});
+
+test('HS-12 the half-day deduction counts the whole calendar month: a range starting mid-month also reads the days before it', async () => {
+  page['#hist-range'].value = 'custom';
+  const mid = addDays(T, -2);
+  page['#hist-from'].value = mid;
+  page['#hist-to'].value = T;
+  await open();
+  const first = T.slice(0, 8) + '01';
+  const reads = history();
+  if (mid > first) assert.ok(reads.some((h) => h.p_from === first && h.p_to === addDays(mid, -1)), 'the start of the month is read too');
 });

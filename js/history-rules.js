@@ -86,8 +86,24 @@ const kindOf = (status, codeOf) => {
   return f === 'red' ? 'absent' : f === 'amber' || f === 'violet' || f === 'blue' ? 'leave' : '';
 };
 
+/** The ranges to read so the months at the edges of from..to are whole (up to today): their permissions all count toward the 2 free ones. */
+export function monthEdges(from, to, today) {
+  const out = [];
+  if (from > monthRange(ym(from))[0]) out.push([monthRange(ym(from))[0], addDays(from, -1)]);
+  const end = monthRange(ym(to))[1] < today ? monthRange(ym(to))[1] : today;
+  if (to < end) out.push([addDays(to, 1), end]);
+  return out;
+}
+
+/** Permission days per person and month, from rows that cover whole months: Map of 'id|YYYY-MM' to a count. Same rule as monthSummary's Permission column. */
+export function permCounts(rows) {
+  const m = new Map();
+  for (const r of rows) if (r.recorded && (r.status === 'PERM' || r.perm)) m.set(`${r.id}|${ym(r.date)}`, (m.get(`${r.id}|${ym(r.date)}`) ?? 0) + 1);
+  return m;
+}
+
 /** Per person and month: present, leave, absent, permission days, late days, minutes worked, days deducted. Then each person's total for the range. */
-export function monthSummary(rows, codeOf) {
+export function monthSummary(rows, codeOf, permByMonth = new Map()) {
   const by = new Map();
   for (const r of rows) {
     if (!r.recorded) continue;
@@ -102,7 +118,7 @@ export function monthSummary(rows, codeOf) {
     s.minutes += r.net ?? 0;
   }
   const months = [...by.values()]
-    .map((s) => ({ ...s, deducted: s.absent + s.lop + 0.5 * Math.max(0, s.perm - FREE_PERMISSIONS) }))
+    .map((s) => ({ ...s, deducted: s.absent + s.lop + 0.5 * Math.max(0, (permByMonth.get(`${s.id}|${s.ym}`) ?? s.perm) - FREE_PERMISSIONS) })) // the whole month's permissions, not just the days on screen
     .sort((a, b) => (a.name === b.name ? (a.ym < b.ym ? 1 : -1) : a.name.localeCompare(b.name)));
   const totals = new Map();
   for (const m of months) {

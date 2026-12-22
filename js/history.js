@@ -9,7 +9,7 @@ import { STYLES } from './grid.js';
 import { fmtHours } from './hours.js';
 import { tenureBadge } from './tenure.js';
 import { balanceDetail } from './balance-rules.js';
-import { presetRange, twelveMonthsFrom, chunks, historyRows, monthSummary, filterRows, dayFraction } from './history-rules.js';
+import { presetRange, twelveMonthsFrom, chunks, historyRows, monthSummary, monthEdges, permCounts, filterRows, dayFraction } from './history-rules.js';
 
 const fresh = stamp();
 const SHOW_MAX = 1500; // rows drawn at once; the downloads hold all of them
@@ -67,6 +67,14 @@ async function readRange(person, from, to, by) {
   return { people: [...people.values()], days };
 }
 
+// The 3rd permission of a calendar month costs half a day however the dates cut the month, so the months at the edges are read whole (up to today).
+// `all` are the unfiltered rows of from..to.
+async function monthPerms(person, from, to, all, by) {
+  const extra = [];
+  for (const [a, b] of monthEdges(from, to, today())) extra.push(...historyRows({ ...(await readRange(person, a, b, by)), from: a, to: b, today: today(), holidays: state.holidays }));
+  return permCounts([...all, ...extra]);
+}
+
 function dates() {
   const person = $('#hist-person').value;
   if ($('#hist-range').value !== 'custom') syncDates(); // "all time" depends on the person
@@ -88,7 +96,7 @@ async function load() {
   if (!d) return;
   const ok = fresh();
   const res = await run(
-    () => Promise.all([readRange(d.person, d.from, d.to, d.person ? 'year' : 'month'), d.person ? rpc('get_leave_balance', { p_employee: d.person }).then((b) => b?.[0] ?? null, () => null) : null]),
+    () => Promise.all([readRange(d.person, d.from, d.to, d.person ? 'year' : 'month').then(async (r) => ({ ...r, perms: await monthPerms(d.person, d.from, d.to, historyRows({ ...r, from: d.from, to: d.to, today: today(), holidays: state.holidays }), d.person ? 'year' : 'month') })), d.person ? rpc('get_leave_balance', { p_employee: d.person }).then((b) => b?.[0] ?? null, () => null) : null]),
     $('#sec-history'),
   );
   if (!res || !ok()) return;
@@ -117,7 +125,7 @@ function header() {
 function render() {
   const list = filterRows(view.rows, filters());
   const every = !view.person;
-  const { months, totals } = monthSummary(list, state.codeOf);
+  const { months, totals } = monthSummary(list, state.codeOf, view.perms);
   header();
   $('#hist-limit').textContent = view.note;
 
@@ -168,8 +176,10 @@ async function exportData() {
     clipped = view.asked < floor;
     ({ people, days } = await readRange('', from, to, 'month'));
   }
-  const rows = filterRows(historyRows({ people, days, from, to, today: today(), holidays: state.holidays }), f);
-  return { people, rows, from, to, clipped, sum: monthSummary(rows, state.codeOf) };
+  const all = historyRows({ people, days, from, to, today: today(), holidays: state.holidays });
+  const rows = filterRows(all, f);
+  const perms = await monthPerms(view.person, from, to, all, view.person ? 'year' : 'month');
+  return { people, rows, from, to, clipped, sum: monthSummary(rows, state.codeOf, perms) };
 }
 
 const COLS = ['Person', 'Code', 'Date', 'Day', 'Status', 'Check-in', 'Check-out', 'Switched off (hours)', 'Hours worked', 'Late minutes', 'Auto check-out', 'Permission', 'Note', 'Auto mark'];
