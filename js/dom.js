@@ -27,6 +27,7 @@ const ERRORS = {
   wfh_not_allowed: 'WFH is not allowed for this employee.',
   last_hr: 'At least one HR must stay active.',
   checkin_closed: 'Check-in is not allowed for you.',
+  not_employed: 'You can check in only between your joining date and your last working day.',
   owner_only: 'Only an owner can change HR accounts or owners.',
   lunch_taken: 'You have already taken your lunch today.', // the server still raises these until check-in v2 removes lunch
   not_on_lunch: 'Your lunch has not started.',

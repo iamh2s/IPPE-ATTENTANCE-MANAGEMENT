@@ -509,3 +509,11 @@ test('K-37 a position that never comes does not block the OFF', async (t) => {
   assert.ok(calls.includes('check_out'), 'sent after 2 s without it');
   assert.deepEqual(argsSeen.find(([n_]) => n_ === 'check_out')[1], { p_lat: null, p_lng: null, p_accuracy: null });
 });
+
+test('K-38 check_in before the joining date or after the last working day is refused with a sentence that says why', async () => {
+  await card();
+  server.fail = { check_in: 'not_employed' };
+  page['#ci-sw'].click();
+  await flush();
+  assert.equal(page['#alert'].textContent, 'You can check in only between your joining date and your last working day.');
+});
