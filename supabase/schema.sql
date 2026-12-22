@@ -1564,7 +1564,9 @@ language plpgsql stable security definer set search_path = '' as $$
 begin
   return (with w as (select x.worker_type from public.profiles x where x.id = p_employee),
   m as (select a.att_date from public.attendance a join public.status_codes s on s.code = a.status
-         where a.employee_id = p_employee and s.present_value > 0 and private.earns_day(a.att_date, (select worker_type from w)))
+         where a.employee_id = p_employee and s.present_value > 0
+           and (extract(isodow from a.att_date) = 7 or a.att_date in (select h.holiday_date from public.holidays h))  -- speed: only these can earn
+           and private.earns_day(a.att_date, (select worker_type from w)))
   select (select count(*) from m)
        + case when (select worker_type from w) = 'labour'
               then floor(coalesce((select sum(coalesce(o.minutes, o.to_min - o.from_min)) from public.overtime_requests o
