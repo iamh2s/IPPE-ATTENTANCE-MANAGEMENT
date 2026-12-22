@@ -100,19 +100,56 @@ describe('upsert_employee shares the import checks', { skip: SKIP }, () => {
 });
 
 describe('export_all (slice N)', { skip: SKIP }, () => {
-  test('HR gets every public table, profiles without user_id; audited as export_all; read budget', async (t) => {
+  const LEFT_OUT = ['attendance_audit', 'checkins']; // in the Drive backup; the audit log has its own screen (audit c)
+  const at = (w, iso, fn) => w.db.withClock(iso, fn);
+
+  test('HR gets every public table but the two left out, profiles without user_id; audited as export_all with the year; read budget', async (t) => {
     const w = await world(t);
     await w.db.seedAttendance(w.e1, '2026-12-14', 'P');
-    const r = await w.db.rpc(w.hr, 'export_all');
+    const r = await at(w, '2026-12-22T06:00:00Z', () => w.db.rpc(w.hr, 'export_all'));  // no year: the old page sends none
     const tables = (await w.db.sql(`select c.relname as t from pg_class c join pg_namespace n on n.oid = c.relnamespace
       where n.nspname = 'public' and c.relkind in ('r', 'p') and not c.relispartition order by 1`)).map((x) => x.t);
-    assert.deepEqual(Object.keys(r).sort(), tables, 'a new table must be added to export_all');
+    assert.deepEqual(Object.keys(r).sort(), tables.filter((x) => !LEFT_OUT.includes(x)), 'a new table must be added to export_all or to LEFT_OUT');
     assert.equal(r.profiles.length, await count(w, 'public.profiles'));
     assert.ok(r.profiles.every((p) => !('user_id' in p)));
     assert.deepEqual(r.attendance.map((a) => [a.employee_id, a.att_date, a.status]), [[w.e1.id, '2026-12-14', 'P']]);
-    const [a] = await w.db.sql(`select changed_by, employee_id from public.attendance_audit where action = 'export_all'`);
-    assert.deepEqual(a, { changed_by: w.hr.id, employee_id: null });
+    const [a] = await w.db.sql(`select changed_by, employee_id, (new_value::jsonb -> 'year')::int as year from public.attendance_audit where action = 'export_all'`);
+    assert.deepEqual(a, { changed_by: w.hr.id, employee_id: null, year: 2026 });
     assert.equal(await count(w, `private.rate_log where user_id = $1 and rpc = 'read'`, [w.hr.sub]), 1);
+  });
+
+  test('p_year: dated tables give that year only, by their own date (leave: any overlap); reference tables whole; no year means this year in India', async (t) => {
+    const w = await world(t);
+    const e = w.e1.id;
+    for (const d of ['2025-12-31', '2026-01-01']) {
+      await w.db.seedAttendance(w.e1, d, 'P');
+      await w.db.sql(`insert into public.correction_requests (employee_id, att_date, field, new_time, reason) values ($1, $2, 'check_in', $3, 'Late bus')`, [e, d, `${d}T09:00:00+05:30`]);
+      await w.db.sql(`insert into public.holiday_work_requests (employee_id, att_date) values ($1, $2)`, [e, d]);
+      await w.db.sql(`insert into public.od_requests (employee_id, att_date, place, reason, requested_by) values ($1, $2, 'Site', 'Visit', $1)`, [e, d]);
+      await w.db.sql(`insert into public.overtime_requests (employee_id, att_date, from_min, to_min, note) values ($1, $2, 1110, 1200, 'Stock')`, [e, d]);
+      await w.db.sql(`insert into public.permission_requests (employee_id, att_date, from_min, to_min, reason) values ($1, $2, 600, 660, 'Bank')`, [e, d]);
+      await w.db.sql(`insert into public.holidays (holiday_date, name, created_by) values ($1, 'Holiday', $2)`, [d, w.hr.id]);
+    }
+    await w.db.sql(`insert into public.leave_requests (employee_id, from_date, to_date, code, reason) values ($1, '2025-06-02', '2025-06-03', 'CL', 'only 2025'),
+                    ($1, '2025-12-30', '2026-01-02', 'CL', 'both years'), ($1, '2026-03-02', '2026-03-02', 'CL', 'only 2026')`, [e]);
+    await w.db.sql(`insert into public.leave_adjustments (employee_id, leave_year, code, days, reason, created_by) values ($1, 2025, 'CL', 1, 'a', $2), ($1, 2026, 'CL', 2, 'b', $2)`, [e, w.hr.id]);
+    const dated = ['attendance', 'correction_requests', 'holiday_work_requests', 'od_requests', 'overtime_requests', 'permission_requests'];
+    const year = async (y, when = '2026-12-22T06:00:00Z') => at(w, when, () => w.db.rpc(w.hr, 'export_all', y === undefined ? {} : { p_year: y }));
+    for (const [y, day, leave] of [[2025, '2025-12-31', ['only 2025', 'both years']], [2026, '2026-01-01', ['both years', 'only 2026']]]) {
+      const r = await year(y);
+      for (const tb of dated) assert.deepEqual(r[tb].map((x) => x.att_date), [day], `${tb} ${y}`);
+      assert.deepEqual(r.leave_requests.map((x) => x.reason), leave);
+      assert.deepEqual(r.leave_adjustments.map((x) => x.leave_year), [y]);
+      for (const tb of ['profiles', 'status_codes', 'zones', 'holidays', 'work_rules', 'policies', 'departments']) {
+        assert.equal(r[tb].length, await count(w, `public.${tb}`), `${tb} is whole`);
+      }
+      assert.ok(LEFT_OUT.every((tb) => !(tb in r)));
+    }
+    assert.deepEqual(await year(undefined), await year(2026));
+    assert.deepEqual((await year(null, '2026-12-31T19:00:00Z')).attendance, [], 'past midnight in India it is 2027');
+    for (const bad of [1999, 10000]) await rejectsWith(year(bad), 'invalid_input');
+    assert.deepEqual((await w.db.sql(`select (new_value::jsonb -> 'year')::int as y from public.attendance_audit where action = 'export_all' order by id`)).map((x) => x.y),
+      [2025, 2026, 2026, 2026, 2027]);
   });
 
   test('anyone else is forbidden and nothing is audited', async (t) => {

@@ -1467,37 +1467,45 @@ begin
   end if;
 end $$;
 
--- Every public table, as {table: [rows]}, for HR's one-workbook download; profiles without the Google link (user_id).
--- Read budget; audit export_all with the row counts. A new table must be added here (tests/db/import_export.test.js checks).
--- shortcut: one reply holds everything (fine for ~120 people and a few years); page it by table if the reply passes ~20 MB.
-create or replace function public.export_all()
+-- HR's one-workbook download of one year (audit c), as {table: [rows]}; profiles without the Google link (user_id).
+-- p_year null: this year, India time. Tables with a date give that year's rows by their own date (leave: any day in the
+-- year; leave_adjustments: leave_year); the reference tables are whole. checkins and attendance_audit are left out: the
+-- Drive backup holds both, and the audit log has its own screen. Read budget; audit export_all with the year and the row
+-- counts. A new table must be added here or to the left-out list (tests/db/import_export.test.js checks).
+-- shortcut: one reply holds a year (fine for ~120 people); page it by table if the reply passes ~20 MB.
+drop function if exists public.export_all();  -- before audit c it took no year
+create or replace function public.export_all(p_year int default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
-  v_me  public.profiles := private.require_hr();
-  v_out jsonb;
+  v_me   public.profiles := private.require_hr();
+  v_year int := coalesce(p_year, extract(year from private.today())::int);
+  v_from date;
+  v_to   date;
+  v_out  jsonb;
 begin
   perform private.check_rate('read', private.read_limit());
+  if v_year not between 2000 and 9999 then raise exception 'invalid_input'; end if;
+  v_from := make_date(v_year, 1, 1);
+  v_to   := make_date(v_year, 12, 31);
   select jsonb_build_object(
     'profiles',            (select coalesce(jsonb_agg(to_jsonb(x) - 'user_id' order by x.emp_code), '[]') from public.profiles x),
     'status_codes',        (select coalesce(jsonb_agg(to_jsonb(x) order by x.sort, x.code), '[]') from public.status_codes x),
-    'attendance',          (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.attendance x),
-    'checkins',            (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.checkins x),
+    'attendance',          (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.attendance x where x.att_date between v_from and v_to),
     'zones',               (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.zones x),
-    'correction_requests', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.correction_requests x),
+    'correction_requests', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.correction_requests x where x.att_date between v_from and v_to),
     'holidays',            (select coalesce(jsonb_agg(to_jsonb(x) order by x.holiday_date), '[]') from public.holidays x),
     'work_rules',          (select coalesce(jsonb_agg(to_jsonb(x) order by x.effective_from), '[]') from public.work_rules x),
-    'leave_requests',      (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.leave_requests x),
-    'overtime_requests',   (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.overtime_requests x),
-    'od_requests',         (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.od_requests x),
-    'leave_adjustments',   (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.leave_adjustments x),
-    'permission_requests', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.permission_requests x),
+    'leave_requests',      (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.leave_requests x where x.from_date <= v_to and x.to_date >= v_from),
+    'overtime_requests',   (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.overtime_requests x where x.att_date between v_from and v_to),
+    'od_requests',         (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.od_requests x where x.att_date between v_from and v_to),
+    'leave_adjustments',   (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.leave_adjustments x where x.leave_year = v_year),
+    'permission_requests', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.permission_requests x where x.att_date between v_from and v_to),
     'policies',            (select coalesce(jsonb_agg(to_jsonb(x) order by x.key), '[]') from public.policies x),
     'departments',         (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.departments x),
-    'holiday_work_requests', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.holiday_work_requests x),
-    'attendance_audit',    (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.attendance_audit x)
+    'holiday_work_requests', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.holiday_work_requests x where x.att_date between v_from and v_to)
   ) into v_out;
   insert into public.attendance_audit (changed_by, action, new_value)
-  values (v_me.id, 'export_all', (select jsonb_object_agg(key, jsonb_array_length(value)) from jsonb_each(v_out))::text);
+  values (v_me.id, 'export_all', (jsonb_build_object('year', v_year) || (select jsonb_object_agg(key, jsonb_array_length(value)) from jsonb_each(v_out)))::text);
   return v_out;
 end $$;
 
