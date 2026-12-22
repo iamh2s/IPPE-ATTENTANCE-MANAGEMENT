@@ -2603,16 +2603,21 @@ begin
   return v_row;
 end $$;
 
--- R8: at 00:05 India, rows of earlier days still ON (yesterday's, and any a missed night left open) close at the last time inside a zone, else at their ON time (0 h, never more),
--- marked automatic so HR reviews. No entry crosses midnight. Returns how many rows it closed.
+-- R8: at 00:05 India, rows of earlier days still ON (yesterday's, and any a missed night left open) close, marked automatic
+-- so HR reviews. A row ON by its day's 6:30 PM is one the 6:30 PM job missed: it closes as that job would have (audit b).
+-- An evening row (ON after 6:30 PM) closes at the last time inside a zone, else at its ON time (0 h, never more).
+-- No entry crosses midnight. Returns how many rows it closed.
 create or replace function private.night_close() returns int
 language plpgsql security definer set search_path = '' as $$
 declare
   v_row public.checkins;
+  v_six timestamptz;
   v_n   int := 0;
 begin
   for v_row in select * from public.checkins c where c.att_date < private.today() and c.check_out is null for update loop
-    perform private.switch_off(v_row, greatest(coalesce(v_row.on_at, v_row.check_in), v_row.last_inside_at), true);
+    v_six := (v_row.att_date + make_interval(mins => private.auto_out_min())) at time zone private.tz();  -- as auto_checkout
+    perform private.switch_off(v_row, case when coalesce(v_row.on_at, v_row.check_in) <= v_six then v_six
+                                           else greatest(coalesce(v_row.on_at, v_row.check_in), v_row.last_inside_at) end, true);
     v_n := v_n + 1;
   end loop;
   return v_n;

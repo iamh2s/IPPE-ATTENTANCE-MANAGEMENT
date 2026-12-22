@@ -200,7 +200,7 @@ describe('automatic evening overtime (R6)', { skip: SKIP }, () => {
 });
 
 describe('the night close (R8)', { skip: SKIP }, () => {
-  test('a switch still ON at midnight closes at the last time inside, else at its ON time, as automatic; today is left alone', async (t) => {
+  test('a switch still ON at midnight: one ON before 6:30 PM closes at 6:30 PM, an evening one at the last time inside, else at its ON time; automatic; today is left alone', async (t) => {
     const w = await world(t);
     await labour(w, w.e2);
     await w.db.addZone({ by: w.hr });
@@ -210,9 +210,38 @@ describe('the night close (R8)', { skip: SKIP }, () => {
     await on(w, w.e4, '00:01', HQ, '2026-12-17');
     assert.equal((await at(w, '00:05', () => w.db.sql('select private.night_close() as n'), '2026-12-17'))[0].n, 2);
     assert.deepEqual([iso((await row(w, w.e2)).check_out), (await row(w, w.e2)).auto_out], [T('21:00'), true]);
-    assert.deepEqual([iso((await row(w, w.e1)).check_out), (await row(w, w.e1)).auto_out], [T('18:00'), true]);
+    assert.deepEqual([iso((await row(w, w.e1)).check_out), (await row(w, w.e1)).auto_out], [T('18:30'), true]);  // the 6:30 PM job did not run
     assert.equal((await row(w, w.e4, '2026-12-17')).check_out, null);
     assert.deepEqual((await entries(w, w.e2)).map((e) => [e.from_min, e.to_min, e.minutes]), [[1140, 1260, 120]]);
+  });
+});
+
+describe('the night close after a missed 6:30 PM job (audit b)', { skip: SKIP }, () => {
+  test('a switch ON before 6:30 PM gets 6:30 PM of its own day, as the job sets it: no hours after it, no overtime, a lunch closed', async (t) => {
+    const w = await world(t);
+    await labour(w, w.e1, w.e2);
+    await w.db.addZone({ by: w.hr });
+    await on(w, w.e1, '09:00', HQ);
+    await on(w, w.e2, '09:00', HQ, '2026-12-15');  // and a missed night before that
+    await w.db.sql(`update public.checkins set last_inside_at = $1, lunch_start = $2 where employee_id = $3`, [T('21:00'), T('13:00'), w.e1.id]);
+    await w.db.sql(`update public.checkins set check_out = null where employee_id = $1`, [w.e2.id]);
+    const n = (await at(w, '00:05', () => w.db.sql('select private.night_close() as n'), '2026-12-17'))[0].n;
+    assert.equal(n, 2);
+    const [e1] = await w.db.sql(`select check_out, auto_out, lunch_end from public.checkins where employee_id = $1`, [w.e1.id]);
+    assert.deepEqual([iso(e1.check_out), e1.auto_out, iso(e1.lunch_end)], [T('18:30'), true, T('18:30')]);
+    assert.deepEqual([iso((await row(w, w.e2, '2026-12-15')).check_out), (await row(w, w.e2, '2026-12-15')).auto_out], [T('18:30', '2026-12-15'), true]);
+    assert.deepEqual([...await entries(w, w.e1), ...await entries(w, w.e2)], []);
+  });
+
+  test('the same row closed by the 6:30 PM job and by the night close ends the same', async (t) => {
+    const w = await world(t);
+    await w.db.addZone({ by: w.hr });
+    for (const who of [w.e1, w.e2]) await on(w, who, '09:15', HQ);
+    await at(w, '18:30', () => w.db.sql('select private.auto_checkout()'));
+    await w.db.sql(`update public.checkins set check_out = null, auto_out = false where employee_id = $1`, [w.e2.id]);  // as if the job had missed e2
+    await at(w, '00:05', () => w.db.sql('select private.night_close()'), '2026-12-17');
+    const pick = async (who) => { const r = await row(w, who); return [iso(r.check_out), r.auto_out, r.away_secs]; };
+    assert.deepEqual(await pick(w.e2), await pick(w.e1));
   });
 });
 
