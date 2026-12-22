@@ -1,56 +1,13 @@
-// Nightly backup v1 (docs/CONTRACT.md section 13): every statement export.mjs and restore.mjs run, in one place.
-// They go through a transport { exec(sql) -> rows, copyOut(sql, file), copyIn(sql, file), text(file) } over a Map of file name -> text:
-// postgres.js streams in production (pgTransport below), PGlite in tests/db/backup.test.js. Nothing touches the disk.
+// The restore of the daily Google Drive backup (docs/CONTRACT.md section 13): every statement restore.mjs runs, in one place.
+// It reads and checks the day folder in memory, then goes through a transport { exec(sql, params) -> rows }: postgres.js in
+// production (pgTransport below), PGlite in tests/db/drive_backup.test.js.
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { gunzipSync } from 'node:zlib';
 import postgres from 'postgres';
 
+// The tables the backup saves, and the key backup_page pages each by: private.backup_tables() in supabase/schema.sql (a test keeps them equal).
 export const TABLES = [['profiles', 'id'], ['status_codes', 'code'], ['attendance', 'id'], ['zones', 'id'], ['checkins', 'id'], ['correction_requests', 'id'], ['holidays', 'id'], ['work_rules', 'effective_from'], ['leave_requests', 'id'], ['overtime_requests', 'id'], ['od_requests', 'id'], ['leave_adjustments', 'id'], ['permission_requests', 'id'], ['policies', 'key'], ['holiday_work_requests', 'id'], ['departments', 'id'], ['attendance_audit', 'id']];
-const CSV_OUT = 'with (format csv, header)';
-const CSV_IN = 'with (format csv, header match)'; // a file whose columns differ from the table's fails before anything changes
-
-// Base tables of public that TABLES does not save. pg_catalog, not information_schema, which hides tables this role can't read.
-const UNSAVED = `select string_agg(c.relname::text, ', ' order by c.relname) as tables
-  from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
- where n.nspname = 'public' and c.relkind in ('r', 'p') and not c.relispartition
-   and c.relname not in (${TABLES.map(([table]) => `'${table}'`).join(', ')})`;
-
-// A role still under row level security would get a silently partial backup: stop instead.
-const RLS_GUARD = `do $$
-begin
-  if row_security_active('public.profiles') or row_security_active('public.status_codes')
-     or row_security_active('public.attendance') or row_security_active('public.attendance_audit')
-     or row_security_active('public.checkins') or row_security_active('public.zones')
-     or row_security_active('public.correction_requests') or row_security_active('public.holidays')
-     or row_security_active('public.work_rules')
-     or row_security_active('public.leave_requests') or row_security_active('public.overtime_requests')
-     or row_security_active('public.od_requests') or row_security_active('public.leave_adjustments')
-     or row_security_active('public.permission_requests') or row_security_active('public.policies')
-     or row_security_active('public.holiday_work_requests') then
-    raise exception 'export: role % is subject to row level security, so the backup would miss rows (it needs BYPASSRLS)', current_user;
-  end if;
-end $$`;
-
-const MANIFEST = `copy (select 'profiles' as "table", count(*) as row_count from public.profiles
-  union all select 'status_codes', count(*) from public.status_codes
-  union all select 'attendance', count(*) from public.attendance
-  union all select 'attendance_audit', count(*) from public.attendance_audit
-  union all select 'checkins', count(*) from public.checkins
-  union all select 'zones', count(*) from public.zones
-  union all select 'correction_requests', count(*) from public.correction_requests
-  union all select 'holidays', count(*) from public.holidays
-  union all select 'work_rules', count(*) from public.work_rules
-  union all select 'leave_requests', count(*) from public.leave_requests
-  union all select 'overtime_requests', count(*) from public.overtime_requests
-  union all select 'od_requests', count(*) from public.od_requests
-  union all select 'leave_adjustments', count(*) from public.leave_adjustments
-  union all select 'permission_requests', count(*) from public.permission_requests
-  union all select 'policies', count(*) from public.policies
-  union all select 'holiday_work_requests', count(*) from public.holiday_work_requests
-  union all select 'departments', count(*) from public.departments) to stdout ${CSV_OUT}`;
 
 // Runs after the staging tables are loaded. Refuses a target with data unless restore.force is '1'.
 const LOAD = `do $$
@@ -127,32 +84,17 @@ begin
                       ('departments', (select count(*) from public.departments))) a(t, n)
       on a.t = m."table"
    where m.row_count is distinct from a.n;
-  if v_bad is not null then raise exception 'restore: row counts do not match manifest.csv (%)', v_bad; end if;
-end $$`;
-
-// postgres.js reconnects silently after a dropped connection; what follows would then run outside the snapshot.
-const SNAPSHOT_GUARD = `do $$
-begin
-  if current_setting('transaction_isolation') <> 'repeatable read' or current_setting('transaction_read_only') <> 'on' then
-    raise exception 'export: the snapshot was lost (did the connection drop?), so the files may not belong together';
-  end if;
+  if v_bad is not null then raise exception 'restore: row counts do not match the manifest (%)', v_bad; end if;
 end $$`;
 
 /** The table's columns in this database, comma separated, in order. */
 const columnsOf = async (t, table) => (await t.exec(`select string_agg(column_name::text, ',' order by ordinal_position) as columns
     from information_schema.columns where table_schema = 'public' and table_name = '${table}'`))[0]?.columns;
 
-const columnsDiffer = (table) => Object.assign(new Error(`the backup's columns for ${table} don't match this database; use schema.sql and restore.mjs from the commit the summary shows, then run today's schema.sql`),
+const columnsDiffer = (table) => Object.assign(new Error(`the backup's columns for ${table} don't match this database; set it up with schema.sql and restore.mjs from the release in use on the backup's date, then run today's schema.sql`),
   { code: 'COLUMNS_DIFFER' });
 
-/** The backup's CSV header must name the table's columns, in order: otherwise say so before COPY does, and what to do. */
-async function sameColumns(t, table) {
-  const text = t.text(`${table}.csv`) ?? '';
-  const header = (text.includes('\n') ? text.slice(0, text.indexOf('\n')) : text).replace(/\r$/, '');
-  if (header !== await columnsOf(t, table)) throw columnsDiffer(table);
-}
-
-/** Both restores load into these temp tables, then LOAD moves them in. */
+/** The restore loads into these temp tables, then LOAD moves them in. */
 async function staging(t, force) {
   await t.exec(`set local restore.force = '${force ? 1 : 0}'`);
   for (const [table] of TABLES) await t.exec(`create temp table r_${table} (like public.${table}) on commit drop`);
@@ -173,39 +115,6 @@ async function steps(t, list) {
     }
   }
 }
-
-/** Writes one CSV per table in TABLES (profiles.csv … attendance_audit.csv) and manifest.csv from one snapshot. */
-export const runExport = (t) => steps(t, [
-  ['connect', () => t.exec(`set client_encoding = 'UTF8'`)],
-  ['begin', () => t.exec('begin isolation level repeatable read read only')],
-  ['table check', async () => { // pinned code must not quietly skip a table that a later release added
-    const [{ tables } = {}] = await t.exec(UNSAVED);
-    if (tables) {
-      throw Object.assign(new Error(`The database has tables this backup does not save: ${visible(tables)}. Update CODE_REF to a release that backs them up.`),
-        { code: 'TABLES_MISSING' });
-    }
-  }],
-  ['rls check', () => t.exec(RLS_GUARD)],
-  ...TABLES.map(([table, key]) => [`${table}.csv`,
-    () => t.copyOut(`copy (select * from public.${table} order by ${key}) to stdout ${CSV_OUT}`, `${table}.csv`)]),
-  ['manifest.csv', () => t.copyOut(MANIFEST, 'manifest.csv')],
-  ['snapshot check', () => t.exec(SNAPSHOT_GUARD)],
-  ['commit', () => t.exec('commit')],
-]);
-
-/** Loads a backup in one transaction. A target that already has data is refused unless force is true.
- *  With drive (readDriveFolder's result) it loads that instead of the CSV files. */
-export const runRestore = (t, { force = false, drive = null } = {}) => (drive ? runRestoreJson(t, drive, { force }) : steps(t, [
-  ['connect', () => t.exec(`set client_encoding = 'UTF8'`)],
-  ['begin', () => t.exec('begin')],
-  ['staging tables', () => staging(t, force)],
-  ...[...TABLES.map(([table]) => table), 'manifest'].map((name) => [`${name}.csv`, async () => {
-    if (name !== 'manifest') await sameColumns(t, name);
-    await t.copyIn(`copy r_${name} from stdin ${CSV_IN}`, `${name}.csv`);
-  }]),
-  ['load', () => t.exec(LOAD)],
-  ['commit', () => t.exec('commit')],
-]));
 
 // The daily Google Drive backup (scripts/backup/drive-backup.gs): one folder per day, unzipped from Drive's download,
 // holding <table>-<n>.json.gz parts (each a JSON array of rows as stored) and manifest.json {format, taken_at, tables: [{table, key, rows, parts}]}.
@@ -244,10 +153,10 @@ export function readDriveFolder(dir) {
   return { format: m.format, taken_at: m.taken_at, manifest: m.tables.map(({ table, key, rows }) => ({ table, key, rows })), tables };
 }
 
-/** Loads a Drive backup (readDriveFolder's result) in one transaction: each table's rows into its staging table with
- *  jsonb_populate_recordset, after checking every row has exactly this database's columns, then the same LOAD as the CSV
- *  restore, which checks the counts against the manifest. */
-export const runRestoreJson = (t, doc, { force = false } = {}) => steps(t, [
+/** Loads a backup (readDriveFolder's result) in one transaction: each table's rows into its staging table with
+ *  jsonb_populate_recordset, after checking every row has exactly this database's columns, then LOAD, which checks the
+ *  counts against the manifest. A target that already has data is refused unless force is true. */
+export const runRestore = (t, doc, { force = false } = {}) => steps(t, [
   ['connect', () => t.exec(`set client_encoding = 'UTF8'`)],
   ['begin', () => t.exec('begin')],
   ['staging tables', () => staging(t, force)],
@@ -264,53 +173,21 @@ export const runRestoreJson = (t, doc, { force = false } = {}) => steps(t, [
   ['commit', () => t.exec('commit')],
 ]);
 
-/** Rows of a CSV as COPY writes it: quoted fields may hold commas, doubled quotes and newlines. */
-function parseCsv(text = '') {
-  const rows = [];
-  let row = [], field = '', quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quoted) {
-      if (c !== '"') field += c;
-      else if (text[i + 1] === '"') { field += '"'; i++; } else quoted = false;
-    } else if (c === '"') quoted = true;
-    else if (c === ',') { row.push(field); field = ''; }
-    else if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
-    else if (c !== '\r') field += c;
-  }
-  if (field || row.length) { row.push(field); rows.push(row); }
-  return rows;
-}
-
-// A planted file could carry terminal escapes or bidi marks to redraw the summary: show them as \uXXXX.
+// A planted backup could carry terminal escapes or bidi marks to redraw the summary: show them as \uXXXX.
 const visible = (s) => s.replace(/[\p{Cc}\p{Cf}]/gu, (c) => `\\u${c.codePointAt(0).toString(16).padStart(4, '0')}`);
 
 /** What the owner checks before a restore: when the backup was made, its rows per table and its HR emails. */
-export function summarize(files) {
-  const made = /^created_utc (.+)$/m.exec(files.get('VERSION.txt') ?? '')?.[1] ?? 'unknown';
-  const commit = /^git_commit (.+)$/m.exec(files.get('VERSION.txt') ?? '')?.[1] ?? 'unknown';
-  const [, ...counts] = parseCsv(files.get('manifest.csv'));
-  const [head = [], ...people] = parseCsv(files.get('profiles.csv'));
-  const email = head.indexOf('email'), role = head.indexOf('role');
-  const hr = people.filter((p) => p[role] === 'hr').map((p) => `  ${p[email]}`);
-  return [`Backup made: ${made}`, `Code commit: ${commit}`, ...counts.map(([table, n]) => `  ${table}: ${n} rows`), `HR profiles (${hr.length}):`, ...hr]
-    .map(visible).join('\n');
-}
-
-/** The same check for a Drive backup (readDriveFolder's result). */
-export function summarizeDrive(doc) {
+export function summarize(doc) {
   const hr = doc.tables.profiles.filter((p) => p.role === 'hr').map((p) => `  ${p.email}`);
   return [`Backup made: ${doc.taken_at}`, ...doc.manifest.map((m) => `  ${m.table}: ${m.rows} rows`), `HR profiles (${hr.length}):`, ...hr]
     .map((line) => visible(String(line))).join('\n');
 }
 
-/** Shows the summary and restores only if the answer is "yes". open() connects; nothing calls it otherwise.
- *  backup is the decrypted files (a Map, the older encrypted backup) or a Drive backup (readDriveFolder). */
+/** Shows the summary and restores only if the answer is "yes". open() connects; nothing calls it otherwise. */
 export async function restoreFile(backup, { ask, print, open, force = false }) {
-  const csv = backup instanceof Map;
-  print(csv ? summarize(backup) : summarizeDrive(backup));
+  print(summarize(backup));
   if ((await ask('Type yes to restore this backup, anything else to stop: ')).trim() !== 'yes') return false;
-  await runRestore(await open(), { force, drive: csv ? null : backup });
+  await runRestore(await open(), backup, { force });
   return true;
 }
 
@@ -321,34 +198,11 @@ const OPTIONS = {
   onnotice: () => {},
 };
 
-/** The export's connection: backup_reader's session-pooler URL (BACKUP_DB_URL). */
+/** The restore's connection: the new project's database URL, typed by the owner at restore time. */
 export const connectUrl = (url) => postgres(url, OPTIONS);
 
-/** The restore's connection, from the PG* environment variables. */
-export const connect = (pass = process.env.PGPASSWORD) => postgres({
-  host: process.env.PGHOST, port: process.env.PGPORT, database: process.env.PGDATABASE, user: process.env.PGUSER, pass, ...OPTIONS,
-});
-
-/** The production transport: COPY data streamed between the server and the in-memory files. */
-export const pgTransport = (sql, files) => ({
-  exec: (q, params) => (params ? sql.unsafe(q, params) : sql.unsafe(q)),
-  async copyOut(q, file) {
-    const chunks = [];
-    for await (const chunk of await sql.unsafe(q).readable()) chunks.push(Buffer.from(chunk));
-    files.set(file, Buffer.concat(chunks).toString('utf8'));
-  },
-  async copyIn(q, file) {
-    if (!files.has(file)) throw new Error(`the backup has no ${file}`);
-    // postgres.js 3.4.11 settles the COPY query with the stream, and only CommandComplete ends that stream. When the server
-    // refuses the data after the last row, its error goes to query.reject (a no-op by then) and pipeline() waits forever.
-    // So catch it there. tests/db/backup.test.js ("refuses the COPY data") hangs, and fails, if an upgrade changes this.
-    const query = sql.unsafe(q);
-    const refused = new Promise((_, fail) => { const reject = query.reject; query.reject = (e) => (fail(e), reject(e)); });
-    const sent = query.writable().then((w) => pipeline(Readable.from([Buffer.from(files.get(file), 'utf8')]), w));
-    await Promise.race([sent, refused]);
-  },
-  text: (file) => files.get(file),
-});
+/** The production transport. */
+export const pgTransport = (sql) => ({ exec: (q, params) => (params ? sql.unsafe(q, params) : sql.unsafe(q)) });
 
 /** "<what> failed at <step> (<code>)": the step and an error code only, never a message (it can name the host or user). */
 export function failLine(what, e) {
@@ -356,10 +210,7 @@ export function failLine(what, e) {
   return `${what} failed at ${e?.step ?? 'start'} (${code})`;
 }
 
-/** export.mjs's stderr line: step and code only (a connection error can name the host), except the table check's names. */
-export const exportFailLine = (e) => (e?.code === 'TABLES_MISSING' ? `export failed at ${e.step}: ${e.message}` : failLine('export', e));
-
-/** restore.mjs's error line. Key and file errors are plain messages; server errors and the column check say what to do;
+/** restore.mjs's error line. Folder problems are plain messages; server errors and the column check say what to do;
  *  a connection error can name the host: code only. */
 export const restoreFailLine = (e) => (e?.step === undefined ? `restore failed: ${e?.message}`
   : e instanceof postgres.PostgresError || e?.code === 'COLUMNS_DIFFER' ? `restore failed at ${e.step}: ${e.message}`

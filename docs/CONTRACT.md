@@ -571,80 +571,49 @@ Automation (owned by devops):
 - Placeholder values are exactly `'YOUR_SUPABASE_URL'` and `'YOUR_SUPABASE_ANON_KEY'`. Every check (page, deploy warning, `scripts/ping.mjs`) compares against these exact values, case-sensitive, never a loose word match (a real key or a comment could contain "your").
 - User-only steps (the agents and master never do these): create the Supabase project and Google OAuth client; create the Cloudflare account and an API token with the "Cloudflare Pages: Edit" permission; create GitHub environments `cloudflare` (secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) and `production` (secret `SUPABASE_DB_URL`, required reviewer), both limited to `main`; add branch protection on `main`.
 
-## 13. Backup and restore (backup v1)
+## 13. Backup and restore (daily backup to Google Drive)
 
-### Daily backup to Google Drive (owner, 22 Dec)
-
-The owner's Google Apps Script `scripts/backup/drive-backup.gs` (devops) copies the database to Google Drive every night: one folder per day, `ippe-attendance-YYYY-MM-DD`, holding a `<table>-<n>.json.gz` file per part of each table (a JSON array of rows as stored) and `manifest.json` `{format, taken_at, tables: [{table, key, rows, parts}]}`, written last. It needs no PC, no GitHub and no database password.
-
-- **The backup key** (backend, `supabase/schema.sql`): the owner runs `select private.new_backup_key();` once in the SQL editor and puts the 64-character key in the script's Script Properties and the password manager. Only its sha256 is stored (`private.backup_keys`, one row); it is shown once. Running it again replaces the key and the old one stops working. A signed-in session cannot run it.
-- **Reading:** `backup_page` and `backup_done` (section 6) are the only calls the script makes, as `anon` with the key. They serve exactly the tables in `TABLES` of `scripts/backup/lib.mjs`, page by page in key order; a test checks that every public table is in that list or named as left out (none today). The script compares each table's rows with the head's count and reads the table once more if they differ.
-- **Health:** `backup_done` records each success; HR's job health shows `drive-backup` late after 26 h without one.
-- **Restore:** download the day's folder from Drive and unzip it. In a new project, run `supabase/schema.sql` from the release that made the backup, then, in the repo folder after `npm ci --ignore-scripts`, run `node scripts/backup/restore.mjs <folder> [--force]`. It reads and checks the whole folder before it connects (the format, exactly the tables in `TABLES`, every part listed in the manifest and no other, each table's row count), shows the date, rows per table and the HR emails, and asks for `yes`. Then it asks for the new project's database URL (not echoed) and loads everything in one transaction, as the restore below does: the same refusals, `--force`, `user_id` null, no audit rows, sequences continued, counts checked. A row whose columns differ from this database's stops it with the same columns message.
-
-The rest of this section is the earlier GitHub backup, kept until the owner retires it.
-
-
-Supabase Free keeps no backups, so a GitHub Actions job exports the data every day and stores one encrypted file as a release in a private backup repo in a separate GitHub account. No PC needs to be on, and nothing that GitHub holds can decrypt a backup.
+Supabase Free keeps no backups. The owner's Google Apps Script copies the database to Google Drive every night. It needs no PC, no GitHub and no database password, and the database never sees the Drive account. (The earlier GitHub backup, with its encrypted file and key pair, was retired on 22 Dec; its code is gone from `scripts/backup/`.)
 
 Owners:
-- backend: everything in `scripts/backup/` except the workflow, and the role in `supabase/schema.sql`. That covers `export.mjs`, `restore.mjs` and `keygen.mjs`; `lib.mjs` (every statement export and restore run); and `seal.mjs` (the file format and encryption).
-- devops: the workflow in the backup repo (schedule, secret, releases, retention).
-- security: reviews `seal.mjs` (S-08).
+- backend: `backup_page`, `backup_done`, `private.new_backup_key()` and the job-health item in `supabase/schema.sql`; `scripts/backup/lib.mjs`, `restore.mjs` and `prompt.mjs` (the restore).
+- devops: `scripts/backup/drive-backup.gs` and `appsscript.json` (the script, its trigger, the Drive folder, retention).
+- security: reviews both.
 
-The only dependency is the npm package `postgres` (postgres.js, no dependencies of its own), pinned in `package.json`. The encryption uses `node:crypto` and `node:zlib` only.
+The restore's only dependency is the npm package `postgres` (postgres.js, no dependencies of its own), pinned in `package.json`.
 
-- **Role `backup_reader`** (created by `schema.sql`):
-  - NOLOGIN and BYPASSRLS, with USAGE on `public` and SELECT on exactly the seven tables in `TABLES` in `scripts/backup/lib.mjs` (`profiles`, `status_codes`, `attendance`, `zones`, `checkins`, `correction_requests`, `attendance_audit`). It has no other right: no writes, no RPCs, no `private`, no `auth`.
-  - The owner enables it once in the SQL editor with `alter role backup_reader login password '…'`. The password is never in git, and re-running `schema.sql` keeps it.
-- **Keys, made once by the owner:** `node scripts/backup/keygen.mjs [folder]`. It needs only Node, not `npm ci`.
-  - It asks twice, without echo, for a passphrase of at least 16 characters. Generate it in a password manager; a passphrase you make up yourself is not enough, because the key file's own encryption is cheap to attack.
-  - It writes an RSA-4096 pair. The private key `ippe-backup-private-key.pem` (encrypted PKCS#8) goes to the folder, by default the home folder; `.gitignore` lists that name. The public key goes to `scripts/backup/backup-public-key.pem`, which is committed.
-  - It refuses a folder inside the repo, which sits in a synced folder, and never overwrites a key file. It prints only the paths it wrote.
-  - Keep the private key and its passphrase offline, in two places. Never put them in git, GitHub or a synced folder. Without both, no backup can be read.
-- **Passphrase check:** `node scripts/backup/keygen.mjs --check [key file]`, by default `<home>/ippe-backup-private-key.pem`. Run it right after keygen, typing the passphrase from paper, and once a year.
-  - It asks once, without echo, and prints `OK: this passphrase opens the private key.` (exit 0) or `NO: this passphrase does not open the private key.` (exit 1). A missing file gets one line naming the path, and exit 1.
-  - It only reads, so the folder rule does not apply. It never prints the passphrase or any key content.
-  - OK also needs an encrypted RSA-4096 key whose parts all agree. A damaged file says NO, even where OpenSSL would still load it.
-- **Where it runs:** the workflow lives in the private backup repo, not here, and only that repo holds the secret. Each day it:
-  1. checks this repo out into `code/` at a pinned commit, which is changed only on purpose;
-  2. runs `npm ci --omit=dev --ignore-scripts` there (`postgres` is a production dependency);
-  3. runs `node code/scripts/backup/export.mjs` with an empty `$RUNNER_TEMP/out` as the current directory;
-  4. stores the one `.bin` as a release tagged `daily-YYYY-MM-DD`, and also `monthly-YYYY-MM` when it is the month's first successful run. It deletes daily releases after 30 days and monthly ones after 365. Release titles and notes hold only the date.
-- **Export** (`node scripts/backup/export.mjs`):
-  - **Connection:** it reads one variable, `BACKUP_DB_URL`: `backup_reader`'s session-pooler URL, from the backup repo's secret. TLS is always on, whatever the URL says.
-  - **Key:** it loads `backup-public-key.pem` from its own folder, never from the current directory, and checks it before it connects.
-  - **Snapshot:** it reads every table in `TABLES` in `scripts/backup/lib.mjs` (today `profiles`, `status_codes`, `attendance`, `zones`, `checkins`, `correction_requests`, `holidays`, `work_rules`, `leave_requests`, `overtime_requests`, `od_requests`, `leave_adjustments`, `permission_requests`, `policies`, `holiday_work_requests` and `attendance_audit`) and `manifest.csv` (`table,row_count`) from one repeatable-read snapshot into memory, and adds `VERSION.txt` (format, UTC time, and `CODE_REF`: the pinned commit of this repo that ran, not the backup repo's own `GITHUB_SHA`). It stops if its role is still subject to RLS, because a partial backup would look complete. It also stops if `public` has a base table it does not save, read from `pg_catalog` (which also lists tables `backup_reader` can't read), so pinned code never quietly leaves out a table a later release added. Before commit it checks that the transaction is still repeatable read and read only; a silent reconnect would otherwise mix files from different moments.
-  - **Output:** it writes exactly one file, `ippe-attendance-YYYY-MM-DD.bin` (UTC date). No plaintext ever touches the disk, and it never overwrites a file.
-  - **Exit:** on success it prints nothing and exits 0. On failure it exits 1, writes no file, and prints one line to stderr, for example `export failed at connect (ECONNREFUSED)`. That line has the step and an error code only, never the URL, host, user, password or data. The one exception names tables: `export failed at table check: The database has tables this backup does not save: <names>. Update CODE_REF to a release that backs them up.`
-  - **Release step when tables are added:** (1) let the nightly backup run green before the schema is applied, which is the fresh copy; (2) apply `schema.sql`; (3) the same day, move `CODE_REF` in the private backup repo to this release's commit; (4) run the workflow by hand; (5) check that the new manifest lists every table in `TABLES` (7 now). The export code at the old pin silently backs up only the old tables, and the new export code can't run before the schema is applied.
-- **The file (`seal.mjs`):**
-  - The contents are `gzip(JSON {format: 'ippe-backup-1', files: {name: utf8 text}})`, encrypted with AES-256-GCM under a random 32-byte key and a random 12-byte IV.
-  - The key is wrapped with RSA-OAEP (SHA-256) for the public key.
-  - Layout: magic `IPPEBKUP`, version byte 1, wrapped-key length (2 bytes), wrapped key, IV, 16-byte tag, ciphertext. The GCM additional data is every byte before the tag.
-  - Any changed byte makes the restore fail. That catches damage, not forgery: anyone with the public key who can write to the backup repo's releases can make a valid file. The restore confirmation below is the check against that.
-- **Viewer:** `node scripts/backup/view.mjs <file.bin> --key <key.pem> --out <new folder>` (Node built-ins, `seal.mjs` and `prompt.mjs` only; no database, no network) asks for the passphrase, decrypts and checks every file, and only then writes each CSV with a UTF-8 BOM and a `'` before any cell that starts with `=`, `+`, `-`, `@`, a tab or a CR (or the full-width `＝＋－＠`), plus `VERSION.txt`, into a new or empty folder outside the repo and OneDrive. It prints the rows it actually wrote per table, with a warning for any table whose count differs from `manifest.csv`, and the lines to delete the folder: `Remove-Item` for PowerShell (every quote character doubled, curly ones too) and `rmdir /s /q` for Command Prompt, or a note instead when the path holds a character cmd reads specially.
+- **The backup key:** the owner runs `select private.new_backup_key();` once in the SQL editor and puts the 64-character key in the script's Script Properties (`BACKUP_KEY`) and the password manager.
+  - Only its sha256 is stored (`private.backup_keys`, one row), and it is shown once. Running it again replaces the key, and the old one stops working.
+  - A signed-in session cannot run it.
+- **Reading:** the script calls only `backup_page` and `backup_done` (section 6), as `anon`, with the key.
+  - A wrong key is refused (`forbidden`) and writes nothing. Right-key calls are limited to 1000 an hour, all together.
+  - They serve exactly the tables in `TABLES` of `scripts/backup/lib.mjs`, page by page in key order, using each table's own key type. A test checks that every public table is either in that list or named as left out (none today), and that `private.backup_tables()` in `schema.sql` matches it.
+  - Each call is its own snapshot. The script compares each table's rows with the head's count and reads the table once more if they differ.
+- **The day folder** (written by the script; `restore.mjs` reads it): `ippe-attendance-YYYY-MM-DD`, renamed from `(incomplete)` only when it is whole. It holds:
+  - one `<table>-<n>.json.gz` per part of each table: a gzipped JSON array of up to 50,000 rows as stored, in key order;
+  - `manifest.json`, written last: `{format: 'ippe-backup-1', taken_at, tables: [{table, key, rows, parts}]}`.
+- **Health:** `backup_done` records each success; HR's job health shows `drive-backup` late after 26 h without one.
+- **The old role `backup_reader`** (the GitHub backup's login) is retired: every run of `schema.sql` makes it NOLOGIN with no password.
 - **Restore:**
   1. Create a new Supabase project.
-  2. Paste `supabase/schema.sql` as it was at the code commit the backup names (`git_commit` in `VERSION.txt`; the restore summary shows it) into its SQL editor and run it. Run the restore (step 4) from a checkout of that same commit too: today's restore expects today's tables and columns exactly, and an older backup may lack some. Don't run `first_hr.sql`: the backup holds the HR profiles.
-  3. Download the `.bin` file from a release in the backup repo.
-  4. In the repo folder, after `npm ci --ignore-scripts`, set `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE` for the new project's `postgres` user. Then run `node scripts/backup/restore.mjs <file.bin> --key <ippe-backup-private-key.pem> [--force]`.
-     - It asks for the key's passphrase, then decrypts and checks the file in memory before it connects.
-     - It shows the backup's date, the code commit (`git_commit` in `VERSION.txt`), the row count per table and the emails of the HR profiles, then asks you to type `yes`. Check them against what you expect: an unknown HR email or odd counts mean a planted backup. Anything but `yes` stops it, with nothing written and no connection made.
-     - It also asks for the database password, unless `PGPASSWORD` is set.
+  2. Paste `supabase/schema.sql` into its SQL editor and run it, from the release in use on the backup's date. Run the restore (step 4) from a checkout of that same release: it expects that release's tables and columns exactly.
+  3. In Google Drive, open the day's folder (not one still named `(incomplete)`), download it (Drive sends a zip) and unzip it.
+  4. In the repo folder, after `npm ci --ignore-scripts`, run `node scripts/backup/restore.mjs <folder> [--force]`.
+     - It reads and checks the whole folder in memory before it connects: the format, exactly the tables in `TABLES`, every part the manifest lists and no other, and each table's row count.
+     - It shows the backup's date, the row count per table and the emails of the HR profiles, then asks you to type `yes`. Check them against what you expect: an unknown HR email or odd counts mean a planted backup. Anything but `yes` stops it, with nothing written and no connection made.
+     - Then it asks for the new project's database URL (the `postgres` user's connection string), without echoing it. TLS is always on, whatever the URL says.
   5. Run today's `supabase/schema.sql` (additive and safe to re-run) to bring the restored database up to the current code.
 
   The restore:
   - runs as one transaction;
-  - before each table's COPY, checks that the CSV header names the table's columns in order, and otherwise stops with `the backup's columns for <table> don't match this database; use schema.sql and restore.mjs from the commit the summary shows, then run today's schema.sql`;
-  - fails with the database's message when the server refuses the COPY data, instead of waiting;
+  - before each table, checks that every row has exactly this database's columns, and otherwise stops with `the backup's columns for <table> don't match this database; set it up with schema.sql and restore.mjs from the release in use on the backup's date, then run today's schema.sql`;
   - refuses a database that already has profiles, attendance, check-in or audit rows, unless you pass `--force`, which replaces those rows;
-  - always replaces `status_codes` with the backup's;
+  - always replaces `status_codes`, `departments`, `policies` and `work_rules` with the backup's;
   - sets `profiles.user_id` to null, so everyone re-links on their next Google sign-in through `link_profile`;
   - writes no audit rows;
   - continues the id sequences after the restored rows;
-  - fails, changing nothing, if any count differs from `manifest.csv`;
-  - prints `Restore complete.` on success. On failure it prints what failed: a key or file problem, the column mismatch, the database's message, or a connection error code.
+  - fails, changing nothing, if any count differs from the manifest;
+  - prints `Restore complete.` on success. On failure it prints what failed: a folder problem, the column mismatch, the database's message, or a connection error code (never the host or the URL).
 
 - **People import, worker type (owner, 21:30 16 Dec):** an optional column "worker type" (also "type", "category", "employee type", "type of work"), values Staff or Labour in any case ("Labor" too). A blank cell leaves an existing person unchanged and a new person becomes Staff; anything else is a row error. The preview shows `Worker type: Staff → Labour`; the payload carries `worker_type` (`staff`, `labour` or blank). "Download current list" has the column.
 - **sunday_closed text (16 Dec):** the Check-in card says "Today is Sunday, a holiday. Check-in is not available."; the error text, which can also come from Fix-my-times, is "Staff cannot check in on a Sunday, and a check-in cannot be added for one."

@@ -2,15 +2,17 @@
 // backup_done (anon, with the key), get_job_health's drive-backup item, and the restore from the Drive file (lib.mjs).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, mkdtempSync, rmSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, unlinkSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { world, createDb, rejectsWith, denied, SKIP, row } from './harness.js';
-import { TABLES, readDriveFolder, runRestoreJson, summarizeDrive } from '../../scripts/backup/lib.mjs';
+import { TABLES, readDriveFolder, runRestore, restoreFile, summarize, connectUrl, restoreFailLine } from '../../scripts/backup/lib.mjs';
 
 const EXCLUDED = []; // public tables the backup leaves out on purpose, by name: none today
-const NIL = '00000000-0000-0000-0000-000000000000'; // check_rate's bucket for anon, which has no uid
+const NIL = '00000000-0000-0000-0000-000000000000'; // the backup calls' rate rows: anon has no uid
 
 const newKey = async (db) => (await db.sql('select private.new_backup_key() as k'))[0].k;
 const page = (db, args) => db.rpc('anon', 'backup_page', args);
@@ -188,55 +190,135 @@ describe('what the backup saves', { skip: SKIP }, () => {
   });
 });
 
-describe('restore from the Drive file', { skip: SKIP }, () => {
-  /** A world with rows in most tables, text that stresses JSON, a uuid key that sorts first, and pages of 2. */
+describe('restore from the Drive backup (scripts/backup/restore.mjs)', { skip: SKIP }, () => {
+  /** A world with rows in every saved table: quotes, commas, newlines and non-ASCII in free text, a renamed department turned
+   *  off, uuid keys that sort first and last, zones before the check-ins that point at them. Backed up in pages of 2. */
   async function backedUp(t) {
     const w = await world(t);
     const today = await w.db.today();
-    await w.db.rpc(w.sup, 'save_day', { p_date: today, p_rows: [row(w.e1, 'P'), row(w.e2, 'A', 'sick, "flu" ₹ é')] });
-    await w.db.seedAttendance(w.e4, '2026-11-02', 'P', 'line one\nline two, "quoted" ₹ é \\ tab\there');
+    await w.db.rpc(w.sup, 'save_day', { p_date: today, p_rows: [row(w.e1, 'P'), row(w.e2, 'A', 'sick, "flu"')] });
+    await w.db.rpc(w.hr, 'upsert_status_code', { p: { code: 'TRN', label: 'Training – off site', present_value: 1 } });
+    await w.db.rpc(w.hr, 'set_supervisor', { p_employee: w.e4.id, p_supervisor: w.sup.id });
+    await w.db.seedAttendance(w.e4, '2026-11-02', 'TRN', 'line one\nline two, "quoted" ₹ é \\ tab\there');
+    await w.db.seedAttendance(w.wfh, '2026-11-02', 'WFH', '');
+    const [yard] = await w.db.sql(`insert into public.departments (name) values ('Yard') returning id`);
+    await w.db.sql(`update public.profiles set department = 'Yard' where id = $1`, [w.e2.id]);
+    await w.db.sql(`update public.departments set name = 'Stores, "B"', active = false where id = $1`, [yard.id]);
+    await w.db.sql(`insert into public.profiles (id, email, full_name, emp_code, role)
+                    values ('ffffffff-ffff-4fff-8fff-ffffffffffff', 'zed.sup@example.com', 'Zed Sup', 'S9', 'supervisor')`);
     await w.db.sql(`insert into public.profiles (id, email, full_name, emp_code, supervisor_id)
-                    values ('00000000-0000-4000-8000-000000000001', 'abe.first@example.com', 'Abe First', 'E9', $1)`, [w.sup.id]);
+                    values ('00000000-0000-4000-8000-000000000001', 'abe.first@example.com', 'Abe First', 'E9', 'ffffffff-ffff-4fff-8fff-ffffffffffff')`);
     const [office] = await w.db.sql(`insert into public.zones (name, lat, lng, radius_m, scope, created_by)
                     values ('Head office', 12.9716, 77.5946, 150, 'everyone', $1) returning id`, [w.hr.id]);
-    await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, check_out, in_zone_id, last_inside_at)
-                    values ($1, '2026-11-02', '2026-11-02 03:31:00+00', '2026-11-02 12:45:10.123456+00', $2, '2026-11-02 12:40:00+00')`, [w.e1.id, office.id]);
-    await w.db.sql(`insert into public.holidays (holiday_date, name, created_by) values ('2026-11-14', 'Children''s Day', $1)`, [w.hr.id]);
+    await w.db.sql(`insert into public.zones (name, lat, lng, radius_m, scope, active, created_by)
+                    values ('Site B, gate 2', -33.8688, 151.2093, 400, 'team', false, $1)`, [w.sup.id]);
+    await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, lunch_start, lunch_end, check_out, in_zone_id, last_inside_at)
+                    values ($1, '2026-11-02', '2026-11-02 03:31:00+00', '2026-11-02 07:30:00+00', '2026-11-02 08:01:00+00', '2026-11-02 12:45:10.123456+00', $3, '2026-11-02 12:40:00+00'),
+                           ($2, '2026-11-03', '2026-11-03 04:02:00+00', null, null, null, null, null)`, [w.e1.id, w.e2.id, office.id]);
+    await w.db.sql(`insert into public.correction_requests (employee_id, att_date, field, new_time, reason, status, decided_by, decided_at, created_at)
+                    values ($1, '2026-11-03', 'check_out', '2026-11-03 12:30:00+00', 'Forgot to check out, left at 6 "sharp"', 'pending', null, null, '2026-11-04 03:00:00+00'),
+                           ($2, '2026-11-02', 'lunch_end', '2026-11-02 08:00:00+00', 'Phone died,
+back by 1:30', 'approved', $3, '2026-11-02 10:15:00+00', '2026-11-02 09:00:00+00')`, [w.e2.id, w.e1.id, w.sup.id]);
+    await w.db.sql(`insert into public.holidays (holiday_date, name, created_by) values ('2026-11-14', 'Children''s Day, "half"', $1)`, [w.hr.id]);
+    await w.db.sql(`insert into public.leave_requests (employee_id, from_date, to_date, code, reason, status, decided_by, decided_at)
+                    values ($1, '2026-11-20', '2026-11-21', 'CL', 'Sister''s wedding, "Chennai"', 'pending', null, null),
+                           ($2, '2026-11-05', '2026-11-05', 'HL', 'Doctor, ₹ é', 'cancelled', $2, '2026-11-04 05:00:00+00')`, [w.e1.id, w.e2.id]);
+    await w.db.sql(`insert into public.overtime_requests (employee_id, att_date, from_min, to_min, note, status, decided_by, decided_at)
+                    values ($1, '2026-11-03', 1110, 1290, 'Slab "pour", ₹ 0', 'approved', $2, '2026-11-04 05:00:00+00')`, [w.e1.id, w.sup.id]);
+    await w.db.sql(`insert into public.od_requests (employee_id, att_date, place, reason, status, requested_by)
+                    values ($1, '2026-11-06', 'Site B, "Hosur"', 'Client''s visit', 'pending', $2)`, [w.e2.id, w.sup.id]);
     await w.db.sql(`insert into public.leave_adjustments (employee_id, leave_year, code, days, reason, created_by)
-                    values ($1, 2026, 'CL', -0.5, 'Joined on the 4th', $2)`, [w.e1.id, w.hr.id]);
+                    values ($1, 2026, 'CL', -0.5, 'Joined on the 4th, "half" ₹', $2)`, [w.e1.id, w.hr.id]);
+    await w.db.sql(`insert into public.permission_requests (employee_id, att_date, from_min, to_min, reason, status, decided_by, decided_at)
+                    values ($1, '2026-11-09', 600, 690, 'Bank, "KYC" é', 'approved', $2, '2026-11-08 06:00:00+00')`, [w.e2.id, w.hr.id]);
+    await w.db.sql(`insert into public.holiday_work_requests (employee_id, att_date, status, reason, decided_by, decided_at)
+                    values ($1, '2026-11-08', 'rejected', 'Not asked, "site" é', $2, '2026-11-09 06:00:00+00')`, [w.e2.id, w.hr.id]);
+    await w.db.sql(`update public.policies set body = $1, updated_by = $2 where key = 'leave'`, ['Leave year:\n"CL 12", SL 9, ₹ none', w.hr.id]);
     await w.db.sql(`insert into public.work_rules (effective_from, start_min, grace_min, full_min, lunch_min, updated_by)
                     values ('2026-12-01', 570, 10, 480, 45, $1)`, [w.hr.id]);
     const key = await newKey(w.db);
-    return { w, doc: await pageAll(w.db, key, 2) };
+    const doc = await w.db.withClock('2026-12-22T19:30:00Z', () => pageAll(w.db, key, 2));
+    const want = await snapshot(w.db);
+    want.profiles = want.profiles.map((p) => ({ ...p, user_id: null }));  // Auth users are not in the backup
+    return { w, doc, want };
   }
   const fresh = async (t) => { const db = await createDb(); t.after(() => db.close()); return db; };
+  const auditOn = async (db) => (await db.sql(`select tgenabled from pg_trigger where tgname = 'audit_changes'`))[0].tgenabled === 'O';
 
-  test('page through backup_page into a day folder, restore it into a fresh database: the same rows, user_id null', async (t) => {
-    const { w, doc } = await backedUp(t);
-    for (const m of doc.manifest) assert.equal(doc.tables[m.table].length, m.rows, m.table);
+  test('page through backup_page into a day folder, restore it into a fresh database: every row the same, user_id null, no new audit rows', async (t) => {
+    const { doc, want } = await backedUp(t);
+    for (const m of doc.manifest) assert.ok(m.rows > 0, `${m.table} has rows to test`);
     const read = readDriveFolder(writeFolder(t, doc));
     assert.deepEqual(read, doc, 'the folder reads back as the pages were');
-    const summary = summarizeDrive(read);  // what the owner checks before typing yes
-    const hr = (await w.db.sql(`select email from public.profiles where role = 'hr' order by email`)).map((r) => r.email);
-    for (const line of [`Backup made: ${doc.taken_at}`, `  attendance: ${doc.tables.attendance.length} rows`, `HR profiles (${hr.length}):`, ...hr.map((e) => `  ${e}`)]) {
-      assert.ok(summary.split('\n').includes(line), line);
-    }
     const db = await fresh(t);
-    await runRestoreJson(pglite(db), read);
-    const want = await snapshot(w.db);
-    want.profiles = want.profiles.map((p) => ({ ...p, user_id: null }));
+    await runRestore(pglite(db), read);
     assert.deepEqual(await snapshot(db), want);
+    assert.ok(await auditOn(db), 'the audit trigger is back on');
   });
 
-  test('a file whose rows do not match its manifest, or with a column this database lacks, restores nothing', async (t) => {
+  test('after a restore, new writes get fresh ids and people re-link on their next Google sign-in', async (t) => {
+    const { w, doc } = await backedUp(t);
+    const db = await fresh(t);
+    await runRestore(pglite(db), doc);
+    for (const [table] of TABLES.filter(([name, key]) => key === 'id' && name !== 'profiles')) {  // profiles: uuid, no sequence
+      const [r] = await db.sql(`select nextval(pg_get_serial_sequence('public.${table}', 'id')) > (select max(id) from public.${table}) as fresh`);
+      assert.equal(r.fresh, true, `${table} ids continue after the restored ones`);
+    }
+    const hana = await db.addUser({ email: 'hana.hr@example.com' });
+    assert.equal((await db.rpc(hana, 'link_profile')).id, w.hr.id);
+    assert.equal((await db.rpc(hana, 'save_day', { p_date: await db.today(), p_rows: [row(w.free, 'P')] })).saved, 1);
+  });
+
+  test('a database that already has people or attendance is refused and left as it was; --force replaces it, writing no audit rows', async (t) => {
+    const { w, doc, want } = await backedUp(t);
+    await w.db.seedAttendance(w.free, '2026-11-03', 'P');
+    await w.db.addProfile({ email: 'late.joiner@example.com' });
+    const before = await snapshot(w.db);
+    await assert.rejects(runRestore(pglite(w.db), doc), /already has data; re-run with --force/);
+    assert.deepEqual(await snapshot(w.db), before);
+    const firstHrOnly = await fresh(t);
+    await firstHrOnly.addProfile({ role: 'hr', email: 'hr.person@example.com' });
+    await assert.rejects(runRestore(pglite(firstHrOnly), doc), /already has data/);
+    await runRestore(pglite(w.db), doc, { force: true });
+    assert.deepEqual(await snapshot(w.db), want);
+  });
+
+  test('rows that do not match the manifest, or a column this database lacks, restore nothing; the error line names the table and the fix', async (t) => {
     const { doc } = await backedUp(t);
     const db = await fresh(t);
     const before = await snapshot(db);
     const short = { ...doc, tables: { ...doc.tables, attendance: doc.tables.attendance.slice(1) } };
-    await assert.rejects(runRestoreJson(pglite(db), short), /row counts do not match/);
+    await assert.rejects(runRestore(pglite(db), short), /row counts do not match the manifest/);
     const extra = { ...doc, tables: { ...doc.tables, holidays: doc.tables.holidays.map((h) => ({ ...h, colour: 'red' })) } };
-    await assert.rejects(runRestoreJson(pglite(db), extra), (e) => e.code === 'COLUMNS_DIFFER');
+    const e = await runRestore(pglite(db), extra).then(() => assert.fail('the restore went through'), (err) => err);
+    assert.equal(restoreFailLine(e), "restore failed at holidays: the backup's columns for holidays don't match this database; "
+      + "set it up with schema.sql and restore.mjs from the release in use on the backup's date, then run today's schema.sql");
     assert.deepEqual(await snapshot(db), before);
+    assert.ok(await auditOn(db));
+  });
+
+  test('shows the date, the rows per table and the HR emails, and restores only when the answer is "yes"', async (t) => {
+    const { doc, want } = await backedUp(t);
+    const db = await fresh(t);
+    const empty = await snapshot(db);
+    for (const answer of ['no', '', 'y', 'YES', 'yes please']) {
+      let opened = 0;
+      const done = await restoreFile(doc, { ask: async () => answer, print: () => {}, open: async () => { opened++; return pglite(db); } });
+      assert.deepEqual([done, opened], [false, 0], `answer "${answer}" restores nothing and does not connect`);
+    }
+    assert.deepEqual(await snapshot(db), empty);
+    let shown = '';
+    const done = await restoreFile(doc, {
+      ask: async (q) => { assert.ok(shown, 'the summary comes before the question'); assert.match(q, /\byes\b/); return 'yes\n'; },
+      print: (s) => { shown += s + '\n'; },
+      open: async () => pglite(db),
+    });
+    assert.equal(done, true);
+    assert.match(shown, /^Backup made: 2026-12-22T19:30:00/m);
+    for (const m of doc.manifest) assert.match(shown, new RegExp(`^  ${m.table}: ${m.rows} rows$`, 'm'));
+    for (const hr of ['hana.hr@example.com', 'hari.hr@example.com']) assert.ok(shown.includes(hr), `shows ${hr}`);
+    for (const other of ['zed.sup@example.com', 'abe.first@example.com']) assert.ok(!shown.includes(other), `${other} is not HR`);
+    assert.deepEqual(await snapshot(db), want);
   });
 
   test('the folder must be this format, with exactly the saved tables and every part, checked before any connection', async (t) => {
@@ -263,5 +345,50 @@ describe('restore from the Drive file', { skip: SKIP }, () => {
     const none = writeFolder(t, ok);
     unlinkSync(join(none, 'manifest.json'));
     assert.throws(() => readDriveFolder(none), /no manifest\.json/);
+    assert.equal(restoreFailLine((() => { try { readDriveFolder(none); } catch (e) { return e; } })()),
+      'restore failed: the folder has no manifest.json: it is not a whole day of the backup');
+  });
+});
+
+describe('restore.mjs details', () => {
+  test('the summary shows control characters escaped, so a planted backup cannot redraw the screen', () => {
+    const doc = { taken_at: '2026-12-22T19:30:00Z\u001b[2J', manifest: [{ table: 'profiles', key: 'id', rows: 3 }],
+      tables: { profiles: [{ email: 'a,"b"@x.y', role: 'hr' }, { email: 'evil\u001b[2K\u202e@x.y', role: 'hr' }, { email: 'c@x.y', role: 'employee' }] } };
+    const shown = summarize(doc);
+    assert.match(shown, /^ {2}profiles: 3 rows$/m);
+    assert.ok(shown.includes('a,"b"@x.y') && shown.includes('evil\\u001b[2K\\u202e@x.y') && shown.includes('\\u001b[2J'), shown);
+    assert.ok(!shown.includes('c@x.y'));
+    assert.ok(!/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(shown), 'no raw control characters');
+  });
+
+  test('connects with TLS required whatever the URL says, over one connection so begin and commit hold', async () => {
+    const sql = connectUrl('postgresql://u:p@h.invalid:5432/postgres?sslmode=disable');
+    try { assert.deepEqual([sql.options.ssl, sql.options.max], ['require', 1]); } finally { await sql.end(); }
+  });
+
+  test('a connection error prints only the step and the code, never the host in its message', () => {
+    const e = Object.assign(new Error('connect ECONNREFUSED db.secret-host.example:5432'), { code: 'ECONNREFUSED', step: 'connect' });
+    assert.equal(restoreFailLine(e), 'restore failed at connect (ECONNREFUSED)');
+  });
+
+  test('the command takes one existing folder, and says how to use it otherwise', async (t) => {
+    const script = fileURLToPath(new URL('../../scripts/backup/restore.mjs', import.meta.url));
+    const run = (args) => new Promise((done) => execFile(process.execPath, [script, ...args], { timeout: 60_000 }, (err, stdout, stderr) => done({ code: err ? err.code : 0, stdout, stderr })));
+    const usage = 'Usage: node scripts/backup/restore.mjs <day folder from Google Drive, unzipped> [--force]\n';
+    for (const args of [[], ['no-such-folder'], [script], ['a', 'b'], ['--key', 'x.pem']]) assert.deepEqual(await run(args), { code: 1, stdout: '', stderr: usage }, args.join(' '));
+    const dir = mkdtempSync(join(tmpdir(), 'ippe-attendance-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    assert.deepEqual(await run([dir]), { code: 1, stdout: '', stderr: 'restore failed: the folder has no manifest.json: it is not a whole day of the backup\n' });
+  });
+});
+
+describe('the old backup role (backup_reader)', { skip: SKIP }, () => {
+  test('is retired: every run of schema.sql leaves it NOLOGIN with no password, even after an owner enabled it', async (t) => {
+    const db = await createDb();
+    t.after(() => db.close());
+    await db.exec(`alter role backup_reader login password 'set-by-owner'`);
+    await db.exec(readFileSync(fileURLToPath(new URL('../../supabase/schema.sql', import.meta.url)), 'utf8'));
+    const [r] = await db.sql(`select rolcanlogin, rolpassword is null as no_password from pg_authid where rolname = 'backup_reader'`);
+    assert.deepEqual(r, { rolcanlogin: false, no_password: true });
   });
 });

@@ -1,4 +1,4 @@
-// Terminal prompts. Node built-ins only, so keygen.mjs runs before npm ci.
+// Terminal prompts for restore.mjs. Node built-ins only.
 import { createInterface } from 'node:readline/promises';
 /** Reads a line from the terminal without echoing it. Rejects when there is no terminal to ask. */
 export function askHidden(prompt) {

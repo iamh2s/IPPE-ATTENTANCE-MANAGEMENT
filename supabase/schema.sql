@@ -2838,17 +2838,18 @@ grant usage on schema private to authenticated;
 grant execute on function private.can_see(uuid), private.my_id() to authenticated;
 
 -- ===========================================================================
--- Daily backup (scripts/backup/export.mjs, docs/CONTRACT.md section 13)
+-- The old GitHub backup's role, retired (docs/CONTRACT.md section 13)
 -- ===========================================================================
--- backup_reader reads every row of the tables the backup saves (the grant below) and nothing else. BYPASSRLS rather than USING (true)
--- policies: what it can reach is exactly its grants below. Created NOLOGIN; the owner enables it once in the
--- SQL editor with: alter role backup_reader login password '...';  A re-run never touches LOGIN or the password.
+-- backup_reader was the login of the GitHub backup (export.mjs, removed). The Drive backup reads only through backup_page,
+-- with its key. Every run makes it NOLOGIN with no password, so a password set for the old backup stops working.
+-- Its grants below are unchanged and need a login to be used.
 do $$
 begin
   if not exists (select 1 from pg_roles where rolname = 'backup_reader') then
     create role backup_reader nologin bypassrls;
   end if;
 end $$;
+alter role backup_reader nologin password null;
 grant usage on schema public to backup_reader;
 grant select on public.profiles, public.status_codes, public.attendance, public.attendance_audit, public.checkins, public.zones, public.correction_requests, public.holidays, public.work_rules, public.leave_requests, public.overtime_requests, public.od_requests, public.leave_adjustments, public.permission_requests, public.policies, public.holiday_work_requests, public.departments to backup_reader;
 
