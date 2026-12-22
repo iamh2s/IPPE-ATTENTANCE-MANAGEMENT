@@ -1,6 +1,6 @@
 // Security agent: repo, CI/CD and dev-server attack cases (security/ATTACKS.md §12, CI-01..CI-10).
 // Static checks over the files in this repo plus a live probe of scripts/serve.mjs.
-// Runs in `npm test`, so it also guards the DB deploy job (db-deploy.yml runs npm test first).
+// Runs in `npm test`. No workflow touches the database: the owner pastes supabase/schema.sql in the SQL Editor (ea462bf).
 // Open findings are `todo` tests: they run and report but do not fail CI. Ids match security/REVIEW.md.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -127,7 +127,6 @@ test('CI-01d .gitignore keeps .dev.vars out (wrangler pages dev reads TURNSTILE_
 // ---------- CI-02 secret scope ----------
 test('CI-02 secrets appear only in the two deploy jobs, as step env or action inputs', () => {
   const allowed = {
-    'db-deploy.yml': { deploy: ['SUPABASE_DB_URL'] },
     'ci-deploy.yml': { deploy: ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN'] },
   };
   for (const { name, text } of workflows) {
@@ -474,8 +473,6 @@ test('CI-04 no pull_request_target or workflow_run; in PR-triggered workflows on
       if (secretsIn(jt).length) assert.ok(mainOnly(jt), `${name} job ${job} holds secrets but can run for a PR`);
     }
   }
-  // The schema deploy must not be reachable from a PR at all.
-  assert.ok(!triggeredByPR(wf('db-deploy.yml')));
 });
 
 // ---------- CI-05 pinning ----------
@@ -504,19 +501,38 @@ test('CI-06 every checkout sets persist-credentials: false', () => {
   }
 });
 
-// ---------- CI-07 / CI-08 / CI-09 DB deploy ----------
-const psqlLine = wf('db-deploy.yml').split('\n').find((l) => /\bpsql\s+"/.test(l)) ?? '';
+// ---------- CI-07 / CI-08 / CI-09 the schema is applied by hand, never by CI (ea462bf) ----------
+// The owner pastes supabase/schema.sql in the SQL Editor and the master checks it by fingerprint. So no workflow may hold a
+// database URL or password (one leak would expose every row), and no doc may ask the owner to put one into GitHub.
+const DB_SECRET = /\b[A-Z][A-Z0-9_]*(?:DB|DATABASE|POSTGRES|PG)_?(?:URL|URI|DSN|PASSWORD|PASS)\b/;
+const dbUrlAsks = (text) => text.split('\n').filter((l) => DB_SECRET.test(l) || /postgres(?:ql)?:\/\/[^\s'"`]*@/.test(l)
+  || (/\b(secret|environment|GitHub|Actions)\b/i.test(l) && /\b(database|DB) (URL|password|connection string)\b/i.test(l) && !/\b(never|not|no)\b/i.test(l)));
 
-test('CI-07 psql stops on the first error and the schema applies as one transaction', () => {
-  assert.match(psqlLine, /-v ON_ERROR_STOP=1/);
+test('CI-07 no workflow applies the schema or connects to the database; schema.sql stays one all-or-nothing transaction', () => {
+  assert.deepEqual(workflows.filter(({ text }) => /\bpsql\b|supabase\s+(db|migration)\b|schema\.sql|\bpg_(dump|restore)\b|postgres(ql)?:\/\//.test(text)).map(({ name }) => name), []);
   const schema = read('supabase/schema.sql').replace(/--[^\n]*/g, '');
-  const singleTx = /(?:^|\s)(?:-1|--single-transaction)(?:\s|$)/.test(psqlLine)
-    || (/^\s*begin\s*;/i.test(schema) && /commit\s*;\s*$/i.test(schema));
-  assert.ok(singleTx, 'schema.sql must be all-or-nothing');
+  assert.ok(/^\s*begin\s*;/i.test(schema) && /commit\s*;\s*$/i.test(schema), 'schema.sql must be all-or-nothing when pasted');
 });
 
-test('CI-07b psql error output must not echo SQL or row data into the public log (G-16)', () => {
-  assert.match(psqlLine, /VERBOSITY=terse/);
+test('CI-07b no workflow, README, .env.example or CONTRACT names or asks for a database URL or password secret', () => {
+  for (const { name, text } of workflows) assert.deepEqual(dbUrlAsks(text), [], name);
+  for (const doc of ['README.md', '.env.example', 'docs/CONTRACT.md']) if (existsSync(join(ROOT, doc))) assert.deepEqual(dbUrlAsks(read(doc)), [], doc);
+  // The rule itself (self-check): it catches the old secret and the 03b2e28 error text, and lets the "never" rule stand.
+  assert.ok(dbUrlAsks('SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}').length && dbUrlAsks('BACKUP_DATABASE_URI=x').length);
+  assert.ok(dbUrlAsks('Add the database URL as a GitHub environment secret.').length);
+  assert.deepEqual(dbUrlAsks('Never put the service_role key, the database password or a connection string anywhere in the repo.'), []);
+});
+
+const stepsOfJob = (job) => (job.split(/^\s+steps:\s*$/m)[1] ?? '').split(/\n\s+- (?=[\w-]+:)/).slice(1);
+test('CI-09 ci-deploy.yml goes red, never silently green, when a Cloudflare secret is missing', () => {
+  const deploy = jobsOf(wf('ci-deploy.yml')).deploy ?? '';
+  const check = stepsOfJob(deploy).find((st) => /CLOUDFLARE_API_TOKEN:\s*\$\{\{\s*secrets\.CLOUDFLARE_API_TOKEN/.test(st) && /\brun:/.test(st));
+  assert.ok(check, 'a step checks the Cloudflare secrets before deploying');
+  assert.match(check, /-z "\$CLOUDFLARE_API_TOKEN"/);
+  assert.match(check, /-z "\$CLOUDFLARE_ACCOUNT_ID"/);
+  assert.match(check, /::error::[^\n]*\n\s*exit 1/, 'a missing secret fails the run');
+  assert.doesNotMatch(wf('ci-deploy.yml'), /ready=false|::warning::[^\n]*secret/i, 'no green skip path');
+  assert.ok(mainOnly(deploy), 'the secrets are only on main');
 });
 
 // What runs at deploy time: everything except function bodies (their DELETEs act on single rows at run time).
@@ -546,16 +562,6 @@ test('CI-08b the guard also reads DO blocks, and still lets function bodies dele
   assert.equal(deployProblems(real + '\nalter table public.attendance drop constraint if exists some_check;').length, 1, 'outside a DO block it is still refused');
   const fn = real + '\ncreate or replace function public.x() returns void language plpgsql as $f$ begin delete from public.attendance; end $f$;';
   assert.deepEqual(deployProblems(fn), []);
-});
-
-test('CI-09 the DB deploy runs only from main, after tests, behind the production environment', () => {
-  const db = wf('db-deploy.yml');
-  const deploy = jobsOf(db).deploy ?? '';
-  assert.match(deploy, /needs: test/);
-  assert.ok(mainOnly(deploy));
-  assert.match(deploy, /environment: production/);
-  assert.match(db, /concurrency:\s*\n\s+group: db-deploy\s*\n\s+cancel-in-progress: false/);
-  assert.doesNotMatch(db, /-f supabase\/first_hr/);
 });
 
 // ---------- CI-10 scripts/serve.mjs (live) ----------
