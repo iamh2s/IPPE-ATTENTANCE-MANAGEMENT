@@ -25,13 +25,15 @@ describe('loopholes found by the tester (todo until fixed)', { skip: SKIP }, () 
     await rejectsWith(rpc(w, w.e1, 'request_od', { p: { att_date: '2026-12-29', place: 'Client', reason: 'Visit' } }), 'overlap');
   });
 
-  test('LH-03 (Low) the People form (upsert_employee) refuses a name that starts with = + - @', { todo: 'bug' }, async (t) => {
+  test('LH-03 (Low) the People form (upsert_employee) refuses a name that starts with = + - @', async (t) => {
     const w = await world(t);
     // import_employees refuses this; upsert_employee stores it.
     await assert.rejects(rpc(w, w.hr, 'upsert_employee', { p: { emp_code: 'N5', full_name: '=SUM(A1)', email: 'n5@example.com' } }), /invalid_input/);
+    // a department too, trimmed as stored (none on the list can start so: save_department refuses it)
+    await assert.rejects(rpc(w, w.hr, 'upsert_employee', { p: { emp_code: 'N6', full_name: 'Nia', email: 'n6@example.com', department: ' +Sales' } }), /invalid_input/);
   });
 
-  test('LH-04 (Low) import_employees refuses a formula name that begins with a space', { todo: 'bug' }, async (t) => {
+  test('LH-04 (Low) import_employees refuses a formula name that begins with a space', async (t) => {
     const w = await world(t);
     // The check runs before the name is trimmed, so " =cmd|x" passes and is stored as "=cmd|x".
     await assert.rejects(rpc(w, w.hr, 'import_employees', { p: [{ emp_code: 'N2', full_name: ' =cmd|x', email: 'n2@example.com' }] }), /invalid_input/);

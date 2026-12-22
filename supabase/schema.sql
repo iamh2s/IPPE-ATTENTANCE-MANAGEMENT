@@ -792,6 +792,8 @@ begin
   if not (private.plain(p ->> 'full_name') and private.plain(p ->> 'emp_code') and private.plain(p ->> 'department')) then
     raise exception 'invalid_input';
   end if;
+  -- a name or department Excel would read as a formula (= + @ -), as stored, so trimmed (LH-03, LH-04; as save_department)
+  if btrim(p ->> 'full_name') ~ '^[=+@-]' or btrim(p ->> 'department') ~ '^[=+@-]' then raise exception 'invalid_input'; end if;
   -- doj and date_of_leaving: ISO yyyy-mm-dd only (the cast alone would take 'infinity', 'today', '12/31/2024'), between 1950
   -- and a year ahead; '' clears. The table keeps date_of_leaving on or after doj.
   if exists (select 1 from (values (p ->> 'doj'), (p ->> 'date_of_leaving')) d(v)
@@ -1426,7 +1428,6 @@ begin
       select coalesce(jsonb_object_agg(key, value), '{}') into v_q from jsonb_each(v_row)
        where key in ('emp_code', 'full_name', 'email', 'department', 'phone', 'doj', 'wfh_eligible', 'worker_type')
          and jsonb_typeof(value) <> 'null' and btrim(value #>> '{}') <> '';
-      if (v_q ->> 'full_name') ~ '^[=+@-]' or (v_q ->> 'department') ~ '^[=+@-]' then raise exception 'invalid_input'; end if;  -- formula-looking
       if v_q ? 'worker_type' then v_q := v_q || jsonb_build_object('worker_type', lower(btrim(v_q ->> 'worker_type'))); end if;  -- Staff or Labour, any case
       if btrim(v_q ->> 'emp_code') = any (v_codes) or lower(btrim(v_q ->> 'email')) = any (v_emails) then raise exception 'duplicate'; end if;
       v_codes := v_codes || btrim(v_q ->> 'emp_code');
