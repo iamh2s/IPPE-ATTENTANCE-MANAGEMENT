@@ -2,6 +2,7 @@
 import { configured, sb, state, rpc, loadCodes, loadProfiles, loadWorkRules, loadHolidays, loadDepartments } from './api.js';
 import { $, ROLES, clearMsg, fail, on, run, say, today, weekday, fmtDate, fmtTime } from './dom.js';
 import * as session from './session.js';
+import { watch as watchOnline } from './online.js';
 import * as gate from './gate.js';
 import * as dashboard from './dashboard.js';
 import * as my from './my.js';
@@ -206,4 +207,5 @@ addEventListener('beforeprint', () => {
   $('#print-meta').textContent = `${state.me?.full_name ?? ''} · printed ${fmtTime(new Date())}`;
 });
 
+watchOnline();
 boot().catch(fail);

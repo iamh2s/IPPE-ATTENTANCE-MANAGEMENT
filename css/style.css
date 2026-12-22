@@ -165,7 +165,8 @@ svg.ic { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor
 #alert:not(:empty)::before { content: "Error: "; }
 #status { background: var(--good-bg); color: var(--good); border-color: var(--good-line); }
 #status[data-kind="info"] { background: var(--info-bg); color: var(--info); border-color: var(--info-line); }
-#alert:empty, #status:empty { margin: 0; padding: 0; border: 0; box-shadow: none; }
+#offline { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-line); }
+#alert:empty, #offline:empty, #status:empty { margin: 0; padding: 0; border: 0; box-shadow: none; }
 
 main { max-width: 84rem; }
 section { margin-bottom: var(--sp-4); }
