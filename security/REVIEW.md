@@ -1180,6 +1180,16 @@ Tester's `holidays.test.js` covers the rest.
 
 **Run:** `node --test security` gives 112 tests: 110 pass, 0 fail, 2 skipped (CI-10: another session's server holds port 5199).
 
+### Follow-up (236cb9b, 198ed57, 9234d23, 5eca431): clear
+- **236cb9b (T-141):** the manifest is read child-first and the restore loads parents first. The restore refuses a manifest whose tables or keys differ from `TABLES`, and builds its own manifest from `TABLES`.
+- **198ed57 (T-144):** `backup_reader` is never created. Where it exists, each schema run leaves it with no login, no password and no grants; only BYPASSRLS stays, which does nothing alone.
+- **9234d23:** runs the real script in a vm with a fake host and fake Drive, with no network. A wrong key writes nothing.
+- **5eca431:** passes CI-14b.
+- **B-01 to B-03 (security/db.attack.test.js)** are retargeted:
+  - B-01: a new database has no such role, and no non-platform role can log in or bypass RLS;
+  - B-02: after an upgrade from live's grants, the role has no login, no password, no grant of its own and no membership;
+  - B-03: acting as the role, every table, RPC, private and auth read is denied.
+
 ### Test changes (security/ci.attack.test.js)
 - **CI-14 (new):** the Drive script and manifest. CI-14a is its self-check with 21 mutations.
 - **CI-14b:** `urlFetchWhitelist` is the Supabase host only. This is now a real test (5eca431).

@@ -363,58 +363,57 @@ describe('A: what anon can run', { skip: SKIP }, () => {
     });
 });
 
-// The daily backup (private repo ippe-attendance-backups) connects as backup_reader: its reach is what a leaked SUPABASE_BACKUP_DB_URL exposes (T-64).
-describe('B: backup_reader reach (private-repo backup, T-64)', { skip: SKIP }, () => {
-  // Exactly what the backup saves (scripts/backup/lib.mjs TABLES), so a new table needs no edit here: the reader's grants must match it.
-  const TABLES = [...(/^(?:export )?const TABLES = \[(.*)\];$/m.exec(readFileSync(new URL('../scripts/backup/lib.mjs', import.meta.url), 'utf8'))?.[1] ?? '')
-    .matchAll(/\[\s*'(\w+)'/g)].map((m) => `public.${m[1]}`).sort();
-  const SEEDED = ['public.attendance', 'public.attendance_audit', 'public.profiles', 'public.status_codes']; // rows from the world fixture plus save_day
-  const landed = async (t, db) => (await db.sql(`select 1 from pg_roles where rolname = 'backup_reader'`)).length > 0
-    || (t.todo('B-03: role backup_reader has not landed in supabase/schema.sql'), false);
+// The GitHub backup's role backup_reader is retired (198ed57, THREAT_MODEL T-144): a new database never has it, and where it
+// still exists (live: LOGIN, a password, USAGE on public and SELECT on every saved table) each schema.sql run leaves it inert.
+// A leaked SUPABASE_BACKUP_DB_URL must then reach nothing at all.
+describe('B: backup_reader retired (T-64, T-144)', { skip: SKIP }, () => {
+  const schema = readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8');
   const asReader = (db, text) => db.pg.transaction(async (tx) => { await tx.exec('set local role backup_reader'); return (await tx.query(text)).rows; });
+  // Live as it was before 198ed57: what the old schema.sql and the owner's enable step gave it.
+  const asLive = async (db) => {
+    await db.exec(`create role backup_reader login password 'set-by-owner' bypassrls;
+      grant usage on schema public to backup_reader;
+      grant select on all tables in schema public to backup_reader;`);
+    await db.exec(schema);
+  };
 
-  test('B-01 backup_reader is NOLOGIN and BYPASSRLS in git, has no admin attribute, and no API role is a member of it or it of them', async (t) => {
+  test('B-01 a new database has no backup_reader role, and no role but the platform\'s own can log in or bypass RLS', async (t) => {
     const w = await world(t);
-    if (!(await landed(t, w.db))) return;
-    const [r] = await w.db.sql(`select rolcanlogin, rolbypassrls, rolsuper, rolcreaterole, rolcreatedb, rolreplication from pg_roles where rolname = 'backup_reader'`);
-    assert.deepEqual(r, { rolcanlogin: false, rolbypassrls: true, rolsuper: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false });
-    const links = await w.db.sql(`select a.rolname as member, b.rolname as of from pg_auth_members m join pg_roles a on a.oid = m.member
-                                   join pg_roles b on b.oid = m.roleid where 'backup_reader' in (a.rolname, b.rolname)`);
-    // Only the creating admin may hold it (Postgres 16+ records that); anon/authenticated holding it would expose every row.
-    assert.deepEqual(links.filter((l) => !(l.of === 'backup_reader' && ['postgres', 'supabase_admin'].includes(l.member))), []);
+    assert.deepEqual(await w.db.sql(`select rolname from pg_roles where rolname = 'backup_reader'`), []);
+    assert.deepEqual(await w.db.sql(`select rolname from pg_roles where (rolcanlogin or rolbypassrls) and rolname not like 'pg\\_%'
+      and rolname not in ('postgres', 'supabase_admin', 'service_role', 'authenticator', 'supabase_auth_admin', 'supabase_storage_admin',
+                          'supabase_replication_admin', 'supabase_read_only_user', 'supabase_realtime_admin', 'pgbouncer') order by 1`), []);
   });
 
-  test('B-02 privileges: SELECT on exactly the tables the backup saves; no write, function, sequence, private or auth access', async (t) => {
-    assert.ok(TABLES.length >= SEEDED.length && SEEDED.every((x) => TABLES.includes(x)), `could not read TABLES from scripts/backup/lib.mjs: ${TABLES}`);
+  test('B-02 upgraded from live: schema.sql leaves backup_reader with no login, no password, no grant and no membership anywhere', async (t) => {
     const w = await world(t);
-    if (!(await landed(t, w.db))) return;
-    const rel = (priv) => w.db.sql(`select n.nspname || '.' || c.relname as t from pg_class c join pg_namespace n on n.oid = c.relnamespace
-      where c.relkind in ('r', 'v', 'm', 'p', 'f') and n.nspname not in ('pg_catalog', 'information_schema')
-        and has_any_column_privilege('backup_reader', c.oid, '${priv}') order by 1`);
-    assert.deepEqual((await rel('SELECT')).map((r) => r.t), TABLES, 'backup_reader reads exactly what the backup saves (grant in schema.sql = TABLES in lib.mjs)');
-    assert.deepEqual(await rel('INSERT, UPDATE, REFERENCES'), []);
-    assert.deepEqual(await w.db.sql(`select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema')
-      and ((c.relkind in ('r', 'p') and has_table_privilege('backup_reader', c.oid, 'DELETE, TRUNCATE, TRIGGER'))
-        or (c.relkind = 'S' and has_sequence_privilege('backup_reader', c.oid, 'USAGE, UPDATE')))`), []);
+    await asLive(w.db);
+    const [r] = await w.db.sql(`select r.rolcanlogin as login, r.rolsuper as super, r.rolcreaterole as createrole, r.rolcreatedb as createdb,
+      (select a.rolpassword is null from pg_authid a where a.oid = r.oid) as no_password from pg_roles r where r.rolname = 'backup_reader'`);
+    assert.deepEqual(r, { login: false, super: false, createrole: false, createdb: false, no_password: true });
+    assert.deepEqual(await w.db.sql(`select n.nspname || '.' || c.relname as t from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname not in ('pg_catalog', 'information_schema') and c.relkind in ('r', 'v', 'm', 'p', 'f', 'S')
+        and (has_any_column_privilege('backup_reader', c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')
+             or (c.relkind <> 'S' and has_table_privilege('backup_reader', c.oid, 'DELETE, TRUNCATE, TRIGGER'))
+             or (c.relkind = 'S' and has_sequence_privilege('backup_reader', c.oid, 'USAGE, SELECT, UPDATE'))) order by 1`), []);
     assert.deepEqual(await w.db.sql(`select p.oid::regprocedure::text as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace
       where n.nspname in ('public', 'private') and has_function_privilege('backup_reader', p.oid, 'EXECUTE')`), []);
-    const [s] = await w.db.sql(`select has_schema_privilege('backup_reader', 'private', 'USAGE') as private, has_schema_privilege('backup_reader', 'auth', 'USAGE') as auth,
-      (select count(*)::int from pg_namespace where has_schema_privilege('backup_reader', oid, 'CREATE')) as creates`);
-    assert.deepEqual(s, { private: false, auth: false, creates: 0 });
+    // Schemas: no grant of its own anywhere (USAGE on public comes to every role through PUBLIC), and no way into private, auth or cron.
+    assert.deepEqual(await w.db.sql(`select n.nspname from pg_namespace n, aclexplode(n.nspacl) x
+      where x.grantee = (select oid from pg_roles where rolname = 'backup_reader') order by 1`), []);
+    assert.deepEqual(await w.db.sql(`select nspname from pg_namespace where (nspname in ('private', 'auth', 'cron') and has_schema_privilege('backup_reader', oid, 'USAGE'))
+      or (nspname not like 'pg\\_%' and nspname <> 'information_schema' and has_schema_privilege('backup_reader', oid, 'CREATE')) order by 1`), []);
+    assert.deepEqual(await w.db.sql(`select a.rolname as member, b.rolname as of from pg_auth_members m join pg_roles a on a.oid = m.member
+      join pg_roles b on b.oid = m.roleid where 'backup_reader' in (a.rolname, b.rolname) and a.rolname not in ('postgres', 'supabase_admin')`), []);
   });
 
-  test('B-03 as backup_reader: every row of the backed-up tables is readable (RLS hides none); writes, RPCs, private and auth are refused', async (t) => {
+  test('B-03 upgraded from live, acting as backup_reader: no row of any saved table, no RPC, no private or auth data', async (t) => {
     const w = await world(t);
-    if (!(await landed(t, w.db))) return;
-    await w.db.rpc(w.hr, 'save_day', { p_date: await yesterday(w.db), p_rows: [row(w.e1, 'P')] }); // gives attendance and audit rows
-    for (const tbl of TABLES) {
-      const [{ n }] = await w.db.sql(`select count(*)::int as n from ${tbl}`);
-      if (SEEDED.includes(tbl)) assert.ok(n > 0, `${tbl} has fixture rows`); // the others rely on BYPASSRLS (B-01)
-      assert.deepEqual(await asReader(w.db, `select count(*)::int as n from ${tbl}`), [{ n }], `${tbl}: backup_reader must see every row`);
-    }
-    for (const q of [`insert into public.status_codes (code, label) values ('ZZ', 'x')`, `update public.profiles set full_name = 'x'`,
-      `delete from public.attendance`, `select public.get_comp_off()`, `select public.ping()`, `select count(*) from private.rate_log`,
-      `select count(*) from auth.users`, `select count(*) from auth.identities`]) {
+    await w.db.rpc(w.hr, 'save_day', { p_date: await yesterday(w.db), p_rows: [row(w.e1, 'P')] }); // rows it could once read
+    await asLive(w.db);
+    for (const q of ['select count(*) from public.profiles', 'select count(*) from public.attendance', 'select count(*) from public.attendance_audit',
+      'select count(*) from public.checkins', `select public.backup_page('guess')`, 'select public.ping()', 'select count(*) from private.rate_log',
+      'select count(*) from private.backup_keys', 'select count(*) from auth.users', `insert into public.status_codes (code, label) values ('ZZ', 'x')`]) {
       await denied(asReader(w.db, q));
     }
   });
