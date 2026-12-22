@@ -587,7 +587,7 @@ The restore's only dependency is the npm package `postgres` (postgres.js, no dep
   - A signed-in session cannot run it.
 - **Reading:** the script calls only `backup_page` and `backup_done` (section 6), as `anon`, with the key.
   - A wrong key is refused (`forbidden`) and writes nothing. Right-key calls are limited to 1000 an hour, all together.
-  - They serve exactly the tables in `TABLES` of `scripts/backup/lib.mjs`, page by page in key order, using each table's own key type. A test checks that every public table is either in that list or named as left out (none today), and that `private.backup_tables()` in `schema.sql` matches it.
+  - They serve exactly the tables in `TABLES` of `scripts/backup/lib.mjs`, page by page in key order, using each table's own key type. The head lists them children first, each before the tables it points to (T-141): the tables are read one after another, so a row added during the backup never points at a parent the backup missed. The restore inserts parents first. A test checks that every public table is either in that list or named as left out (none today), and that `private.backup_tables()` in `schema.sql` matches it.
   - Each call is its own snapshot. The script compares each table's rows with the head's count and reads the table once more if they differ.
 - **The day folder** (written by the script; `restore.mjs` reads it): `ippe-attendance-YYYY-MM-DD`, renamed from `(incomplete)` only when it is whole. It holds:
   - one `<table>-<n>.json.gz` per part of each table: a gzipped JSON array of up to 50,000 rows as stored, in key order;

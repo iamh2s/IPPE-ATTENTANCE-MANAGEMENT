@@ -7,7 +7,9 @@ import { gunzipSync } from 'node:zlib';
 import postgres from 'postgres';
 
 // The tables the backup saves, and the key backup_page pages each by: private.backup_tables() in supabase/schema.sql (a test keeps them equal).
-export const TABLES = [['profiles', 'id'], ['status_codes', 'code'], ['attendance', 'id'], ['zones', 'id'], ['checkins', 'id'], ['correction_requests', 'id'], ['holidays', 'id'], ['work_rules', 'effective_from'], ['leave_requests', 'id'], ['overtime_requests', 'id'], ['od_requests', 'id'], ['leave_adjustments', 'id'], ['permission_requests', 'id'], ['policies', 'key'], ['holiday_work_requests', 'id'], ['departments', 'id'], ['attendance_audit', 'id']];
+// Children first (T-141): the tables are read one after another, so each is read before the tables it points to, and a row
+// added during the backup never points at a parent the backup missed. LOAD below inserts parents first.
+export const TABLES = [['attendance_audit', 'id'], ['attendance', 'id'], ['checkins', 'id'], ['correction_requests', 'id'], ['holidays', 'id'], ['work_rules', 'effective_from'], ['leave_requests', 'id'], ['overtime_requests', 'id'], ['od_requests', 'id'], ['leave_adjustments', 'id'], ['permission_requests', 'id'], ['policies', 'key'], ['holiday_work_requests', 'id'], ['zones', 'id'], ['status_codes', 'code'], ['profiles', 'id'], ['departments', 'id']];
 
 // Runs after the staging tables are loaded. Refuses a target with data unless restore.force is '1'.
 const LOAD = `do $$
@@ -127,30 +129,33 @@ export function readDriveFolder(dir) {
   if (!existsSync(file)) throw new Error('the folder has no manifest.json: it is not a whole day of the backup');
   let m = null;
   try { m = JSON.parse(readFileSync(file, 'utf8')); } catch {}
-  if (m?.format !== DRIVE_FORMAT || !Array.isArray(m.tables) || !m.tables.every((x) => Number.isSafeInteger(x?.parts) && x.parts >= 0 && Number.isSafeInteger(x.rows))) {
+  if (m?.format !== DRIVE_FORMAT || !Array.isArray(m.tables) || !m.tables.every((x) => Number.isSafeInteger(x?.parts) && x.parts >= 0 && Number.isSafeInteger(x.rows) && x.rows >= 0)) {
     throw new Error(`manifest.json is not an attendance backup (${DRIVE_FORMAT})`);
   }
+  // Table names and keys come from TABLES, never from the file: the manifest must name exactly these, with these keys.
   const names = TABLES.map(([t]) => t);
-  if (m.tables.map((x) => x.table).sort().join() !== [...names].sort().join()) {
+  if (m.tables.map((x) => x.table).sort().join() !== [...names].sort().join() || TABLES.some(([t, key]) => m.tables.find((x) => x.table === t).key !== key)) {
     throw new Error("the backup's tables don't match this restore; use restore.mjs from the release that made the backup");
   }
   const listed = new Set(m.tables.flatMap((x) => Array.from({ length: x.parts }, (_, i) => `${x.table}-${i + 1}.json.gz`)));
   const stray = readdirSync(dir).find((f) => /^\w+-\d+\.json\.gz$/.test(f) && !listed.has(f));
   if (stray) throw new Error(`${visible(stray)} is not in the manifest: the folder mixes two backups`);
   const tables = {};
-  for (const x of m.tables) {
+  const manifest = TABLES.map(([table, key]) => {
+    const { rows: count, parts } = m.tables.find((x) => x.table === table);
     let rows = [];
-    for (let n = 1; n <= x.parts; n++) {
-      const part = `${x.table}-${n}.json.gz`;
+    for (let n = 1; n <= parts; n++) {
+      const part = `${table}-${n}.json.gz`;
       if (!existsSync(join(dir, part))) throw new Error(`${part} is missing: download the whole day folder again`);
       const got = JSON.parse(gunzipSync(readFileSync(join(dir, part))).toString('utf8'));
       if (!Array.isArray(got)) throw new Error(`${part} is not an attendance backup part`);
       rows = rows.concat(got); // a part is up to 50,000 rows: too many to spread into push()
     }
-    if (rows.length !== x.rows) throw new Error(`${x.table}: ${rows.length} rows, the manifest says ${x.rows}`);
-    tables[x.table] = rows;
-  }
-  return { format: m.format, taken_at: m.taken_at, manifest: m.tables.map(({ table, key, rows }) => ({ table, key, rows })), tables };
+    if (rows.length !== count) throw new Error(`${table}: ${rows.length} rows, the manifest says ${count}`);
+    tables[table] = rows;
+    return { table, key, rows: count };
+  });
+  return { format: m.format, taken_at: m.taken_at, manifest, tables };
 }
 
 /** Loads a backup (readDriveFolder's result) in one transaction: each table's rows into its staging table with

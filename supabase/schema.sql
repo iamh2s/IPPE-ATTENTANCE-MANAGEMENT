@@ -2657,14 +2657,15 @@ alter table private.backup_keys enable row level security;
 alter table private.backup_runs enable row level security;
 
 -- The tables the backup saves, in order, and the key it pages by: scripts/backup/lib.mjs TABLES (tests/db/drive_backup.test.js
--- keeps them equal, and every public table in one or named as left out).
+-- keeps them equal, and every public table in one or named as left out). Children first (T-141): the script reads the
+-- tables one after another in this order, so a row added during the backup never points at a parent it missed.
 create or replace function private.backup_tables() returns table (ord int, name text, key text)
 language sql immutable set search_path = '' as $$
-  select * from (values (1, 'profiles', 'id'), (2, 'status_codes', 'code'), (3, 'attendance', 'id'), (4, 'zones', 'id'),
-    (5, 'checkins', 'id'), (6, 'correction_requests', 'id'), (7, 'holidays', 'id'), (8, 'work_rules', 'effective_from'),
-    (9, 'leave_requests', 'id'), (10, 'overtime_requests', 'id'), (11, 'od_requests', 'id'), (12, 'leave_adjustments', 'id'),
-    (13, 'permission_requests', 'id'), (14, 'policies', 'key'), (15, 'holiday_work_requests', 'id'), (16, 'departments', 'id'),
-    (17, 'attendance_audit', 'id')) t(ord, name, key)
+  select * from (values (1, 'attendance_audit', 'id'), (2, 'attendance', 'id'), (3, 'checkins', 'id'), (4, 'correction_requests', 'id'),
+    (5, 'holidays', 'id'), (6, 'work_rules', 'effective_from'), (7, 'leave_requests', 'id'), (8, 'overtime_requests', 'id'),
+    (9, 'od_requests', 'id'), (10, 'leave_adjustments', 'id'), (11, 'permission_requests', 'id'), (12, 'policies', 'key'),
+    (13, 'holiday_work_requests', 'id'), (14, 'zones', 'id'), (15, 'status_codes', 'code'), (16, 'profiles', 'id'),
+    (17, 'departments', 'id')) t(ord, name, key)
 $$;
 
 -- The backup key, made once in the SQL Editor:  select private.new_backup_key();  It is shown only now: put it in the Apps

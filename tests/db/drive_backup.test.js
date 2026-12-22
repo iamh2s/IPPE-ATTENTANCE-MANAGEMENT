@@ -190,6 +190,27 @@ describe('what the backup saves', { skip: SKIP }, () => {
   });
 });
 
+describe('table order (T-141): the backup reads children first, the restore writes parents first', { skip: SKIP }, () => {
+  // The tables are read one after another with no snapshot. Read child-first, a row added mid-backup can only point at a
+  // parent read later, so the backup never holds a row whose parent it missed. (A table pointing at itself, profiles'
+  // supervisor, is not helped by any order: the script's count check reads the table again.)
+  test('for every foreign key between two saved tables, the manifest lists the child first and the restore inserts the parent first', async (t) => {
+    const w = await world(t);
+    const pairs = (await w.db.sql(`select distinct c.conrelid::regclass::text as child, c.confrelid::regclass::text as parent from pg_constraint c
+      join pg_namespace n on n.oid = c.connamespace where c.contype = 'f' and n.nspname = 'public' and c.conrelid <> c.confrelid`))
+      .filter((p) => !p.parent.startsWith('auth.'));
+    const names = TABLES.map(([name]) => name);
+    assert.ok(pairs.length >= 15 && pairs.every((p) => names.includes(p.child) && names.includes(p.parent)), JSON.stringify(pairs));
+    const manifest = (await page(w.db, { p_key: await newKey(w.db) })).tables.map((m) => m.table);
+    const restore = [...readFileSync(new URL('../../scripts/backup/lib.mjs', import.meta.url), 'utf8').matchAll(/^\s*insert into public\.(\w+)/gm)].map((m) => m[1]);
+    assert.deepEqual([...restore].sort(), [...names].sort(), 'the restore inserts every saved table once');
+    for (const { child, parent } of pairs) {
+      assert.ok(manifest.indexOf(child) < manifest.indexOf(parent), `the backup reads ${child} before ${parent}`);
+      assert.ok(restore.indexOf(parent) < restore.indexOf(child), `the restore inserts ${parent} before ${child}`);
+    }
+  });
+});
+
 describe('restore from the Drive backup (scripts/backup/restore.mjs)', { skip: SKIP }, () => {
   /** A world with rows in every saved table: quotes, commas, newlines and non-ASCII in free text, a renamed department turned
    *  off, uuid keys that sort first and last, zones before the check-ins that point at them. Backed up in pages of 2. */
@@ -325,12 +346,18 @@ back by 1:30', 'approved', $3, '2026-11-02 10:15:00+00', '2026-11-02 09:00:00+00
     const ok = { format: 'ippe-backup-1', taken_at: '2026-12-22T19:30:00Z', manifest: TABLES.map(([table, key]) => ({ table, key, rows: 1 })),
       tables: Object.fromEntries(TABLES.map(([name]) => [name, [{ n: name }]])) };
     assert.deepEqual(readDriveFolder(writeFolder(t, ok)), ok);
+    // names and keys come from restore's own list (TABLES): a manifest in another order reads back in that list's order
+    assert.deepEqual(readDriveFolder(writeFolder(t, ok, 2, (m) => ({ ...m, tables: [...m.tables].reverse() }))), ok);
     const bad = [
       [(m) => ({ ...m, format: 'ippe-backup-2' }), /not an attendance backup/],
       [(m) => ({ ...m, tables: [...m.tables, { table: 'evil', key: 'id', rows: 0, parts: 0 }] }), /tables don't match/],
       [(m) => ({ ...m, tables: m.tables.slice(1) }), /tables don't match/],
       [(m) => ({ ...m, tables: m.tables.map((x) => (x.table === 'holidays' ? { ...x, rows: 2 } : x)) }), /holidays: 1 rows, the manifest says 2/],
       [(m) => ({ ...m, tables: m.tables.map((x) => (x.table === 'holidays' ? { ...x, parts: '../x' } : x)) }), /not an attendance backup/],
+      [(m) => ({ ...m, tables: m.tables.map((x) => (x.table === 'profiles' ? { ...x, table: '../profiles' } : x)) }), /tables don't match/],
+      [(m) => ({ ...m, tables: m.tables.map((x) => (x.table === 'profiles' ? { ...x, table: 'holidays' } : x)) }), /tables don't match/],  // one twice, one missing
+      [(m) => ({ ...m, tables: m.tables.map((x) => (x.table === 'holidays' ? { ...x, key: 'holiday_date' } : x)) }), /tables don't match/],
+      [(m) => ({ ...m, tables: m.tables.map((x) => (x.table === 'holidays' ? { ...x, rows: -1 } : x)) }), /not an attendance backup/],
     ];
     for (const [edit, err] of bad) assert.throws(() => readDriveFolder(writeFolder(t, ok, 2, edit)), err);
     const gone = writeFolder(t, ok);
