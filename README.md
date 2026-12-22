@@ -153,7 +153,7 @@ Open **https://ippe-attendance.pages.dev/** and sign in with the Gmail address y
 1. **Failure emails on.** GitHub → Settings → Notifications → Actions: turn on email for failed workflow runs, for this repo. For the Google Drive backup, set the trigger's failure emails as in step 5 of its setup.
 2. **Cloudflare Git integration off.** The site is uploaded by GitHub Actions. The `ippe-attendance` Pages project must not be connected to a Git repository.
 3. **Google sign-in only.** Supabase → Authentication → Sign In / Providers: turn **Email** off and turn anonymous sign-ins off.
-4. **After each release, check the backup.** In the Apps Script project, open **Executions**. The latest `backup` run must say **Completed**, and the **IPPE Attendance backups** folder in Google Drive must have today's file.
+4. **After each release, check the backup.** In the Apps Script project, open **Executions**. The latest `backup` run must say **Completed**, and the **IPPE Attendance backups** folder in Google Drive must have today's folder, `ippe-attendance-YYYY-MM-DD`, with a `manifest.json` inside.
 5. **Once a week, check the cron jobs.** In the Supabase SQL Editor, run `select j.jobname, d.status, d.start_time from cron.job_run_details d join cron.job j using (jobid) order by d.start_time desc limit 10;`. Every row must say `succeeded`.
 
 ---
@@ -231,7 +231,7 @@ HR can add, change or deactivate codes in **Status codes**.
 
 ## Daily backup to Google Drive
 
-Every night, a Google Apps Script in your Google account reads every table through two database functions and saves one compressed file, `ippe-attendance-YYYY-MM-DD.json.gz`, in the Google Drive folder **IPPE Attendance backups**. It keeps the last 30 daily files, plus the 1st of each month for a year, and trashes the rest.
+Every night, a Google Apps Script in your Google account reads every table through two database functions. It saves one folder per day, `ippe-attendance-YYYY-MM-DD`, in the Google Drive folder **IPPE Attendance backups**. Each folder holds gzip files of up to 50,000 rows per table, and a `manifest.json` written last. The folder is named `(incomplete)` until it is whole. It keeps the last 30 days, plus the earliest day of each month for a year, and trashes the rest.
 
 The code is `scripts/backup/drive-backup.gs`, with its manifest `scripts/backup/appsscript.json`. The site's code stays on GitHub. The backup does not use GitHub at all.
 
@@ -244,14 +244,14 @@ If a run fails, the script stops before it saves anything, and Google emails you
 3. **Set the Script Properties.** In **Project Settings → Script Properties**, add three properties:
    - `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`: the two values from `js/config.js`. Both are public.
    - `BACKUP_KEY`: the key from step 2.
-4. **Run `setup()` once.** In the editor, choose `setup` and click **Run**, then allow access when Google asks. Running it again still leaves one daily trigger, between 01:00 and 02:00 India time. To test, choose `backup` and run it; it should create today's file in the folder.
+4. **Run `setup()` once.** In the editor, choose `setup` and click **Run**, then allow access when Google asks. Running it again still leaves one daily trigger, between 01:00 and 02:00 India time. To test, choose `backup` and run it; it should create today's folder in the backup folder. The first run stores the backup folder's id in `FOLDER_ID` by itself; you do not set it.
 5. **Turn on failure emails.** Open the **Triggers** page (the clock icon), click **Notification settings**, and choose **Notify me immediately** for failures.
 
 ### How to restore
 
-Restoring is not automated yet. There is no restore script for this format. A file, once unzipped, is one JSON document: `format`, `taken_at`, `manifest` (each table with its key and row count), and `tables` (each table as a list of rows). To read a backup, download it and open it with 7-Zip, which unpacks `.gz`, then open the JSON in a text editor.
-
-To put data back, a developer must first write a restore for format `ippe-backup-1`. Restore into a new Supabase project, never straight into the live database, and check each table's row count against `manifest`.
+1. In Google Drive, open **IPPE Attendance backups** and open the day's folder, `ippe-attendance-YYYY-MM-DD`. A folder still named `(incomplete)` is not a whole backup. Download the folder; Drive sends it as a zip.
+2. Unzip it. You get `manifest.json` and one `<table>-<n>.json.gz` file per part of each table.
+3. Restore into a new Supabase project, never straight into the live database: `node scripts/backup/restore.mjs <folder>`, with the path of the unzipped folder. The backend is building `restore.mjs` for this format. Check the repository for it before you rely on it.
 
 ---
 
@@ -259,7 +259,7 @@ To put data back, a developer must first write a restore for format `ippe-backup
 
 Still worth doing, as a second copy you can read without any tools. On the first working day of each month, sign in as HR, open **Reports**, choose last month and click **Export CSV**. Then open **Audit log**, choose last month, and click **Export CSV**. Save both in a folder your company backs up.
 
-Once a month, also download the 1st-of-the-month file from the **IPPE Attendance backups** folder in Google Drive to a USB stick or another offline folder. Once a year, run the check to make sure the paper still matches.
+Once a month, also download the folder for the 1st of the month (`ippe-attendance-YYYY-MM-01`) from the **IPPE Attendance backups** folder in Google Drive to a USB stick or another offline folder. Once a year, run the check to make sure the paper still matches.
 
 ---
 
