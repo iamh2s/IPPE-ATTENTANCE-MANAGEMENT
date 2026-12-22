@@ -3,7 +3,7 @@
 import { rpc, state } from './api.js';
 import { $, fmtTime } from './dom.js';
 
-const NAMES = { 'auto-checkout': '6:30 PM auto check-out', 'night-close': 'Night close', 'auto-absent': 'Automatic absent marks' };
+const NAMES = { 'auto-checkout': '6:30 PM auto check-out', 'night-close': 'Night close', 'auto-absent': 'Automatic absent marks', 'drive-backup': 'Daily backup to Google Drive' };
 
 // '' when every job is fine. fmtTime shows India time.
 export const jobNotice = (jobs) =>

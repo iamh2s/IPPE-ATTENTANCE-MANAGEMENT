@@ -68,3 +68,9 @@ test('JH-05 an error from the call never blocks the dashboard: show() resolves a
 test('JH-06 the page has the notice element at the top of the dashboard', () => {
   assert.match(readFileSync(new URL('../index.html', import.meta.url), 'utf8'), /<p id="job-health" class="note warn" role="status"><\/p>\s*<section id="ci-card"/);
 });
+
+test('JH-07 the daily Google Drive backup has its own name; one that never ran shows nothing', async () => {
+  const { jobNotice } = await open();
+  assert.match(jobNotice([job({ job: 'drive-backup', last_ok: false })]), /^Daily backup to Google Drive did not run correctly \(last run /);
+  assert.equal(jobNotice([job({ job: 'drive-backup', last_ok: null, late: false, last_run: null })]), '');
+});
