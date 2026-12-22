@@ -86,20 +86,9 @@ Use **environment secrets**, not repository secrets. An environment secret is gi
    - `CLOUDFLARE_API_TOKEN`: the token from Step 6
    - `CLOUDFLARE_ACCOUNT_ID`: the Account ID from Step 6
 
-## Step 8: Create the "production" environment and add the database secret
+## Step 8: Apply the database schema (by hand, per release)
 
-1. Open **Settings → Environments**, and click **New environment**. Name it exactly `production`.
-2. Tick **Required reviewers** and add yourself. **This is mandatory, not optional.** The database schema is applied automatically on every push to `main` that changes `supabase/schema.sql`, and a reviewer approval is the only human check before it runs on live data.
-3. Under **Deployment branches and tags**, choose **Selected branches and tags**, add the rule **main**, and save.
-4. Under **Environment secrets**, click **Add environment secret**, name it exactly `SUPABASE_DB_URL`, and paste the connection string from the next paragraph.
-
-To get the connection string, use the **Session pooler** string, not the direct one: GitHub's runners have no IPv6, so the direct connection fails.
-
-1. In Supabase, click the **Connect** button at the top of the project dashboard.
-2. Choose the **Session pooler** tab and copy the connection string. It looks like `postgresql://postgres.YOUR-PROJECT-REF:[YOUR-PASSWORD]@aws-0-REGION.pooler.supabase.com:5432/postgres`.
-3. Replace `[YOUR-PASSWORD]` with the database password from Step 1. If you lost it, reset it under **Project Settings → Database**.
-
-Never share this string or paste it into an issue, a commit or a chat. If the secret is missing, the database step fails with a message and applies nothing.
+GitHub does not apply the database schema, and there is no database secret in GitHub. For each database release, paste `supabase/schema.sql` into the Supabase **SQL Editor** and run it, as the release note says. Each release note (`docs/release-db-*.md`) tells you what to check afterwards. Keep your database password in your password manager, and never paste it into GitHub, a commit or a chat.
 
 ## Step 9: Protect the main branch
 
@@ -135,7 +124,7 @@ Do these once. They close the gaps a public repository leaves open.
 
 1. Open the **Actions** tab, click **CI and deploy**, then **Run workflow**, choose branch `main`, and run it. (A push to `main` also starts it.)
 2. Wait for the green tick. The **Deploy to Cloudflare Pages** job prints the site address. Compare it with Step 4.
-3. Check the **Database schema deploy** workflow. It waits for your approval if you set a required reviewer (Step 8): approve it in the run page. If it warns that `SUPABASE_DB_URL` is missing, add the secret (Step 8), then open that workflow and click **Run workflow**.
+3. The database is not changed by this run. If this release's note says to paste the schema, do it now by hand (Step 8).
 4. If the deploy job says the Cloudflare secrets are missing, check that they are in the `cloudflare` environment (Step 7), not in the repository secrets.
 
 ## Step 12: Create the first HR user (by hand, once)
@@ -187,7 +176,6 @@ Test mode changes only what the browser receives, not the files on disk. The pag
 | Workflow | When it runs | What it does |
 |---|---|---|
 | **CI and deploy** | Every pull request: tests only. Push to `main` or a manual run on `main`: tests, then deploy. | Runs the tests and a syntax check on `js/*.js`. On `main`, publishes `index.html`, `css/`, `js/` and `_headers` (when present) to Cloudflare Pages, using the `cloudflare` environment's secrets. Fails, without deploying, if those secrets are missing. Fails, without deploying, if `js/config.js` is not filled in. |
-| **Database schema deploy** | Push to `main` that changes `supabase/schema.sql`, or a manual run | Runs the tests, then applies `supabase/schema.sql` to the database, using the `production` environment (reviewer approval, then its secret). Fails, without applying anything, if `SUPABASE_DB_URL` is missing. Never runs `first_hr.sql`. |
 | **Daily backup** | Not in this repo | Runs in Google Drive, as a Google Apps Script, not in GitHub. See Daily backup to Google Drive. |
 | **Supabase keep-alive** | Monday and Thursday, or a manual run | Calls the `ping` function so the free database is not paused. Fails with a message until `js/config.js` is filled in. |
 | **CodeQL** | Pull requests, pushes to `main`, and Sundays | Scans the JavaScript for security problems. |
