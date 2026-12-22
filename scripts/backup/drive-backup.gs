@@ -33,11 +33,11 @@ function backup() {
   });
   const day = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
   const json = JSON.stringify({ format: head.format, taken_at: head.taken_at, manifest: head.tables, tables });
-  const gz = Utilities.gzip(Utilities.newBlob(json, 'application/json')).setName(`ippe-attendance-${day}.json.gz`);
+  const name = `ippe-attendance-${day}.json.gz`;
+  const gz = Utilities.gzip(Utilities.newBlob(json, 'application/json'));
   const dir = folder_();
-  const same = dir.getFilesByName(gz.getName());
-  while (same.hasNext()) same.next().setTrashed(true); // a second run on the same day replaces that day's file
-  dir.createFile(gz);
+  listFiles_(dir).filter((f) => f.name === name).forEach((f) => Drive.Files.update({ trashed: true }, f.id)); // a second run the same day replaces that day's file
+  Drive.Files.create({ name, parents: [dir] }, gz);
   prune_(dir, day);
   rpc_(cfg, 'backup_done', { p_key: cfg.key, p_total_rows: total });
 }
@@ -45,19 +45,41 @@ function backup() {
 // Keeps the last 30 daily files, and the 1st of each month for 12 months. Files with other names are left alone.
 function prune_(dir, day) {
   const now = Date.parse(day);
-  const files = dir.getFiles();
-  while (files.hasNext()) {
-    const f = files.next();
-    const m = /^ippe-attendance-(\d{4}-\d{2}-(\d{2}))\.json\.gz$/.exec(f.getName());
-    if (!m) continue;
+  listFiles_(dir).forEach((f) => {
+    const m = /^ippe-attendance-(\d{4}-\d{2}-(\d{2}))\.json\.gz$/.exec(f.name);
+    if (!m) return;
     const age = (now - Date.parse(m[1])) / 864e5;
-    if (!(age < 30 || (m[2] === '01' && age < 365))) f.setTrashed(true);
-  }
+    if (!(age < 30 || (m[2] === '01' && age < 365))) Drive.Files.update({ trashed: true }, f.id);
+  });
 }
 
+// Files in the backup folder, by id, so a renamed folder still works. Lists only what this app can see (drive.file).
+function listFiles_(dir) {
+  const out = [];
+  let token = null;
+  do {
+    const args = { q: `'${dir}' in parents and trashed = false`, fields: 'nextPageToken, files(id, name)', pageSize: 1000 };
+    if (token) args.pageToken = token;
+    const r = Drive.Files.list(args);
+    out.push(...(r.files || []));
+    token = r.nextPageToken || null;
+  } while (token);
+  return out;
+}
+
+// The folder id is kept in Script Properties, so renaming the folder does not orphan old files.
+// Uses the Advanced Drive service (Drive API v3): DriveApp needs the full drive scope, which this script does not ask for.
 function folder_() {
-  const it = DriveApp.getFoldersByName(FOLDER);
-  return it.hasNext() ? it.next() : DriveApp.createFolder(FOLDER);
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('FOLDER_ID');
+  if (id) {
+    const f = Drive.Files.get(id, { fields: 'id, trashed' });
+    if (f.trashed) throw new Error('The backup folder is in the Drive trash. Restore it, or clear FOLDER_ID to start a new one.');
+    return id;
+  }
+  const created = Drive.Files.create({ name: FOLDER, mimeType: 'application/vnd.google-apps.folder' });
+  props.setProperty('FOLDER_ID', created.id);
+  return created.id;
 }
 
 function config_() {
