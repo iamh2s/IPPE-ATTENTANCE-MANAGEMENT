@@ -172,7 +172,7 @@ create unique index if not exists correction_requests_one_pending on public.corr
 
 create table if not exists private.rate_log (
   user_id   uuid not null,
-  rpc       text not null,  -- rate class: 'write', 'read' or 'link'
+  rpc       text not null,  -- rate class: 'write', 'read' or 'link'; 'backup' under the nil uuid (check_backup_key)
   called_at timestamptz not null default now()
 );
 create index if not exists rate_log_idx on private.rate_log (user_id, rpc, called_at);
@@ -233,20 +233,18 @@ language sql stable security definer set search_path = '' as $$
   )
 $$;
 
--- Sliding one-minute window per user and class ('write', 'read', 'link' or 'backup').
+-- Sliding one-minute window per user and class ('write', 'read' or 'link').
 -- The per-user lock makes parallel calls wait, so they cannot all read the same count.
 -- shortcut: a failing call rolls back its own log row, so only successful calls count; fine while failed calls change nothing.
 create or replace function private.check_rate(p_class text, p_max int) returns void
 language plpgsql security definer set search_path = '' as $$
-declare
-  v_who uuid := coalesce(auth.uid(), '00000000-0000-0000-0000-000000000000');  -- anon (the Drive backup) has no uid: one shared budget
 begin
-  perform pg_advisory_xact_lock(hashtextextended(v_who::text, 0));
-  delete from private.rate_log where user_id = v_who and called_at < now() - interval '1 minute';
-  if (select count(*) from private.rate_log where user_id = v_who and rpc = p_class) >= p_max then
+  perform pg_advisory_xact_lock(hashtextextended(auth.uid()::text, 0));
+  delete from private.rate_log where user_id = auth.uid() and called_at < now() - interval '1 minute';
+  if (select count(*) from private.rate_log where user_id = auth.uid() and rpc = p_class) >= p_max then
     raise exception 'rate_limited';
   end if;
-  insert into private.rate_log (user_id, rpc) values (v_who, p_class);
+  insert into private.rate_log (user_id, rpc) values (auth.uid(), p_class);
 end $$;
 
 -- Locks every active HR row in id order. set_role, set_active and set_owner take it before their target row, and both guards
@@ -2670,16 +2668,22 @@ begin
   return v_key;
 end $$;
 
--- forbidden unless p_key is the current key. Then the rate check: anon has no uid, so all anon calls share one budget;
--- checked only after the key, so calls with a wrong key cannot use up the real backup's budget.
+-- forbidden unless p_key is the current key, writing nothing: a wrong key leaves no row anywhere, so nobody can fill a
+-- table or use up the backup's limit. Then 1000 right-key calls an hour, all together (anon has no uid: the nil uuid's
+-- 'backup' rows in rate_log); a whole backup is one call per 5000 rows of each table, plus two.
 create or replace function private.check_backup_key(p_key text) returns void
 language plpgsql security definer set search_path = '' as $$
+declare
+  c_nil constant uuid := '00000000-0000-0000-0000-000000000000';
 begin
   if p_key is null or char_length(p_key) > 200
      or not exists (select 1 from private.backup_keys k where k.hash = sha256(convert_to(p_key, 'UTF8'))) then
     raise exception 'forbidden';
   end if;
-  perform private.check_rate('backup', 300);  -- a backup makes one call per 5000 rows of each table, plus two
+  perform pg_advisory_xact_lock(hashtextextended(c_nil::text, 0));
+  delete from private.rate_log where user_id = c_nil and rpc = 'backup' and called_at < now() - interval '1 hour';
+  if (select count(*) from private.rate_log where user_id = c_nil and rpc = 'backup') >= 1000 then raise exception 'rate_limited'; end if;
+  insert into private.rate_log (user_id, rpc) values (c_nil, 'backup');
 end $$;
 
 -- p_table null: the head, {format: 'ippe-backup-1', taken_at, tables: [{table, key, rows}]}, in private.backup_tables() order.

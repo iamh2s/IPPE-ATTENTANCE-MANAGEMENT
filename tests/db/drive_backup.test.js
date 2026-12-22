@@ -138,13 +138,30 @@ describe('backup_page and backup_done', { skip: SKIP }, () => {
     await rejectsWith(page(w.db, { p_key: key, p_table: 'attendance', p_after: 'abc' }), 'invalid_input');
   });
 
-  test('anon calls share one budget (300 a minute), counted only once the key is right', async (t) => {
+  test('a wrong key writes nothing (no rate row, no run, no audit), so 100 of them cannot use up the real backup\'s limit', async (t) => {
     const w = await world(t);
     const key = await newKey(w.db);
-    await w.db.sql(`insert into private.rate_log (user_id, rpc) select $1, 'backup' from generate_series(1, 300)`, [NIL]);
-    await rejectsWith(page(w.db, { p_key: 'x'.repeat(64) }), 'forbidden');
+    const count = async () => (await w.db.sql(`select (select count(*) from private.rate_log)::int as rate, (select count(*) from private.backup_runs)::int as runs,
+                                                       (select count(*) from public.attendance_audit)::int as audit`))[0];
+    const before = await count();
+    for (let i = 0; i < 50; i++) {
+      await rejectsWith(page(w.db, { p_key: `wrong-${i}`, p_table: 'profiles' }), 'forbidden');
+      await rejectsWith(w.db.rpc('anon', 'backup_done', { p_key: `wrong-${i}`, p_rows: 1 }), 'forbidden');
+    }
+    assert.deepEqual(await count(), before);
+    assert.equal((await page(w.db, { p_key: key })).format, 'ippe-backup-1');
+    assert.ok((await w.db.rpc('anon', 'backup_done', { p_key: key, p_rows: 1 })).done_at);
+  });
+
+  test('right-key calls: 1000 an hour for all of them together; older calls no longer count', async (t) => {
+    const w = await world(t);
+    const key = await newKey(w.db);
+    await w.db.sql(`insert into private.rate_log (user_id, rpc, called_at) select $1, 'backup', now() - interval '61 minutes' from generate_series(1, 1000)`, [NIL]);
+    await w.db.sql(`insert into private.rate_log (user_id, rpc, called_at) select $1, 'backup', now() - interval '59 minutes' from generate_series(1, 999)`, [NIL]);
+    assert.equal((await page(w.db, { p_key: key })).format, 'ippe-backup-1');  // the 1000th in the hour
     await rejectsWith(page(w.db, { p_key: key }), 'rate_limited');
     await rejectsWith(w.db.rpc('anon', 'backup_done', { p_key: key, p_rows: 1 }), 'rate_limited');
+    await rejectsWith(page(w.db, { p_key: 'x'.repeat(64) }), 'forbidden');  // the key is still checked first
   });
 
   test('backup_done records the success that get_job_health shows; none yet is null and not late; after 26 h it is late', async (t) => {
