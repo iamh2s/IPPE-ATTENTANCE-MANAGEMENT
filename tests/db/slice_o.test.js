@@ -236,12 +236,12 @@ describe('the 18:30 automatic check-out (spec M)', { skip: SKIP }, () => {
 });
 
 describe('backup and export cover the new tables', { skip: SKIP }, () => {
-  test('RLS on, no direct access, a select grant to backup_reader', async (t) => {
+  test('RLS on, no direct access', async (t) => {
     const w = await world(t);
     for (const tb of ['overtime_requests', 'od_requests']) {
-      const [r] = await w.db.sql(`select c.relrowsecurity as rls, has_table_privilege('backup_reader', c.oid, 'select') as backup,
+      const [r] = await w.db.sql(`select c.relrowsecurity as rls,
         has_table_privilege('authenticated', c.oid, 'select') as auth from pg_class c where c.oid = $1::regclass`, [`public.${tb}`]);
-      assert.deepEqual(r, { rls: true, backup: true, auth: false }, tb);
+      assert.deepEqual(r, { rls: true, auth: false }, tb);
     }
   });
 });

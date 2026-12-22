@@ -151,12 +151,11 @@ describe('the policies page (slice P)', { skip: SKIP }, () => {
     }
   });
 
-  test('permission_requests and policies have RLS on, a backup_reader select grant and no direct access', async (t) => {
+  test('permission_requests and policies have RLS on and no direct access', async (t) => {
     const w = await world(t);
-    const rows = await w.db.sql(`select c.relname, c.relrowsecurity, has_table_privilege('backup_reader', c.oid, 'SELECT') as backup,
-        has_table_privilege('authenticated', c.oid, 'SELECT') as authd
+    const rows = await w.db.sql(`select c.relname, c.relrowsecurity, has_table_privilege('authenticated', c.oid, 'SELECT') as authd
       from pg_class c where c.oid in ('public.permission_requests'::regclass, 'public.policies'::regclass) order by 1`);
-    assert.deepEqual(rows.map((r) => [r.relname, r.relrowsecurity, r.backup, r.authd]),
-      [['permission_requests', true, true, false], ['policies', true, true, false]]);
+    assert.deepEqual(rows.map((r) => [r.relname, r.relrowsecurity, r.authd]),
+      [['permission_requests', true, false], ['policies', true, false]]);
   });
 });

@@ -514,12 +514,6 @@ describe('correction_requests table, grants and re-running', { skip: SKIP }, () 
     await ins({ status: 'approved', decided_by: w.hr.id, decided_at: Z('13:00') }); // decided ones may repeat
   });
 
-  test('correction_requests is in the backup role\'s read grant', async (t) => {
-    const w = await world(t);
-    const [r] = await w.db.sql(`select has_table_privilege('backup_reader', 'public.correction_requests', 'select') as s, has_table_privilege('backup_reader', 'public.correction_requests', 'insert') as i`);
-    assert.deepEqual(r, { s: true, i: false });
-  });
-
   test('re-running schema.sql twice keeps requests, rows and audit; both new audit actions are allowed once', async (t) => {
     const w = await world(t);
     await dayRow(w, w.e1);

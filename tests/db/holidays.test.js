@@ -232,12 +232,6 @@ describe('holidays table, grants and re-running', { skip: SKIP }, () => {
     for (const name of ['', ' x', 'x'.repeat(61)]) await assert.rejects(ins('2026-12-30', name), { code: '23514' });
   });
 
-  test('holidays is in the backup role\'s read grant', async (t) => {
-    const w = await world(t);
-    const [r] = await w.db.sql(`select has_table_privilege('backup_reader', 'public.holidays', 'select') as s, has_table_privilege('backup_reader', 'public.holidays', 'insert') as i`);
-    assert.deepEqual(r, { s: true, i: false });
-  });
-
   test('re-running schema.sql twice keeps holidays and audit; the audit action list gains holiday_change once and keeps the others', async (t) => {
     const w = await world(t);
     await put(w, w.hr, THU);

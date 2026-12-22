@@ -644,12 +644,6 @@ describe('re-running schema.sql with zones in place', { skip: SKIP }, () => {
     assert.equal(names.length, 1, 'the old no-argument check_in() is gone');
     assert.ok(await checkIn(w, w.e2, AT('04:00')));
   });
-
-  test('zones is in the backup role\'s read grant', async (t) => {
-    const w = await world(t);
-    const [r] = await w.db.sql(`select has_table_privilege('backup_reader', 'public.zones', 'select') as s, has_table_privilege('backup_reader', 'public.zones', 'insert') as i`);
-    assert.deepEqual(r, { s: true, i: false });
-  });
 });
 
 describe('review fixes: inside flag, auto check-out only after an in-zone check-in, zone edit rights', { skip: SKIP }, () => {

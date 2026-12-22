@@ -29,7 +29,7 @@ const SHAPE = `select n.nspname || '.' || p.proname || '(' || pg_get_function_id
   from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped left join pg_attrdef d on d.adrelid = c.oid and d.adnum = a.attnum
   where c.relnamespace::regnamespace::text in ('public', 'private') and c.relkind = 'r'
   union all select conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid) from pg_constraint where connamespace::regnamespace::text in ('public', 'private')
-  union all select c.relnamespace::regnamespace || '.' || c.relname || ' rls=' || c.relrowsecurity || ' anon=' || has_table_privilege('anon', c.oid, 'select') || ' auth=' || has_table_privilege('authenticated', c.oid, 'select') || ' backup=' || has_table_privilege('backup_reader', c.oid, 'select')
+  union all select c.relnamespace::regnamespace || '.' || c.relname || ' rls=' || c.relrowsecurity || ' anon=' || has_table_privilege('anon', c.oid, 'select') || ' auth=' || has_table_privilege('authenticated', c.oid, 'select')
   from pg_class c where c.relnamespace::regnamespace::text in ('public', 'private') and c.relkind = 'r'
   union all select tgrelid::regclass || ' trigger ' || tgname from pg_trigger where not tgisinternal
   union all select schemaname || '.' || tablename || ' policy ' || policyname || ' ' || coalesce(qual, '') from pg_policies
@@ -124,9 +124,12 @@ test('the live A-E database upgrades in place, twice: every old row stays, and t
   const [{ n }] = await clock('2026-12-22T18:40:00Z', () => sql(`select private.auto_absent() as n`));
   assert.equal(n, 5, 'Hana, Sam, Eve, Eli and Finn; not Olly, who left');
 
-  for (const table of ['overtime_requests', 'od_requests', 'leave_adjustments', 'permission_requests', 'policies', 'leave_requests', 'holidays', 'work_rules', 'holiday_work_requests']) {
-    assert.equal((await sql(`select has_table_privilege('backup_reader', 'public.${table}', 'select') as ok`))[0].ok, true, table);
-  }
+  // The old backup role: live has it with its grants; schema.sql leaves it with no login, no password and no grants.
+  assert.deepEqual(await sql(`select r.rolcanlogin as login, r.rolbypassrls as bypassrls, (select a.rolpassword is null from pg_authid a where a.oid = r.oid) as no_password,
+        (select count(*)::int from pg_class c, aclexplode(c.relacl) x where x.grantee = r.oid) as table_grants,
+        (select count(*)::int from pg_namespace n, aclexplode(n.nspacl) x where x.grantee = r.oid) as schema_grants
+      from pg_roles r where r.rolname = 'backup_reader'`),
+    [{ login: false, bypassrls: true, no_password: true, table_grants: 0, schema_grants: 0 }]);
 });
 
 // pg_cron: the owner enables it only when the automatic check-out and Absent go live. PGlite has no pg_cron, so the second

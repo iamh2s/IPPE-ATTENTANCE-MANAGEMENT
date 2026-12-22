@@ -593,7 +593,7 @@ The restore's only dependency is the npm package `postgres` (postgres.js, no dep
   - one `<table>-<n>.json.gz` per part of each table: a gzipped JSON array of up to 50,000 rows as stored, in key order;
   - `manifest.json`, written last: `{format: 'ippe-backup-1', taken_at, tables: [{table, key, rows, parts}]}`.
 - **Health:** `backup_done` records each success; HR's job health shows `drive-backup` late after 26 h without one.
-- **The old role `backup_reader`** (the GitHub backup's login) is retired: every run of `schema.sql` makes it NOLOGIN with no password.
+- **The old role `backup_reader`** (the GitHub backup's login) is retired. A new database never gets it. Where it still exists, every run of `schema.sql` leaves it NOLOGIN, with no password and no grants (BYPASSRLS is left as it is, and does nothing without a login).
 - **Restore:**
   1. Create a new Supabase project.
   2. Paste `supabase/schema.sql` into its SQL editor and run it, from the release in use on the backup's date. Run the restore (step 4) from a checkout of that same release: it expects that release's tables and columns exactly.

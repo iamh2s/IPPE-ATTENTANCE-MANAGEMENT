@@ -2842,16 +2842,16 @@ grant execute on function private.can_see(uuid), private.my_id() to authenticate
 -- The old GitHub backup's role, retired (docs/CONTRACT.md section 13)
 -- ===========================================================================
 -- backup_reader was the login of the GitHub backup (export.mjs, removed). The Drive backup reads only through backup_page,
--- with its key. Every run makes it NOLOGIN with no password, so a password set for the old backup stops working.
--- Its grants below are unchanged and need a login to be used.
+-- with its key. A new database never gets the role. Where it still exists (live), every run takes away its login, its
+-- password and every grant it had, so a leaked password or URL reaches nothing. BYPASSRLS is left as it is: with no
+-- login and no grants it does nothing, and changing it can need more rights than the SQL editor has.
 do $$
 begin
-  if not exists (select 1 from pg_roles where rolname = 'backup_reader') then
-    create role backup_reader nologin bypassrls;
+  if exists (select 1 from pg_roles where rolname = 'backup_reader') then
+    alter role backup_reader nologin password null;
+    revoke all on all tables in schema public from backup_reader;
+    revoke all on schema public from backup_reader;
   end if;
 end $$;
-alter role backup_reader nologin password null;
-grant usage on schema public to backup_reader;
-grant select on public.profiles, public.status_codes, public.attendance, public.attendance_audit, public.checkins, public.zones, public.correction_requests, public.holidays, public.work_rules, public.leave_requests, public.overtime_requests, public.od_requests, public.leave_adjustments, public.permission_requests, public.policies, public.holiday_work_requests, public.departments to backup_reader;
 
 commit;

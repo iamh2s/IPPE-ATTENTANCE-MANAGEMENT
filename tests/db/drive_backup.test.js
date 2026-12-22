@@ -409,13 +409,30 @@ describe('restore.mjs details', () => {
   });
 });
 
-describe('the old backup role (backup_reader)', { skip: SKIP }, () => {
-  test('is retired: every run of schema.sql leaves it NOLOGIN with no password, even after an owner enabled it', async (t) => {
+describe('the old backup role (backup_reader), retired', { skip: SKIP }, () => {
+  const schema = readFileSync(fileURLToPath(new URL('../../supabase/schema.sql', import.meta.url)), 'utf8');
+  const reach = (db) => db.sql(`select r.rolcanlogin as login, r.rolbypassrls as bypassrls, (select a.rolpassword is null from pg_authid a where a.oid = r.oid) as no_password,
+      (select count(*)::int from pg_class c, aclexplode(c.relacl) x where x.grantee = r.oid) as table_grants,
+      (select count(*)::int from pg_namespace n, aclexplode(n.nspacl) x where x.grantee = r.oid) as schema_grants
+    from pg_roles r where r.rolname = 'backup_reader'`);
+
+  test('a new database does not have it', async (t) => {
     const db = await createDb();
     t.after(() => db.close());
-    await db.exec(`alter role backup_reader login password 'set-by-owner'`);
-    await db.exec(readFileSync(fileURLToPath(new URL('../../supabase/schema.sql', import.meta.url)), 'utf8'));
-    const [r] = await db.sql(`select rolcanlogin, rolpassword is null as no_password from pg_authid where rolname = 'backup_reader'`);
-    assert.deepEqual(r, { rolcanlogin: false, no_password: true });
+    assert.deepEqual(await reach(db), []);
+  });
+
+  test('where it exists with a login, a password and its grants (live), each run of schema.sql leaves it NOLOGIN, with no password and no grants; BYPASSRLS stays', async (t) => {
+    const db = await createDb();
+    t.after(() => db.close());
+    await db.exec(`create role backup_reader login password 'set-by-owner' bypassrls;
+      grant usage on schema public to backup_reader;
+      grant select on all tables in schema public to backup_reader;`);
+    const [before] = await reach(db);
+    assert.ok(before.login && !before.no_password && before.table_grants >= 17 && before.schema_grants === 1, JSON.stringify(before));
+    for (let run = 1; run <= 2; run++) {
+      await db.exec(schema);
+      assert.deepEqual(await reach(db), [{ login: false, bypassrls: true, no_password: true, table_grants: 0, schema_grants: 0 }], `run ${run}`);
+    }
   });
 });

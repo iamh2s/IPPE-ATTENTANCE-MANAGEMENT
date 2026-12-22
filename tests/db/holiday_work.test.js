@@ -216,8 +216,7 @@ describe('who sees holiday work requests', { skip: SKIP }, () => {
     await denied(w.db.query(w.hr, `insert into public.holiday_work_requests (employee_id, att_date) values ('${w.e1.id}', '${SUN}')`));
     await denied(w.db.rpc('anon', 'get_holiday_work_requests', { p_status: 'all' }));
     await denied(w.db.rpc('anon', 'decide_holiday_work', { p_id: 1, p_approve: true, p_reason: null }));
-    assert.deepEqual(await w.db.sql(`select has_table_privilege('backup_reader', 'public.holiday_work_requests', 'select') as r,
-      (select relrowsecurity from pg_class where oid = 'public.holiday_work_requests'::regclass) as rls`), [{ r: true, rls: true }]);
+    assert.deepEqual(await w.db.sql(`select relrowsecurity as rls from pg_class where oid = 'public.holiday_work_requests'::regclass`), [{ rls: true }]);
   });
 });
 
