@@ -3,7 +3,7 @@
 import { rpc, state } from './api.js';
 import { $, el, fill, run, say, fail, errorText, emptyRow, today, addDays } from './dom.js';
 import { askedOn, statusLabel } from './corrections.js';
-import { LEAVE_CODES, BACK_DAYS, AHEAD_DAYS, leaveDays, leaveProblem, leaveRange, leaveText } from './leave-rules.js';
+import { LEAVE_CODES, BACK_DAYS, AHEAD_DAYS, leaveDays, leaveProblem, leaveRange, leaveText, refusalYear, YEAR_TEXT } from './leave-rules.js';
 import { leaveBalanceProblem } from './balance-rules.js';
 
 const LEAVE_REFUSED = `The leave request was not accepted. Check the days: the first day at most ${BACK_DAYS} days ago, the last at most ${AHEAD_DAYS} days ahead, and at least one working day. Write the reason in plain text.`;
@@ -82,7 +82,7 @@ async function sendLeave(ev) {
     try {
       r = await rpc('request_leave', { p: { code: f.code, from_date: f.from, to_date: f.to, reason: f.reason.trim() } });
     } catch (e) {
-      if (e?.code === 'invalid_input') return fail(LEAVE_REFUSED); // the shared text says only "Invalid input."
+      if (e?.code === 'invalid_input') return fail(refusalYear(f.from, f.to) ? YEAR_TEXT : LEAVE_REFUSED); // the shared text says only "Invalid input."
       throw e; // overlap and no_comp_off have their own texts in dom.js
     }
     $('#leave-reason').value = '';

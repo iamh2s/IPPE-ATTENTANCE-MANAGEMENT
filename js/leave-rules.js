@@ -9,6 +9,9 @@ export const BACK_DAYS = 7; // the first day at most this far back
 export const AHEAD_DAYS = 90; // the last day at most this far ahead
 export const MAX_DAYS = 31; // calendar days in one request
 
+export const YEAR_TEXT = "Leave can't run into the next year. Ask for two leaves: one up to 31 Dec, one from 1 Jan."; // the server keeps a request in one leave year
+export const refusalYear = (from, to) => from.slice(0, 4) !== to.slice(0, 4); // true: that is why the server refused it
+
 const real = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
 const gap = (a, b) => (Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 864e5;
 
@@ -24,6 +27,7 @@ export function leaveProblem({ code, from, to, reason, today, holidays }) {
   if (!real(from)) return 'Pick the first day of your leave.';
   if (!real(to)) return 'Pick the last day of your leave.';
   if (to < from) return 'The last day cannot be before the first day.';
+  if (refusalYear(from, to)) return YEAR_TEXT;
   if (gap(today, from) > BACK_DAYS) return `The first day can be at most ${BACK_DAYS} days ago. Ask HR to mark older days.`;
   if (gap(to, today) > AHEAD_DAYS) return `The last day can be at most ${AHEAD_DAYS} days ahead.`;
   if (gap(to, from) >= MAX_DAYS) return `Ask for at most ${MAX_DAYS} days at a time.`;

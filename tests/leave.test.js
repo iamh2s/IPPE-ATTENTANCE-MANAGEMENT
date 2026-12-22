@@ -38,8 +38,8 @@ test('LV-05 dates: real days, the last one not before the first, the first at mo
   assert.match(leaveProblem({ ...ok, from: '2026-12-08', to: '2026-12-09' }), /7 days/);
   assert.equal(leaveProblem({ ...ok, from: '2027-03-16', to: '2027-03-16' }), ''); // 90 ahead
   assert.match(leaveProblem({ ...ok, from: '2027-03-16', to: '2027-03-17' }), /90 days/);
-  assert.equal(leaveProblem({ ...ok, from: '2026-12-17', to: '2027-01-16' }), ''); // 31 calendar days
-  assert.match(leaveProblem({ ...ok, from: '2026-12-17', to: '2027-01-17' }), /31 days/);
+  assert.equal(leaveProblem({ ...ok, from: '2027-01-02', to: '2027-02-01' }), ''); // 31 calendar days, inside one year
+  assert.match(leaveProblem({ ...ok, from: '2027-01-02', to: '2027-02-02' }), /31 days/);
 });
 
 test('LV-06 half-day leave is one day; a range of only off days has nothing to ask for', () => {
@@ -74,4 +74,13 @@ test('LV-09 texts: a range, a request line, and what an approval did', () => {
 
 test('LV-10 a cancelled request has a label', () => {
   assert.equal(statusLabel('cancelled'), 'Cancelled');
+});
+
+test('LV-20 leave cannot run into the next year: said before sending, and the server\'s refusal of such dates says the same', async () => {
+  const { YEAR_TEXT, refusalYear } = await import('../js/leave-rules.js');
+  assert.equal(YEAR_TEXT, "Leave can't run into the next year. Ask for two leaves: one up to 31 Dec, one from 1 Jan.");
+  assert.equal(leaveProblem({ ...ok, from: '2026-12-31', to: '2027-01-01' }), YEAR_TEXT);
+  assert.equal(leaveProblem({ ...ok, from: '2026-12-30', to: '2026-12-31' }), '', 'inside one year is fine');
+  assert.equal(refusalYear('2026-12-31', '2027-01-01'), true);
+  assert.equal(refusalYear('2026-12-17', '2026-12-18'), false);
 });
