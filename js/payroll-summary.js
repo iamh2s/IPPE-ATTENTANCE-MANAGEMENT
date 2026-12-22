@@ -2,6 +2,7 @@
 // Counts come from the month's attendance rows and check-in rows; the month runs from the 1st to the last day.
 import { isSunday } from './report.js';
 import { netMinutes, isLate, overtimeMinutes } from './hours.js';
+import { FREE_PERMISSIONS } from './extra-rules.js';
 
 const r2 = (x) => Math.round(x * 100) / 100;
 
@@ -54,6 +55,7 @@ export function payrollRows({ people, attendance, checkins, codes, holidays = ne
       SL: n.SL,
       HL: n.HL * 0.5,
       PERM: n.PERM,
+      permDeducted: 0.5 * Math.max(0, n.PERM - FREE_PERMISSIONS), // the 3rd and later permission of the month cost half a day (same as History)
       LOP: n.LOP,
       HOL: n.HOL,
       other,

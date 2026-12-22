@@ -12,7 +12,7 @@ let view = { ym: '', list: [] };
 const COLS = [
   ['Employee Code', 'emp_code', 'mid'], ['Employee Name', 'full_name', 'text'], ['Department', 'department', 'text'],
   ['Present days', 'present'], ['Absent', 'absent'], ['Casual leave', 'CL'], ['Sick leave', 'SL'], ['Half-day leave (0.5 each)', 'HL'],
-  ['Permission', 'PERM'], ['Loss of pay', 'LOP'], ['Holidays', 'HOL'], ['Other codes', 'other'], ['Sundays worked', 'sundays'],
+  ['Permission', 'PERM'], ['Permission deduction (days)', 'permDeducted'], ['Loss of pay', 'LOP'], ['Holidays', 'HOL'], ['Other codes', 'other'], ['Sundays worked', 'sundays'],
   ['Holidays worked', 'holidaysWorked'], ['Comp-off earned', 'compEarned'], ['Comp-off used', 'compUsed'], ['Comp-off balance', 'compBalance'],
   ['Late days', 'late'], ['Hours worked', 'hours'], ['Overtime hours', 'overtime'],
 ];

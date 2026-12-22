@@ -73,3 +73,18 @@ test('a person with no rows gets zeros, and other people are not mixed in', () =
   assert.equal(a.present, 1);
   assert.deepEqual({ present: b.present, absent: b.absent, compEarned: b.compEarned, hours: b.hours, overtime: b.overtime, late: b.late, department: b.department }, { present: 0, absent: 0, compEarned: 0, hours: 0, overtime: 0, late: 0, department: '' });
 });
+
+test('PS-perm the 3rd and later permission cost half a day each, the same rule as History; two or fewer cost nothing', () => {
+  setWorkRules([]);
+  const run = (days) => payrollRows({ people: [PERSON], attendance: days.map((d) => mark(d, 'PERM')), checkins: [], codes: CODES })[0];
+  assert.equal(run([]).permDeducted, 0);
+  assert.equal(run(['2026-12-01', '2026-12-02']).permDeducted, 0, 'two are free');
+  assert.equal(run(['2026-12-01', '2026-12-02', '2026-12-03']).permDeducted, 0.5, 'the 3rd costs half a day');
+  assert.equal(run(['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-07']).permDeducted, 1.5);
+});
+
+test('PS-col the Payroll screen and its Excel file show the permission deduction next to Permission', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../js/payroll.js', import.meta.url), 'utf8');
+  assert.match(src, /\['Permission', 'PERM'\], \['Permission deduction \(days\)', 'permDeducted'\]/);
+});
