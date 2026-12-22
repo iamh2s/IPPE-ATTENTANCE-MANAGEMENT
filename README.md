@@ -249,9 +249,10 @@ If a run fails, the script stops before it saves anything, and Google emails you
 
 ### How to restore
 
-1. In Google Drive, open **IPPE Attendance backups** and open the day's folder, `ippe-attendance-YYYY-MM-DD`. A folder still named `(incomplete)` is not a whole backup. Download the folder; Drive sends it as a zip.
-2. Unzip it. You get `manifest.json` and one `<table>-<n>.json.gz` file per part of each table.
-3. Restore into a new Supabase project, never straight into the live database: `node scripts/backup/restore.mjs <folder>`, with the path of the unzipped folder. The backend is building `restore.mjs` for this format. Check the repository for it before you rely on it.
+1. Create a new Supabase project. In its SQL editor, paste `supabase/schema.sql` from the release in use on the backup's date, and run it.
+2. In Google Drive, open **IPPE Attendance backups**, open the day's folder `ippe-attendance-YYYY-MM-DD` (not one still named `(incomplete)`), download it (Drive sends a zip), and unzip it.
+3. From a checkout of that same release, run `npm ci --ignore-scripts`, then `node scripts/backup/restore.mjs <folder>`. It checks the whole folder before it connects, shows the backup's date, the row count per table and the HR emails, and asks you to type `yes`. Anything else stops it with nothing written. It then asks for the new project's `postgres` connection string, without echoing it.
+4. Run today's `supabase/schema.sql` to bring the restored database up to the current code.
 
 ---
 

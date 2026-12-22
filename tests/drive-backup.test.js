@@ -241,6 +241,8 @@ test('the manifest asks only for the three agreed scopes, plus the Drive advance
     'https://www.googleapis.com/auth/script.scriptapp',
   ]);
   assert.deepEqual(MANIFEST.dependencies.enabledAdvancedServices, [{ userSymbol: 'Drive', serviceId: 'drive', version: 'v3' }]);
+  // Only the project's own Supabase host may receive the backup key.
+  assert.deepEqual(MANIFEST.urlFetchWhitelist, ['https://vthxvazuzshcetnjihxy.supabase.co/']);
 });
 
 test('the script never logs: no console or Logger calls that could print rows or keys', () => {
