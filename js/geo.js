@@ -42,3 +42,52 @@ export const here = () =>
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
     );
   });
+
+// ---- Google Maps links (Spec N). Links only: no API key, no script, and pasted text is read as text, never fetched or opened. ----
+const NUM = '-?\\d+(?:\\.\\d+)?';
+const HOW = 'In Google Maps, right-click the place, click the numbers at the top of the menu to copy them, then paste them here.';
+const PLAIN = new RegExp(`^(${NUM})\\s*(?:,\\s*|\\s+)(${NUM})$`); // "12.97160, 77.59460", as Google Maps copies it
+const PIN = new RegExp(`!3d(${NUM})!4d(${NUM})`); // the place's own pin
+const QUERY = new RegExp(`[?&](?:q|query|ll)=(${NUM}),\\s*(${NUM})(?![\\d.])`);
+const CENTRE = new RegExp(`@(${NUM}),(${NUM})(?![\\d.])`); // where the map is centred: the last resort
+const onGlobe = (lat, lng) => Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+
+// A Google Maps page (not a short link, not another site, not another Google page); null otherwise.
+function mapsPage(text) {
+  try {
+    const u = new URL(text);
+    const google = /^(www\.|maps\.)?google\.[a-z.]{2,}$/i.test(u.hostname);
+    return /^https?:$/.test(u.protocol) && google && (u.hostname.toLowerCase().startsWith('maps.') || u.pathname.startsWith('/maps')) ? u : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Pasted text to { lat, lng }, or { problem } saying what to do. Reads the pin, then q= / query= / ll=, then the map centre. */
+export function parseMapsText(text) {
+  const t = String(text ?? '').trim();
+  if (/maps\.app\.goo\.gl|goo\.gl\/maps/i.test(t)) return { problem: `Short Google Maps links cannot be read. ${HOW}` };
+  let found = t.match(PLAIN);
+  if (!found) {
+    const u = mapsPage(t);
+    if (u) {
+      let s = u.pathname + u.search;
+      try {
+        s = decodeURIComponent(s); // %2C is a comma
+      } catch {
+        // keep it as it is
+      }
+      found = s.match(PIN) ?? s.match(QUERY) ?? s.match(CENTRE);
+    }
+  }
+  if (!found) return { problem: `That could not be read as Google Maps numbers or a full Google Maps link. ${HOW}` };
+  const [lat, lng] = [Number(found[1]), Number(found[2])];
+  if (!onGlobe(lat, lng)) return { problem: 'Those numbers are not on the map. Latitude must be from -90 to 90 and longitude from -180 to 180.' };
+  return { lat, lng };
+}
+
+/** The Google Maps address of a point, built only from finite numbers on the globe; '' otherwise. */
+export const mapsUrl = (lat, lng) => (onGlobe(lat, lng) ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}` : '');
+
+/** "±13 m" for a saved accuracy in metres; '' when there is none. */
+export const accuracyText = (m) => (Number.isFinite(m) && m >= 0 ? `±${Math.ceil(m)} m` : '');

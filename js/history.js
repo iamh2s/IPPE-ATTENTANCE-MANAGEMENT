@@ -2,7 +2,7 @@
 // a month-by-month summary, filters and exports. The server decides who is visible (get_history); the rules and sums are in history-rules.js.
 import { rpc, state } from './api.js';
 import { filterNames } from './departments-rules.js';
-import { $, el, fill, run, say, fail, emptyRow, onExport, download, downloadXlsx, stamp, today, addDays, fmtDate, chip, family, monthName, ROLES } from './dom.js';
+import { $, el, fill, run, say, fail, emptyRow, onExport, download, downloadXlsx, stamp, today, addDays, fmtDate, chip, family, monthName, ROLES, positionBits } from './dom.js';
 import { toCsv } from './report.js';
 import { toXlsx } from './xlsx.js';
 import { STYLES } from './grid.js';
@@ -150,7 +150,7 @@ function render() {
         cell(fmtDate(r.date)),
         cell(r.day),
         cell(r.recorded && r.status ? [chip(r.status, state.codeOf.get(r.status)), r.auto ? el('span', { class: 'muted' }, ' Auto') : ''] : el('span', { class: 'muted' }, '-')),
-        cell(r.checkIn, r.lateMin ? el('span', { class: 'muted block' }, `Late ${r.lateMin} min`) : ''),
+        cell(r.checkIn, r.lateMin ? el('span', { class: 'muted block' }, `Late ${r.lateMin} min`) : '', el('span', { class: 'block' }, ...positionBits(r.inLat, r.inLng, r.inAcc, `${r.name}, ${fmtDate(r.date)}`))),
         cell(r.checkOut),
         cell(r.awayMin ? hours(r.awayMin) : ''),
         cell(hours(r.net)),

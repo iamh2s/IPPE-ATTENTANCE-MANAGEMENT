@@ -60,7 +60,8 @@ export function historyRows({ people, days, from, to, today, holidays = new Set(
         id: p.id, name: p.full_name, code: p.emp_code ?? '', department: p.department ?? '', worker: p.worker_type ?? 'staff',
         date: d, day: weekday(d), off: isOffDay(d, holidays), recorded: !!r,
         status: r?.status ?? '', auto: !!r?.auto, note: r?.note ?? '', by: r?.marked_by_name ?? '',
-        checkIn: r?.check_in ? showTime(r.check_in) : '', checkOut: r?.check_out ? showTime(r.check_out) : '',
+        checkIn: r?.check_in ? showTime(r.check_in) : '', inLat: r?.in_lat ?? null, inLng: r?.in_lng ?? null, inAcc: r?.in_accuracy_m ?? null, // the saved check-in position: only HR receives it
+        checkOut: r?.check_out ? showTime(r.check_out) : '',
         awayMin: awayMinutes(r), // time switched OFF between the first ON and the last OFF
         // for Excel: the clock time as a fraction of a day (a real time value)
         raw: { in: r?.check_in, out: r?.check_out },

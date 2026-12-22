@@ -1,5 +1,6 @@
 // DOM helpers shared by every section. Untrusted text only enters through text nodes and textContent, never innerHTML.
 import { indiaDate, showTime } from './hours.js';
+import { mapsUrl, accuracyText } from './geo.js';
 export const $ = (sel, root = document) => root.querySelector(sel);
 
 // el('td', { class: 'x', onclick: fn }, 'text', otherNode). Properties are set when the element has them, else attributes.
@@ -132,6 +133,26 @@ export const stamp = () => {
     return () => mine === n;
   };
 };
+
+// "View on Google Maps" for a point: a new tab, no opener. The address comes only from mapsUrl (finite numbers on the globe), never from text.
+// It builds the anchor by hand: the el() helper never takes an address. '' when the numbers are not usable. `who` names the place or person for a screen reader.
+export function mapsLink(lat, lng, who) {
+  const href = mapsUrl(lat, lng);
+  if (!href) return '';
+  const a = document.createElement('a');
+  a.href = href;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  a.setAttribute('aria-label', `View on Google Maps: ${who} (opens in a new tab)`); // the visible words first (WCAG 2.5.3)
+  a.textContent = 'View on Google Maps';
+  return a;
+}
+
+// The saved check-in position next to a time: the link and "±N m". Nothing when the position is absent (only HR receives it).
+export function positionBits(lat, lng, acc, who) {
+  const link = mapsLink(lat, lng, who);
+  return link ? [link, ...(accuracyText(acc) ? [` ${accuracyText(acc)}`] : [])] : [];
+}
 
 // Replace a <select>'s options with [value, text] pairs; keep `value` selected when it is still offered.
 export function fill(sel, items, value) {

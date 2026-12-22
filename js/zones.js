@@ -1,8 +1,8 @@
 // Work zones (supervisor, HR): a circle on the map where check-in is allowed. HR sees all zones; a supervisor sees the "everyone" zones and their own.
 // Only the server decides who may edit (can_edit) and what a zone applies to. Same list-and-form pattern as codes.js.
 import { rpc, state } from './api.js';
-import { $, el, emptyRow, run, say, fail } from './dom.js';
-import { RADIUS, MAX_ACCURACY_M, accuracyOk, zoneProblem, scopeLabel, here, whereError } from './geo.js';
+import { $, el, emptyRow, run, say, fail, mapsLink } from './dom.js';
+import { RADIUS, MAX_ACCURACY_M, accuracyOk, zoneProblem, scopeLabel, here, whereError, parseMapsText } from './geo.js';
 
 let zones = [];
 let editing = null; // id of the zone in the form, or null for a new one
@@ -11,6 +11,12 @@ export function init() {
   $('#zone-form').addEventListener('submit', submit);
   $('#zone-clear').addEventListener('click', reset);
   $('#zone-here').addEventListener('click', useHere);
+  $('#zone-paste-go').addEventListener('click', fillFromPaste);
+  $('#zone-paste').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault(); // Enter fills the numbers; it does not save the zone
+    fillFromPaste();
+  });
 }
 
 export async function show() {
@@ -25,6 +31,7 @@ function reset() {
   $('#zone-form').reset();
   $('#zone-radius').value = String(RADIUS.def);
   $('#zone-acc').textContent = '';
+  $('#zone-paste').value = '';
   $('#zone-form-h').textContent = 'Add work zone';
 }
 
@@ -38,6 +45,20 @@ function edit(z) {
   $('#zone-active').checked = z.active;
   $('#zone-acc').textContent = '';
   $('#zone-name').focus();
+}
+
+// Fill latitude and longitude from pasted Google Maps text. The text is only read, never opened or fetched.
+function fillFromPaste() {
+  const got = parseMapsText($('#zone-paste').value);
+  if (got.problem) {
+    fail(got.problem);
+    return $('#zone-paste').focus(); // the text stays, so it can be corrected
+  }
+  $('#zone-lat').value = String(got.lat);
+  $('#zone-lng').value = String(got.lng);
+  $('#zone-paste').value = '';
+  $('#zone-acc').textContent = '';
+  say('Latitude and longitude filled from the pasted Google Maps text.');
 }
 
 // Fill latitude and longitude from this device. A fix worse than 150 m is refused: the zone would sit in the wrong place.
@@ -107,6 +128,7 @@ function render() {
                 el('button', { type: 'button', class: 'btn small toggle', 'aria-label': `${z.active ? 'Deactivate' : 'Activate'} ${z.name}`, onclick: () => toggle(z) }, z.active ? 'Deactivate' : 'Activate'),
               ]
             : el('span', { class: 'muted' }, 'Read only'),
+          mapsLink(z.lat, z.lng, z.name),
         ),
       ),
     ),

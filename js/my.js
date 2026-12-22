@@ -1,7 +1,7 @@
 // My attendance: own month view, month totals, all-time comp-off balance. Every role.
 import { rpc, state } from './api.js';
 import { buildGrid, gridXlsx } from './grid.js';
-import { $, el, chip, run, say, fail, errorText, emptyRow, onExport, download, downloadXlsx, stamp, today, monthRange, monthName, isMonth, days, weekday, fmtDate, addDays } from './dom.js';
+import { $, el, chip, run, say, fail, errorText, emptyRow, onExport, download, downloadXlsx, stamp, today, monthRange, monthName, isMonth, days, weekday, fmtDate, addDays, positionBits } from './dom.js';
 import { summarizeMonth, toCsv } from './report.js';
 import { isOffDay, holidayName } from './holidays-rules.js';
 import { FIELDS, WINDOW_DAYS, INVALID_REQUEST, canFix, fixProblem, fixArgs, changeText, statusLabel, askedOn } from './corrections.js';
@@ -160,7 +160,7 @@ function render(allTime) {
         el('th', { scope: 'row' }, fmtDate(d)),
         el('td', {}, weekday(d), holidayName(d, state.holidayNames) && el('span', { class: 'muted block' }, `Holiday: ${holidayName(d, state.holidayNames)}`)),
         el('td', {}, r ? [chip(r.status, c), ` ${c?.label ?? ''}`] : el('span', { class: 'muted' }, 'Not marked')),
-        el('td', {}, at(t?.check_in), t && !isOffDay(d, state.holidays) && isLate(t.check_in) ? ' (late)' : ''),
+        el('td', {}, at(t?.check_in), t && !isOffDay(d, state.holidays) && isLate(t.check_in) ? ' (late)' : '', ...positionBits(t?.in_lat, t?.in_lng, t?.in_accuracy_m, fmtDate(d))),
         el('td', {}, at(t?.check_out), t?.auto_out ? el('span', { class: 'muted' }, ' Auto') : ''),
         el('td', {}, awayMinutes(t) ? fmtHours(awayMinutes(t)) : ''),
         el('td', {}, net !== null ? fmtHours(net) : '', dayNotes(t, today()).map((n) => el('span', { class: 'muted block' }, n))),
