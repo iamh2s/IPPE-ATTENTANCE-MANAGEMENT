@@ -49,12 +49,12 @@ jobs:
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: |
+          # Red, not a warning: a green run here would mean the schema change never reached the database.
           if [ -z "$SUPABASE_DB_URL" ]; then
-            echo "::warning::SUPABASE_DB_URL is missing from the 'production' environment, so the schema was not applied. Add the secret (see README), then run this workflow manually."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "::error::SUPABASE_DB_URL is missing from the 'production' environment, so the schema was NOT applied. Add the secret (see README, Step 8), then run this workflow manually."
+            exit 1
           fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
       # -q, terse errors: psql prints no failing row values into the public log.
       - name: Apply supabase/schema.sql
         if: steps.secret.outputs.ready == 'true'
