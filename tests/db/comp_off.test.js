@@ -154,6 +154,8 @@ describe('get_comp_off visibility', { skip: SKIP }, () => {
     const today = await w.db.today();
     const sunday = sundayOnOrBefore(today);
     const monday = addDays(sunday, -6);
+    // A Sunday from private.sunday_rule_from() (2026-12-18) earns for labourers only: use one, or the test breaks with the date.
+    await w.db.sql(`update public.profiles set worker_type = 'labour' where id = $1`, [w.e1.id]);
     await w.db.rpc(w.hr, 'save_day', { p_date: sunday, p_rows: [row(w.e1, 'P')] });
     assert.deepEqual(plain((await balanceRpc(w, w.e1))[0]), { earned: 1, used: 0, balance: 1 });
     await w.db.rpc(w.hr, 'save_day', { p_date: monday, p_rows: [row(w.e1, 'CO')] });
