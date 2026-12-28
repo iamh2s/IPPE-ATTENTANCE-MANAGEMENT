@@ -15,6 +15,7 @@ register(
         if (s === './api.js') return mod('export const configured = true, sb = { get auth() { return globalThis.__app.sb.auth; } }, state = globalThis.__appState, rpc = (...a) => globalThis.__app.rpc(...a), loadCodes = async () => { const s = globalThis.__app.slow; globalThis.__app.slow = null; return s; }, loadProfiles = async () => {}, loadWorkRules = async () => {}, loadHolidays = async () => {}, loadDepartments = async () => {};');
         if (s === './session.js') return mod('export const clear = () => {}, start = () => {}, signedOut = async () => {}, takeWhy = () => ""; ');
         if (s === './gate.js') return mod('export const start = () => {}, verify = async () => {};');
+        if (s === './nav.js') return mod('export const fit = () => {};');
         const name = s.replace('./', '').replace('.js', '');
         if (SECTIONS.includes(name)) return mod('export const init = () => {}, show = () => globalThis.__app.shown.push(' + JSON.stringify(name) + '), invalidate = () => {};');
       }

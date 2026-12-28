@@ -4,6 +4,7 @@ import { $, ROLES, clearMsg, fail, on, run, say, today, weekday, fmtDate, fmtTim
 import * as session from './session.js';
 import { watch as watchOnline } from './online.js';
 import * as gate from './gate.js';
+import * as bar from './nav.js';
 import * as dashboard from './dashboard.js';
 import * as my from './my.js';
 import * as mark from './mark.js';
@@ -164,7 +165,7 @@ function start() {
   $('#who-role').textContent = me.is_owner ? 'Owner' : ROLES[me.role]; // an owner is an HR account with a protected flag
   allowed = IDS.filter((id) => SECTIONS[id].roles.includes(me.role));
   for (const id of IDS) $(`#nav-${id}`).parentElement.hidden = !allowed.includes(id);
-  $('#nav-general').hidden = $('#nav-more').hidden = !['people', 'departments', 'codes', 'workhours', 'requests', 'balances', 'zones', 'audit'].some((id) => allowed.includes(id));
+  bar.fit(); // which items stay in the phone bar, and whether More has anything behind it
   $('#swirl-date').textContent = `${weekday(today())}, ${fmtDate(today())}`;
   for (const id of allowed) SECTIONS[id].mod.init();
   screen('app');
@@ -184,6 +185,7 @@ async function route(focusHeading) {
     else a.removeAttribute('aria-current');
   }
   document.title = `${SECTIONS[id].title} · IPPE Attendance`;
+  bar.fit(); // More shows the active state when the current page is behind it
   setMore(false);
   $('#top-search').hidden = id !== 'dashboard' || state.me.role === 'hr'; // HR's dashboard has no team list to search
   clearMsg();
