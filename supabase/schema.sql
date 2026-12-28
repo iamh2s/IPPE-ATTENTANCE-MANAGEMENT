@@ -780,6 +780,48 @@ alter table private.zone_codes  enable row level security;  -- no policy and no 
 alter table private.mail_outbox enable row level security;
 alter table private.mail_days   enable row level security;
 
+-- Spec O14, fast path: zone_delete_start wakes the Apps Script web app at once through pg_net, so a code arrives in
+-- seconds; the script's every-minute trigger stays the backup. pg_net is turned on only where the server offers it
+-- (Supabase does; PGlite and other projects run without it, and then nothing calls out). It makes its own schema, net;
+-- the grants section at the end closes net to anon and authenticated.
+do $$
+begin
+  if exists (select 1 from pg_available_extensions where name = 'pg_net') then
+    create extension if not exists pg_net with schema extensions;
+  end if;
+end $$;
+
+-- The only URL the hook may call: a Google Apps Script web app. Nothing else, so the hook can't be aimed anywhere (SSRF).
+create or replace function private.mail_url_ok(p_url text) returns boolean
+language sql immutable set search_path = '' as $$
+  select p_url ~ '^https://script\.google\.com/macros/s/[A-Za-z0-9_-]{20,200}/exec$'
+$$;
+-- One row: the web app's URL. Set only by the owner with private.set_mail_url; no grants, not in the backup. It is kept
+-- out of the repo, the audit and every error text: whoever has it can make the script run (it then only sends the
+-- queued emails to their own people).
+create table if not exists private.mail_hook (
+  id  boolean primary key default true check (id),
+  url text not null check (private.mail_url_ok(url))
+);
+alter table private.mail_hook enable row level security;  -- no policy and no grant
+
+-- The owner, once, in the SQL Editor, after deploying the script as a web app:
+--   select private.set_mail_url('https://script.google.com/macros/s/<deployment id>/exec');
+-- select private.set_mail_url(null) removes it (codes then wait for the minute trigger). A wrong URL is invalid_input,
+-- never echoed.
+create or replace function private.set_mail_url(p_url text) returns text
+language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is not null then raise exception 'forbidden'; end if;  -- the SQL Editor only
+  if p_url is null then
+    delete from private.mail_hook;
+    return 'mail hook removed';
+  end if;
+  if not private.mail_url_ok(p_url) then raise exception 'invalid_input'; end if;
+  insert into private.mail_hook (id, url) values (true, p_url) on conflict (id) do update set url = excluded.url;
+  return 'mail hook set';
+end $$;
+
 -- The live zone p_me may delete, locked: upsert_zone's edit rule (HR any zone, a supervisor only their own team zones).
 -- invalid_input for an unknown or deleted zone, forbidden for someone else's.
 create or replace function private.deletable_zone(p_me public.profiles, p_id bigint) returns public.zones
@@ -803,6 +845,7 @@ declare
   v_salt bytea := uuid_send(gen_random_uuid());
   v_exp  timestamptz := now() + make_interval(mins => private.code_minutes());
   v_sent int;
+  v_url  text;
   -- 6 digits from the server's strong random: a v4 UUID's first 6 bytes are random (48 bits); mod 10^6 is unbiased to 1e-8
   v_code text := lpad(((('x' || encode(substring(uuid_send(gen_random_uuid()) from 1 for 6), 'hex'))::bit(48)::bigint) % 1000000)::text, 6, '0');
 begin
@@ -825,6 +868,18 @@ begin
           format(E'Your code to delete the zone "%s" is %s.\n\nIt works for %s minutes.\n\nIf you didn''t ask for this, tell HR straight away.',
                  v_z.name, v_code, private.code_minutes()),
           v_exp);
+  -- Wake the Apps Script (spec O14 fast path). pg_net sends only after this transaction commits, so the script's
+  -- mail_take sees the email. The request carries nothing: no code, no address, no key. If it can't be queued, or
+  -- fails later, nothing changes: the every-minute trigger sends the email.
+  if to_regprocedure('net.http_post(text,jsonb,jsonb,jsonb,integer)') is not null then
+    select h.url into v_url from private.mail_hook h;
+    if v_url is not null then
+      begin
+        perform net.http_post(url := v_url, body := '{}'::jsonb, timeout_milliseconds := 10000);
+      exception when others then null;
+      end;
+    end if;
+  end if;
   return jsonb_build_object('email_hint', left(v_me.email, 1) || repeat(chr(8226), 3) || '@' || split_part(v_me.email, '@', 2),
                             'expires_at', v_exp);
 end $$;
@@ -3020,6 +3075,34 @@ grant execute on function public.backup_page(text, text, text, int), public.back
 -- The delete-code emails (spec O14): the same script and key, anon only.
 revoke execute on function public.mail_take(text) from authenticated;
 grant execute on function public.mail_take(text) to anon;
+
+-- pg_net (spec O14) is for our own SECURITY DEFINER code only. Supabase gives anon and authenticated USAGE on schema net
+-- and EXECUTE on net.http_post and net.http_get, and net's USAGE and tables are open to PUBLIC, which every role
+-- inherits; so this takes it all back from PUBLIC too, not only from anon and authenticated. postgres (which runs this
+-- file and owns our functions) keeps the explicit grants Supabase gives it, so the hook still works; if this role would
+-- lose net.http_post, the run stops and nothing applies. A revoke takes back only grants this role made or owns: where
+-- net's owner made them, a WARNING names the role left with access, so the owner can report it.
+do $$
+declare r text;
+begin
+  if exists (select 1 from pg_namespace where nspname = 'net') then
+    revoke all on schema net from public, anon, authenticated;
+    revoke all on all functions in schema net from public, anon, authenticated;
+    revoke all on all tables    in schema net from public, anon, authenticated;
+    revoke all on all sequences in schema net from public, anon, authenticated;
+    if to_regprocedure('net.http_post(text,jsonb,jsonb,jsonb,integer)') is not null
+       and not (has_schema_privilege('net', 'usage')
+                and has_function_privilege('net.http_post(text,jsonb,jsonb,jsonb,integer)', 'execute')) then
+      raise exception 'net: % would lose net.http_post, so the delete-code hook could not run', current_user;
+    end if;
+    foreach r in array array['anon', 'authenticated'] loop
+      if has_schema_privilege(r, 'net', 'usage')
+         or exists (select 1 from pg_proc p where p.pronamespace = 'net'::regnamespace and has_function_privilege(r, p.oid, 'execute')) then
+        raise warning 'net: % can still reach schema net; its owner must revoke that', r;
+      end if;
+    end loop;
+  end if;
+end $$;
 
 -- The two read policies call these as the signed-in user. PostgREST does not expose this schema.
 grant usage on schema private to authenticated;
