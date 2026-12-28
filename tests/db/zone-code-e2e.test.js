@@ -190,7 +190,7 @@ function main() {
     });
 
     // ---- the fast path (O14): zone_delete_start -> net.http_post (stub) -> doPost() -> the same sendCodes() ----------------------
-    const HOOK_URL = 'https://script.google.com/macros/s/AKfycbTestOnly_0123456789abcdefghij-KLMNOP/exec'; // made up
+    const HOOK_URL = 'https://script.google.com/macros/s/TESTonly0123456789abcdefghij/exec'; // made up, and shaped so security's CI-01 secret scan (TEST... ids) lets it through
     const hookCalls = (db) => db.sql('select url, body, timeout_ms from net.calls order by n');
     // PGlite has no pg_net: a stub net.http_post with the real signature records its calls; schema.sql is applied again over it,
     // as the owner's paste would be after the extension exists (the same stub as mail_hook.test.js).
