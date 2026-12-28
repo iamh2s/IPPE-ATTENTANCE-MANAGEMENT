@@ -429,6 +429,39 @@ Pings, a later ON and check-out still compare and drop. The Drive backup carries
 | T-152 | **A pasted link fetched or opened** (SSRF, tracking, a drive-by page). | Medium if open | **Clear** (FM-02). `parseMapsText` reads the text with patterns and `URL` only. With fetch, XHR, Image, WebSocket, EventSource and `open` trapped, no input calls any of them, and `js/geo.js` and `js/zones.js` hold no network or navigation call. Short links fill in nothing. Only the two numbers reach the form, as `String(number)`. **Info:** the host check also accepts look-alike hosts such as `google.evil.com`. This is harmless, because nothing is fetched and only numbers on the globe are taken. |
 | T-153 | **Opening a link tells Google the point.** | Low | **Accepted.** It is HR's choice per click, and the privacy notice says so. `noreferrer` keeps the app's address out of the request. |
 
+### 5.30 The map inside the app, supervisors' positions, and zone delete by emailed code (Spec O)
+
+**What changes.**
+- **The map.** The Zones and History screens (HR and supervisors) show an OpenStreetMap map, drawn by Leaflet 1.9.4. Leaflet is kept in `vendor/leaflet-1.9.4/` and loaded only when one of those screens opens. The CSP adds `https://tile.openstreetmap.org` to `img-src`, and nothing else.
+- **Positions (O7).** A supervisor now sees their own team's saved check-in positions, through the same `private.position_json` gate as HR.
+- **Deleting a zone (O12 to O16).** Deleting is soft, and it takes two steps:
+  1. `zone_delete_start` queues a 6-digit code to the person's own sign-in address.
+  2. `zone_delete_finish` deletes only with that code.
+
+  The owner's Apps Script collects the queued emails every minute through a new anon RPC, `mail_take(p_key)`, using the backup key, and sends them with MailApp.
+
+**Status (2026-12-28):** the tests were written first:
+- **Database:** O-01 to O-11 (`security/db.attack.test.js`). Each is todo until its RPCs exist. On my stand-in they caught 18 of 19 planted faults; the miss, another person's code for the *same* zone, is now its own case in O-01.
+  All pass on the backend's committed code: O7 in d5dc108; zone delete, with wrong codes returned (contract 4ebbfdc), in a4ea000.
+- **Page:** OM-01 to OM-03.
+- **Spec N tests:** NP-01 and NP-05 follow O7 once it is in.
+- **A-01:** allows `mail_take` as the third anon call, behind the key.
+- **Privacy notice:** 834574e.
+- **Formal review** of the commits: in REVIEW.md, when the master forwards the ids.
+
+| ID | Threat | Rating | Control and status |
+|---|---|---|---|
+| T-154 | **The tile server learns where staff work.** OSM sees each viewer's IP address and the area they look at, which covers zone areas and, on History, the area of saved check-in positions. | Low | **Accepted** (owner, Spec O). The map shows only on Zones and History, for HR and supervisors. The tile request carries only the origin as referrer; the page keeps `no-referrer`. The privacy notice says so (834574e). |
+| T-155 | **A tampered Leaflet.** | Medium if open | **Planned** (OM-02). Leaflet is vendored and served from 'self', with no CDN, and `script-src` and `style-src` are unchanged. The vendored files must match hashes pinned at review, taken from the registry tarball checked against Spec O's sha512 integrity. index.html never loads it. |
+| T-156 | **XSS through Leaflet.** `bindTooltip`, `bindPopup`, `setContent` and `divIcon({ html })` treat a string as HTML, and zone and person names are typed by people. | High if open | **Planned** (OM-03). Names reach Leaflet only as DOM nodes made with `el()` or as fixed strings. The tile address is the one OSM template, and there are no Google tiles. F-04 still bans every other sink. |
+| T-157 | **O7: positions beyond the rule:** a supervisor sees their own, another team's, or a person who has left their team; an employee sees any. | Medium if open | **Planned** (O-09, O-10, NP-01, NP-05). Every reader goes through `position_json`, which allows HR, or the subject's current supervisor when the subject is not themself. NP-05 still fails if any function names the columns outside the gate. **Info:** visibility follows the person's current supervisor, so after a team change the new supervisor sees that person's last 90 days of positions. This is consistent with O7, but HR should know. |
+| T-158 | **What the emailed code protects against.** It stops someone who holds only a borrowed or unlocked session, or a stolen session token, from deleting a zone. | Low | **Limits, accepted:** it does not help when the attacker controls the person's Google account or mailbox. For most staff the sign-in account *is* their Gmail, so a phone left unlocked with Gmail open, or a taken-over Google account, gets the code too. Deleting is soft, and switching a zone off needs no code. The code guards against the casual case, not account takeover. |
+| T-159 | **`mail_take` is new anon surface.** | Low | **Decision: reusing the backup key is acceptable.** Both keys would sit in the same Script Properties of the same script, so a separate key gives no isolation: whoever reads one reads both. The backup key already reads every table, so `mail_take` adds only queued code emails, each live for at most 10 minutes. **Conditions (O-06, O-07, O-08):** the key is checked before anything else; anon only; a budget of its own, which the contract sets at 120 right-key calls an hour, so a flood can't spend the backup's (O-06 pins 120); only `to`, `subject` and `body` of unexpired rows; and it deletes what it returns. |
+| T-160 | **One person spends the app's 80 emails a day.** 5 an hour lets one supervisor, or one stolen session, use all 80 in 16 hours. That blocks every zone delete until midnight and spends the owner's Gmail quota. | Low | **Open, proposed** (O-05 todo): a per-person cap of 10 codes a day. Without it the guess budget below also doubles. Impact is limited, because deleting is rare and switching a zone off still works. |
+| T-161 | **Wrong tries are rolled back.** If `zone_delete_finish` *raises* `code_wrong`, the transaction is rolled back, the try count with it, and "5 wrong tries end it" never triggers. Guessing is then limited only by the write rate: about 300 guesses per code, about 1,500 an hour. | Medium if built so | **Mitigated in the contract** (4ebbfdc; O-02, O-11). The count is kept by returning `{error: 'code_wrong'}` or `{error: 'code_tries'}` without raising; the same holds for any refusal that must be counted. O-02 checks `tries_left` 4, 3, 2, 1, then 0, and that the right code after 5 wrong ones gets `code_expired`. O-11 checks that each wrong code spends the write budget. |
+| T-162 | **Guessing the code.** | Low | **Planned** (O-02, O-04). The code has 6 digits from a strong random source; it lasts 10 minutes; 5 tries per code; 5 codes an hour per person; 80 a day for the app. That is at most 25 guesses an hour, about 1 in 1,700 a day at 5 an hour, or 1 in 20,000 with T-160's daily cap. A code is bound to one person and one zone and works once (O-01, O-02). |
+| T-163 | **Codes or addresses leak:** into audit rows, the rate log, error text, the backup, or the Apps Script's log. | Medium if open | **Planned** (O-07, O-08). Only a salted hash of the code is kept. The plain code sits in the outbox until the next `mail_take`, at most about a minute. The code and mail tables have no grants and are not in `backup_tables()`. No error, audit row or other table holds a code, and no table but `profiles` holds the address. `email_hint` is masked. **Still to check at review:** CI-14 must allow the `script.send_mail` scope and `MailApp.sendEmail` only with the fields `mail_take` returns, and never a `Logger` or `console` call with a code or address. **Accepted:** a 6-digit salted hash can be reversed by anyone who can read `private`, who could delete the zone anyway. |
+
 ## 6. Platform settings checklist (owner and devops)
 
 | Where | Value | Status |

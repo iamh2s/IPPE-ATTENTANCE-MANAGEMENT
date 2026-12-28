@@ -58,6 +58,10 @@ test('CI-01 no secret in any repo file: no non-anon JWT, sb_secret_ key or DB UR
     }
     if (/sb_secret_[A-Za-z0-9_-]{8,}/.test(text)) hits.push(`${rel}: sb_secret_ key`);
     if (PRIVATE_PEM.test(text)) hits.push(`${rel}: a private key (encrypted or not)`);
+    // T-164: the doPost web app's URL is the only thing between the internet and a mail_take pull: it lives in the database alone.
+    for (const [id] of text.matchAll(/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]{20,})/g)) {
+      if (!/^(?:x+|X+|0+|EXAMPLE\w*|TEST\w*|AKfycbx{10,}\w*)$/.test(id.split('/').pop())) hits.push(`${rel}: an Apps Script web app URL`);
+    }
     // Real Turnstile site keys and secrets share the 0x4AAAAAAA prefix: only the TURNSTILE_SITE_KEY line of js/config.js may hold one.
     for (const line of text.split('\n')) {
       if (/0x4AAAAAAA[\w-]{10,}/.test(line) && !(rel === 'js/config.js' && /^export const TURNSTILE_SITE_KEY = /.test(line))) {
@@ -154,7 +158,7 @@ test('CI-02b no workflow traces commands, prints a secret, saves an artifact, ex
       `${name}: a public workflow exports data or uploads`);
   }
   const ci = wf('ci-deploy.yml');
-  assert.match(ci, /cp -r index\.html css js _site\//, 'deploy stages only the static site');
+  assert.match(ci, /cp -r index\.html css js(?: vendor)? _site\//, 'deploy stages only the static site (vendor/ is the pinned Leaflet, OM-02)');
   for (const [, cmd] of ci.matchAll(/command:\s*([^\n]*)/g)) if (/\bdeploy\b/.test(cmd)) assert.match(cmd, /pages deploy _site /);
 });
 
@@ -187,8 +191,9 @@ test('CI-02d no workflow references the old backup secret or the export script (
 // the function, the HTTP code or row counts, because Google emails the error text and the run log keeps it.
 const GS = 'scripts/backup/drive-backup.gs';
 const MANIFEST = 'scripts/backup/appsscript.json';
+// script.send_mail is MailApp's own scope (Spec O14, T-163): it can only send, never read mail as gmail.* could.
 const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.file', 'https://www.googleapis.com/auth/script.external_request',
-  'https://www.googleapis.com/auth/script.scriptapp'];
+  'https://www.googleapis.com/auth/script.scriptapp', 'https://www.googleapis.com/auth/script.send_mail'];
 const driveBackupProblems = (gs, manifestText) => {
   const p = [];
   const code = gs.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/[^\n]*/g, '$1'); // comments say what the code may not
@@ -204,7 +209,19 @@ const driveBackupProblems = (gs, manifestText) => {
   if (/setProperty\(\s*['"]BACKUP_KEY|setProperties\(/.test(code)) p.push('the script never writes the key');
   const keyUses = [...code.matchAll(/(\w+\s*:\s*)?cfg\.key\b/g)];
   if (keyUses.some((m) => !/^p_key\s*:\s*$/.test(m[1] ?? ''))) p.push('cfg.key may only appear as p_key in an RPC body');
-  if (/\b(Logger|console)\s*\.|\bprint\s*\(/.test(code)) p.push('nothing is logged (no Logger or console)');
+  // A log line is one plain literal (no ${}, no +): nothing it prints can be a code, an address, a key or a reply.
+  if (/\b(Logger|console)\s*\.|\bprint\s*\(/.test(code.replace(/console\.log\('[^'\\\n]*'\);/g, ''))) p.push('nothing is logged but fixed text (no Logger, no console with a value)');
+  // Spec O14: mail goes out only through MailApp, with exactly the fields mail_take returns; no GmailApp (reads mail).
+  if (/\bGmailApp\b/.test(code)) p.push('no GmailApp');
+  for (const [m] of code.matchAll(/MailApp\.sendEmail\([^)]*\)/g)) {
+    if (!/^MailApp\.sendEmail\(\{ to: (\w+)\.to, subject: \1\.subject, body: \1\.body, name: '[^'$]*' \}\)$/.test(m)) p.push(`a mail other than mail_take's fields: ${m}`);
+  }
+  // T-165: the web app hook reads no input and answers fixed text; there is no doGet.
+  if (/\bfunction doGet\b/.test(code)) p.push('no doGet');
+  const post = code.match(/function doPost\(([^)]*)\)[\s\S]*?(?=\nfunction |$)/);
+  if (post && post[1].trim()) p.push('doPost takes no request (it reads no input)');
+  if (/\bpostData\b|\.parameters?\b|\bqueryString\b|\bcontentLength\b|\barguments\b/.test(code)) p.push('the request is never read');
+  if (post && !/return ContentService\.createTextOutput\('[^'$]*'\)/.test(post[0])) p.push('doPost answers fixed text');
   // The one part of a reply an error may carry: errorCode_ keeps a bare database code such as forbidden, and drops anything else.
   const ecBody = code.match(/function errorCode_\(\w+\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
   const codeOnly = (ecBody.match(/\breturn\b/g) ?? []).length === 1
@@ -224,9 +241,14 @@ const driveBackupProblems = (gs, manifestText) => {
     if (!/method:\s*['"]post['"]/.test(opts)) p.push('every call is a POST');
     if (/[`'"]Bearer\s*\$\{\s*cfg\.key/.test(opts) || /apikey:\s*cfg\.key/.test(opts)) p.push('the backup key is never sent as a header');
   }
-  const rest = code.replace(/errorCode_\(res\.getContentText\(\)\)/g, '');
-  const ok = rest.search(/(getResponseCode\(\)|\bcode)\s*!==?\s*200\)\s*throw/), read = rest.search(/getContentText\(\)/);
-  if (read >= 0 && (ok < 0 || ok > read)) p.push('the reply body is read only after a 200 check');
+  // Per function: a reply body is read (beyond errorCode_) only after that function's non-200 path has thrown or returned.
+  for (const fn of code.split(/\n(?=function )/)) {
+    const rest = fn.replace(/errorCode_\(res\.getContentText\(\)\)/g, '');
+    const read = rest.search(/getContentText\(\)/);
+    if (read < 0) continue;
+    const gate = rest.match(/(?:getResponseCode\(\)|\bcode)\s*!==?\s*200\)\s*(?:throw\b|\{(?:[^{}]|\{[^{}]*\})*?\bthrow\b(?:[^{}]|\{[^{}]*\})*\})/);
+    if (!gate || gate.index > read) p.push(`the reply body is read only after a 200 check (${fn.match(/function (\w+)/)?.[1] ?? '?'})`);
+  }
   // The manifest: exactly the three scopes (no broader Drive scope), V8, and Drive as the only advanced service.
   let m;
   try { m = JSON.parse(manifestText); } catch { return [...p, `${MANIFEST} is not JSON`]; }
@@ -235,12 +257,14 @@ const driveBackupProblems = (gs, manifestText) => {
   const services = (m.dependencies?.enabledAdvancedServices ?? []).map((s) => s.serviceId);
   if (services.join() !== (services.length ? 'drive' : '')) p.push(`the only advanced service is drive (found: ${services.join(', ')})`);
   if (m.dependencies?.libraries?.length) p.push('no Apps Script libraries: their code would run with the key');
-  if (m.webapp || m.executionApi) p.push('no web app or API executable: the script is never callable from outside');
+  // The doPost hook needs a web app the database can reach (pg_net carries no Google sign-in), run as the owner; no API executable.
+  if (m.webapp && !(m.webapp.executeAs === 'USER_DEPLOYING' && m.webapp.access === 'ANYONE_ANONYMOUS' && Object.keys(m.webapp).length === 2)) p.push('a web app only as the owner, for the doPost hook');
+  if (m.executionApi) p.push('no API executable: its functions would be callable with the key\'s reach');
   if (m.runtimeVersion !== 'V8') p.push('runtimeVersion V8');
   return p;
 };
 
-test('CI-14 the Drive backup script and manifest: no secret, three scopes, no logging, the key only as p_key in a POST body', (t) => {
+test('CI-14 the Drive backup and code script and manifest: no secret, four scopes, fixed-text logs only, the key only as p_key in a POST body, a doPost that reads nothing', (t) => {
   if (!existsSync(join(ROOT, GS)) || !existsSync(join(ROOT, MANIFEST))) return t.todo(`pending: ${GS} and ${MANIFEST} not landed`);
   assert.deepEqual(driveBackupProblems(read(GS), read(MANIFEST)), []);
 });
@@ -299,12 +323,42 @@ function errorCode_(text) {
     'no scopes listed': [GOOD, man((m) => delete m.oauthScopes)],
     'another advanced service': [GOOD, man((m) => m.dependencies.enabledAdvancedServices.push({ userSymbol: 'Gmail', serviceId: 'gmail', version: 'v1' }))],
     'a library': [GOOD, man((m) => { m.dependencies.libraries = [{ userSymbol: 'L', libraryId: 'x', version: '1' }]; })],
-    'web app': [GOOD, man((m) => { m.webapp = { access: 'ANYONE_ANONYMOUS', executeAs: 'USER_DEPLOYING' }; })],
+    'web app run as the visitor': [GOOD, man((m) => { m.webapp = { access: 'ANYONE', executeAs: 'USER_ACCESSING' }; })],
+    'API executable': [GOOD, man((m) => { m.executionApi = { access: 'ANYONE' }; })],
+    'console with a value': [r('  return cfg;', '  console.log(`Codes: ${cfg.url}`);\n  return cfg;'), MAN],
+    'console with a concatenation': [r('  return cfg;', "  console.log('Codes: ' + cfg.url);\n  return cfg;"), MAN],
+    'GmailApp': [r('  return cfg;', "  GmailApp.getInboxThreads();\n  return cfg;"), MAN],
+    'mail with more than its fields': [r('  return cfg;', "  [].forEach((x) => MailApp.sendEmail({ to: x.to, subject: x.subject, body: x.body + cfg.key, name: 'A' }));\n  return cfg;"), MAN],
+    'mail to another address': [r('  return cfg;', "  [].forEach((x) => MailApp.sendEmail({ to: 'x@example.com', subject: x.subject, body: x.body, name: 'A' }));\n  return cfg;"), MAN],
+    'doGet': [GOOD + "function doGet() { return ContentService.createTextOutput('ok'); }\n", MAN],
+    'doPost reads the request': [GOOD + "function doPost(e) { backup(); return ContentService.createTextOutput('ok'); }\n", MAN],
+    'doPost reads postData': [GOOD + "function doPost() { const b = arguments[0].postData; return ContentService.createTextOutput('ok'); }\n", MAN],
+    'doPost echoes': [GOOD + "function doPost() { return ContentService.createTextOutput(String(Date.now())); }\n", MAN],
+    'body read before the check in a block': [r('  if (code !== 200)', '  const t2 = res.getContentText();\n  if (code !== 200)'), MAN],
   };
   for (const [what, [gs, mt]] of Object.entries(bad)) {
     assert.ok(gs !== GOOD || mt !== MAN, `mutation "${what}" did not apply`);
     assert.ok(driveBackupProblems(gs, mt).length > 0, what);
   }
+});
+
+// T-164/T-166 (Spec O14 hook): the page never knows the web app, and a flood of posts cannot spend mail_take's budget or UrlFetch.
+test('CI-14c the browser never names the Apps Script web app; only the database posts to it', () => {
+  const browser = [...walk(ROOT)].map((p) => relative(ROOT, p).replaceAll('\\', '/'))
+    .filter((rel) => /^(index\.html|_headers|js\/|css\/|functions\/)/.test(rel));
+  const hits = browser.filter((rel) => /script\.google(?:usercontent)?\.com/.test(read(rel)));
+  assert.deepEqual(hits, []);
+});
+
+test('CI-14d doPost is debounced before any fetch, so posts and the minute trigger together stay inside mail_take\'s 120 an hour (T-166)', (t) => {
+  const gs = existsSync(join(ROOT, GS)) ? read(GS) : '';
+  const post = gs.match(/function doPost\(\)[\s\S]*?(?=\nfunction |$)/)?.[0];
+  if (!post) return t.todo('no doPost');
+  if (!/CacheService|LockService/.test(post)) return t.todo('T-166 open: doPost pulls on every post; a 60 s CacheService guard before sendCodes() is proposed');
+  const guard = post.search(/CacheService|LockService/), pull = post.search(/sendCodes\(\)/);
+  assert.ok(guard >= 0 && guard < pull, 'the guard comes before the pull');
+  const secs = Number(post.match(/\.put\([^,]+,[^,]+,\s*(\d+)\s*\)/)?.[1]);
+  assert.ok(secs >= 60, `at most one pull a minute from posts (60 + the trigger's 60 = 120), found ${secs} s`);
 });
 
 // T-140: UrlFetch is limited to the Supabase host, so an edited script cannot send the key anywhere else (5eca431).
