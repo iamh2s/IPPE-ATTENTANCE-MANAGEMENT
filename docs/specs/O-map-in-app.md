@@ -28,6 +28,7 @@ The owner chose, on 28 Dec:
   - It is fetched once from https://registry.npmjs.org/leaflet/-/leaflet-1.9.4.tgz, and the tarball must match the published integrity `sha512-nxS1ynzJOmOlHp+iL3FyWqK89GtNL8U8rvlMOsQdTTssxZwCXh8N2NB3GDQOL+YR3XnWyZAxwQixURb+FA74PA==`.
   - `script-src` and `style-src` stay as they are, because 'self' covers it.
   - It loads only on the Zones and History screens, and never on the check-in screen.
+  - The deploy copies `vendor/`, and browsers cache `/vendor/*` for a year (`immutable`), because the folder name carries the version.
 - **O2. Map tiles come from OpenStreetMap.**
   - The CSP `img-src` adds `https://tile.openstreetmap.org` and nothing else.
   - The tile layer sends the origin as Referer (Leaflet `referrerPolicy: 'strict-origin-when-cross-origin'`), as the OSM tile policy asks. The page's own Referrer-Policy stays `no-referrer`.
@@ -91,9 +92,19 @@ The owner added this on 28 Dec: "for deleting make 2 step verification on email 
   - Each email is plain text, sent with the name "IPPE Attendance", subject "Your code to delete a zone". The body gives the zone's name and the code, says "It works for 10 minutes", and says "If you didn't ask for this, tell HR straight away". It has no link.
   - The script never logs a code or an address. An idle run makes one request.
   - The every-minute trigger and the nightly backup together stay inside the free daily limit for script triggers (90 minutes a day).
+  - **Fast path** (owner, 28 Dec: "make it as fast and secured"). The aim is for a code to arrive within seconds.
+    - Right after a code is queued, the database uses pg_net (turned on only where it's available) to POST an empty body to the script's web app URL. The request carries no code, no address and no key.
+    - The owner stores that URL with `private.set_mail_url(p_url)`. It is owner-only, and only `https://script.google.com/macros/s/…/exec` is accepted.
+    - The script's `doPost` reads no input and runs `sendCodes` once.
+    - The every-minute trigger stays as the backup.
+    - anon and authenticated can't execute anything in schema `net`.
 - **O15. Owner setup at release:**
   - Paste the new script and manifest (the manifest adds the `script.send_mail` scope).
   - Run `setup()` once and allow "Send email as you".
+  - For the fast path:
+    - Deploy the script as a web app: Execute as Me, access Anyone.
+    - Run `select private.set_mail_url('<web app URL>');` in the SQL Editor.
+    - Without this, codes still arrive within about 2 minutes.
   - Until this is done, no code arrives. The screen says "No email after 2 minutes? Ask again, or tell HR." Switching a zone off still works without a code.
 - **O16. Where codes and addresses never appear:** audit rows, logs, error text, and the Drive backup (the code and mail tables aren't backed up). Expired codes and untaken emails are erased by `night_close`.
 - **O17.** Other deletes keep their present rules. Deleting a holiday is HR-only and needs no code.
