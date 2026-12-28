@@ -26,7 +26,7 @@ class N {
   all() { return this.kids.flatMap((k) => (typeof k === 'string' ? [] : [k, ...k.all()])); }
 }
 
-test('LH-07 (Low) Edit on a zone clears the paste box, so text left there cannot be filled into the zone being edited', { todo: 'bug' }, async () => {
+test('LH-07 (Low) Edit on a zone clears the paste box, so text left there cannot be filled into the zone being edited', async () => {
   const page = new Proxy({}, { get: (o, k) => (o[k] ??= new N()) });
   globalThis.document = { activeElement: null, querySelector: (s) => page[s], createElement: (t) => new N(t) };
   const m = await import('../js/zones.js');

@@ -44,6 +44,7 @@ function edit(z) {
   $('#zone-radius').value = String(z.radius_m);
   $('#zone-active').checked = z.active;
   $('#zone-acc').textContent = '';
+  $('#zone-paste').value = ''; // text left from another zone must not fill this one
   $('#zone-name').focus();
 }
 
