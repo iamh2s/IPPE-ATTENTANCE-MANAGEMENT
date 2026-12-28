@@ -1,7 +1,7 @@
 // Security attack cases against supabase/schema.sql (security/ATTACKS.md). Uses the tester's harness read-only.
 // Cases the tester already covers in tests/db/*.test.js are not repeated here.
 // `todo` = a known open finding in security/REVIEW.md: it runs and reports, but does not fail CI until fixed.
-import { test, describe } from 'node:test';
+import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -424,6 +424,15 @@ describe('B: backup_reader retired (T-64, T-144)', { skip: SKIP }, () => {
 // Step B: zones and location check-in (THREAT_MODEL 5.18). A position is a claim by the device (fake GPS is a known limit);
 // everything else, above all the time, must come from the server, and no position may be kept anywhere.
 describe('Z: zones and location (step B)', { skip: SKIP }, () => {
+  // Check-in is closed for staff on Sundays and after 18:30 India time, so every Z test starts on a Wednesday at 10:00 India
+  // time and the clock runs on from there (PGlite reads Date.now; withClock still pins it inside its fn).
+  let realNow;
+  beforeEach(() => {
+    realNow = Date.now;
+    const offset = Date.parse('2026-12-16T04:30:00Z') - realNow();
+    Date.now = () => realNow() + offset;
+  });
+  afterEach(() => { Date.now = realNow; });
   const at = (p, accuracy = 10) => ({ p_lat: p.lat, p_lng: p.lng, p_accuracy: accuracy });
   const zonesNow = (db) => db.sql('select id, name, lat, lng, radius_m, scope, active, created_by from public.zones order by id');
 

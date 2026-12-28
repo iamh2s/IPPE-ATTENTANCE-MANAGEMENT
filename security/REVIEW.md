@@ -1230,4 +1230,9 @@ Tester's `holidays.test.js` covers the rest.
 - **5105226.** HR's overtime and holiday-work rows show the position through `positionBits`, so only from `mapsUrl`, with no new sink. The server sends the keys only to HR (T-146).
 - **d969c54** clears the paste box on Edit, and **a2f2c28** changes only layout (a `.block` span).
 - **77ccd39** (phone bar) only moves existing menu items between the bar and the More sheet. A hidden section stays hidden, the server still gates every section (RG-02), and there is no HTML sink or new link.
-- **Date sweep:** see the next entry, when it is done.
+- **Date sweep of security/ (faked clock: a preload that moves Date and PGlite's clock):**
+  - **Thu 31 Dec 2026, 19:00 India time:** Z-01, Z-04, Z-06 and Z-07 failed with `checkin_closed`, because staff check-in closes at 18:30.
+  - **Fri 1 Jan 2027, 09:00:** all passed.
+  - **Sun 3 Jan 2027, 09:00:** the same four tests and Z-05 failed with `sunday_closed`.
+
+  All five failures came only from the test's own clock; no app bug was found. The Z block now runs on a Wednesday at 10:00 India time, with the clock moving on from there. After the fix, all 121 pass at the real time and at all three dates. S-06 was fixed earlier, in 9123650.
