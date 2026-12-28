@@ -30,8 +30,16 @@ We use your information only for these purposes. We do not sell it, and we do no
 ### Who can see it
 - **You** can see your own attendance, times and requests.
 - **Your supervisor** can see the attendance and times of their own team.
-- **Only HR** can see the saved check-in positions. HR opens a position as a link in Google Maps. Supervisors and other staff cannot see anyone's position, not even their own.
-- **Service providers:** the data is stored with our hosting provider (Supabase) and backed up to the company's Google Drive. Opening a position link sends that point to Google Maps.
+- **Saved check-in positions:**
+  - **HR** can see everyone's.
+  - **Your supervisor** can see the positions of the people in their own team. A supervisor cannot see their own position or another team's.
+  - **Nobody else** can see a position, not even their own.
+
+  HR and supervisors see a position on a map inside the app, or open it as a link in Google Maps. The Google Maps links work as before.
+- **Service providers:**
+  - The data is stored with our hosting provider (Supabase) and backed up to the company's Google Drive.
+  - The maps inside the app load from OpenStreetMap. Its servers receive the area shown on the map and the viewer's IP address.
+  - Opening a Google Maps link sends that point to Google.
 
 ### How long it is kept
 - **Check-in positions are erased automatically 90 days after the day they were recorded.** Your check-in and check-out times stay.
@@ -39,6 +47,7 @@ We use your information only for these purposes. We do not sell it, and we do no
 - **Other attendance records** are kept for as long as the company needs them for payroll, legal and audit purposes.
 
 ### Keeping it safe
+- **Deleting a work zone needs a code.** When HR or a supervisor deletes a work zone, the app emails a 6-digit code to the email address of their own Google account. The email is sent from the company's Google account. The code works once and only for 10 minutes. It is never in the audit records or the backups, and the app erases it once it has been used or has expired.
 - You can sign in only with your own Google account.
 - Each person sees only what their role allows.
 - Every change to attendance is recorded.
