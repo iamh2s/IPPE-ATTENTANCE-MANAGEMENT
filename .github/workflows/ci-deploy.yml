@@ -71,7 +71,7 @@ jobs:
         if: steps.secrets.outputs.ready == 'true'
         run: |
           mkdir _site
-          cp -r index.html css js _site/
+          cp -r index.html css js vendor _site/
           if [ -f _headers ]; then cp _headers _site/; fi
       # Creates the project on the first run. "Already exists" on later runs is expected;
       # a real failure shows up in the deploy step below.
