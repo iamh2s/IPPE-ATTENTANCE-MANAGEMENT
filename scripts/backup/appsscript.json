@@ -8,7 +8,8 @@
   "oauthScopes": [
     "https://www.googleapis.com/auth/drive.file",
     "https://www.googleapis.com/auth/script.external_request",
-    "https://www.googleapis.com/auth/script.scriptapp"
+    "https://www.googleapis.com/auth/script.scriptapp",
+    "https://www.googleapis.com/auth/script.send_mail"
   ],
   "urlFetchWhitelist": ["https://vthxvazuzshcetnjihxy.supabase.co/"]
 }

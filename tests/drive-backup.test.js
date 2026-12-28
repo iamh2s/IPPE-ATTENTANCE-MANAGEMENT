@@ -67,12 +67,6 @@ function world({ props = { ...PROPS }, data = small(), manifest = {}, drive = []
     },
   };
 
-  const triggerBuilder = (fn) => {
-    const b = { fn, timeBased() { return b; }, everyDays(n) { b.days = n; return b; }, atHour(h) { b.hour = h; return b; }, inTimezone(tz) { b.tz = tz; return b; },
-      create() { const t = { handler: fn, days: b.days, hour: b.hour, tz: b.tz, getHandlerFunction() { return this.handler; } }; triggers.push(t); return t; } };
-    return b;
-  };
-
   const ctx = vm.createContext({
     Drive,
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
@@ -85,15 +79,51 @@ function world({ props = { ...PROPS }, data = small(), manifest = {}, drive = []
       newBlob: (text, mime) => ({ text, mime }),
       gzip: (blob) => ({ text: blob.text, gz: true }),
     },
-    ScriptApp: {
-      getProjectTriggers: () => triggers.slice(),
-      deleteTrigger: (t) => triggers.splice(triggers.indexOf(t), 1),
-      newTrigger: (fn) => triggerBuilder(fn),
-    },
+    ScriptApp: scriptApp(triggers),
   });
   vm.runInContext(SRC, ctx);
   return { ctx, props, items, triggers, dones, calls };
 }
+
+// ScriptApp fake: triggers are recorded as { handler, days, hour, tz, minutes }.
+function scriptApp(triggers) {
+  const builder = (fn) => {
+    const b = { fn, timeBased() { return b; }, everyDays(n) { b.days = n; return b; }, atHour(h) { b.hour = h; return b; }, inTimezone(tz) { b.tz = tz; return b; }, everyMinutes(n) { b.minutes = n; return b; },
+      create() { const t = { handler: fn, days: b.days, hour: b.hour, tz: b.tz, minutes: b.minutes, getHandlerFunction() { return this.handler; } }; triggers.push(t); return t; } };
+    return b;
+  };
+  return { getProjectTriggers: () => triggers.slice(), deleteTrigger: (t) => triggers.splice(triggers.indexOf(t), 1), newTrigger: (fn) => builder(fn) };
+}
+
+// Mail side: mail_take answers take(callIndex) with {code, text}, or throws for a network failure. MailApp records sends; quota is the daily quota; failTo is a recipient whose send throws.
+function mailWorld({ take = () => ({ code: 200, text: '[]' }), quota = 100, failTo = null, props = { ...PROPS } } = {}) {
+  const triggers = [];
+  const sent = [];
+  const logs = [];
+  const calls = [];
+  const ctx = vm.createContext({
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
+    UrlFetchApp: { fetch: (url, opts) => {
+      calls.push({ url, body: JSON.parse(opts.payload) });
+      const r = take(calls.length);
+      return { getResponseCode: () => r.code, getContentText: () => r.text ?? '' };
+    } },
+    MailApp: {
+      getRemainingDailyQuota: () => quota - sent.length,
+      sendEmail: (msg) => { if (msg.to === failTo) throw new Error('recipient refused'); sent.push(msg); },
+    },
+    console: { log: (s) => logs.push(s), warn: (s) => logs.push(s), error: (s) => logs.push(s) },
+    Utilities: { formatDate: () => DAY, newBlob: (text, mime) => ({ text, mime }), gzip: (blob) => blob },
+    ScriptApp: scriptApp(triggers),
+  });
+  vm.runInContext(SRC, ctx);
+  return { ctx, props, triggers, sent, logs, calls };
+}
+const QUEUED = [
+  { to: 'recipient-one', subject: 'Your code to delete a zone', body: 'Zone: North gate\nCode: 482913\nIt works for 10 minutes.\nIf you didn\'t ask for this, tell HR straight away.' },
+  { to: 'recipient-two', subject: 'Your code to delete a zone', body: 'Zone: South gate\nCode: 135790\nIt works for 10 minutes.\nIf you didn\'t ask for this, tell HR straight away.' },
+];
+const withRows = (rows) => () => ({ code: 200, text: JSON.stringify(rows) });
 
 const isFolder = (x) => x.mimeType === FOLDER_MIME;
 const dayFolders = (w) => w.items.filter((x) => isFolder(x) && /^ippe-attendance-\d{4}-\d{2}-\d{2}$/.test(x.name) && !x.trashed);
@@ -225,26 +255,127 @@ test('clean-up: trashes earlier unfinished days and earlier runs of today, keeps
   assert.equal(trashed('notes'), false, 'other files are left alone');
 });
 
-test('setup, run twice, still leaves exactly one daily trigger at 01:00 India time', () => {
-  const w = world();
+test('setup, run twice, leaves exactly one daily backup trigger and one every-minute sendCodes trigger', () => {
+  const w = mailWorld();
   w.ctx.setup();
   w.ctx.setup();
-  assert.equal(w.triggers.length, 1);
-  assert.deepEqual([w.triggers[0].handler, w.triggers[0].days, w.triggers[0].hour, w.triggers[0].tz], ['backup', 1, 1, 'Asia/Kolkata']);
+  assert.equal(w.triggers.length, 2);
+  assert.deepEqual(w.triggers.map((t) => [t.handler, t.days ?? null, t.hour ?? null, t.tz ?? null, t.minutes ?? null]), [
+    ['backup', 1, 1, 'Asia/Kolkata', null],
+    ['sendCodes', null, null, null, 1],
+  ]);
 });
 
-test('the manifest asks only for the three agreed scopes, plus the Drive advanced service', () => {
+test('setup removes older triggers of both kinds, and leaves other triggers alone', () => {
+  const w = mailWorld();
+  const old = (handler, extra) => ({ handler, ...extra, getHandlerFunction() { return this.handler; } });
+  w.triggers.push(old('backup', { hour: 5 }), old('sendCodes', { minutes: 5 }), old('other', {}));
+  w.ctx.setup();
+  assert.deepEqual(w.triggers.map((t) => t.handler).sort(), ['backup', 'other', 'sendCodes']);
+  assert.equal(w.triggers.find((t) => t.handler === 'backup').hour, 1);
+  assert.equal(w.triggers.find((t) => t.handler === 'sendCodes').minutes, 1);
+});
+
+test('the manifest asks only for the agreed scopes: the Drive, script and send-mail scopes, plus the Drive advanced service', () => {
   assert.equal(MANIFEST.timeZone, 'Asia/Kolkata');
   assert.deepEqual(MANIFEST.oauthScopes, [
     'https://www.googleapis.com/auth/drive.file',
     'https://www.googleapis.com/auth/script.external_request',
     'https://www.googleapis.com/auth/script.scriptapp',
+    'https://www.googleapis.com/auth/script.send_mail',
   ]);
   assert.deepEqual(MANIFEST.dependencies.enabledAdvancedServices, [{ userSymbol: 'Drive', serviceId: 'drive', version: 'v3' }]);
   // Only the project's own Supabase host may receive the backup key.
   assert.deepEqual(MANIFEST.urlFetchWhitelist, ['https://vthxvazuzshcetnjihxy.supabase.co/']);
 });
 
-test('the script never logs: no console or Logger calls that could print rows or keys', () => {
-  assert.doesNotMatch(SRC, /\bconsole\.|\bLogger\./);
+test('the script logs only fixed text: no console call takes a variable, so no code, address, row or key can be logged', () => {
+  assert.doesNotMatch(SRC, /\bLogger\./);
+  const calls = [...SRC.matchAll(/console\.\w+\(([^)]*)\)/g)].map((m) => m[1]);
+  assert.ok(calls.length > 0);
+  for (const arg of calls) assert.match(arg, /^'[^'${}+]*'$/, `console argument must be one fixed string: ${arg}`);
+});
+
+test('sendCodes sends one plain-text email per queued row, with the exact subject, body and sender name', () => {
+  const m = mailWorld({ take: withRows(QUEUED) });
+  m.ctx.sendCodes();
+  assert.equal(m.calls.length, 1, 'one request to mail_take');
+  assert.equal(m.calls[0].url, `${PROPS.SUPABASE_URL}/rest/v1/rpc/mail_take`);
+  assert.deepEqual(m.calls[0].body, { p_key: KEY });
+  // JSON copy: objects made inside the VM have another realm's prototype, which deepEqual compares.
+  assert.deepEqual(JSON.parse(JSON.stringify(m.sent)), QUEUED.map((r) => ({ to: r.to, subject: r.subject, body: r.body, name: 'IPPE Attendance' })));
+  assert.ok(m.sent.every((msg) => !('htmlBody' in msg)), 'plain text, no HTML');
+});
+
+test('an empty queue sends nothing, and the run makes only the one request', () => {
+  const m = mailWorld({ take: () => ({ code: 200, text: '[]' }) });
+  m.ctx.sendCodes();
+  assert.equal(m.calls.length, 1);
+  assert.equal(m.sent.length, 0);
+  assert.equal(m.logs.length, 0);
+});
+
+test('a network failure logs one short line and returns; the next run sends', () => {
+  const m = mailWorld({ take: (n) => { if (n === 1) throw new Error('Network unreachable'); return { code: 200, text: JSON.stringify(QUEUED) }; } });
+  assert.doesNotThrow(() => m.ctx.sendCodes());
+  assert.equal(m.logs.length, 1);
+  assert.equal(m.sent.length, 0);
+  m.ctx.sendCodes();
+  assert.equal(m.sent.length, 2, 'the next minute tries again and sends');
+});
+
+test('an HTTP 5xx logs one short line and returns', () => {
+  const m = mailWorld({ take: () => ({ code: 503, text: '{"message":"unavailable"}' }) });
+  assert.doesNotThrow(() => m.ctx.sendCodes());
+  assert.equal(m.logs.length, 1);
+  assert.equal(m.sent.length, 0);
+});
+
+test('forbidden from the database throws with the short code, so the owner gets the failure email', () => {
+  const m = mailWorld({ take: () => ({ code: 403, text: '{"message":"forbidden"}' }) });
+  assert.throws(() => m.ctx.sendCodes(), (e) => e.message === 'mail_take failed: HTTP 403 forbidden.');
+  assert.equal(m.sent.length, 0);
+});
+
+test('an unreadable reply throws a fixed message, so a JSON parse error cannot echo a code', () => {
+  const m = mailWorld({ take: () => ({ code: 200, text: 'not json 482913' }) });
+  assert.throws(() => m.ctx.sendCodes(), (e) => e.message === 'mail_take returned an unreadable reply.' && !e.message.includes('482913'));
+  assert.equal(m.sent.length, 0);
+});
+
+test('a missing Script Property throws before any request is made', () => {
+  const m = mailWorld({ props: { ...PROPS, BACKUP_KEY: undefined } });
+  assert.throws(() => m.ctx.sendCodes(), /Set these Script Properties first: BACKUP_KEY\./);
+  assert.equal(m.calls.length, 0);
+});
+
+test('the daily quota caps the sends; the rest are not sent and one short line says so', () => {
+  const m = mailWorld({ take: withRows(QUEUED), quota: 1 });
+  assert.doesNotThrow(() => m.ctx.sendCodes());
+  assert.equal(m.sent.length, 1);
+  assert.equal(m.logs.length, 1);
+});
+
+test('a refused send does not stop the others; the run then throws a message with no address', () => {
+  const m = mailWorld({ take: withRows(QUEUED), failTo: 'recipient-one' });
+  assert.throws(() => m.ctx.sendCodes(), (e) => e.message === 'Could not send 1 code email(s).');
+  assert.deepEqual(m.sent.map((x) => x.to), ['recipient-two']);
+});
+
+test('codes and addresses never reach the log or an error message, on any path', () => {
+  const paths = [
+    mailWorld({ take: () => { throw new Error(`Network failed for ${QUEUED[0].to} with ${QUEUED[0].body}`); } }),
+    mailWorld({ take: withRows(QUEUED), failTo: 'recipient-one' }),
+    mailWorld({ take: withRows(QUEUED), quota: 1 }),
+  ];
+  for (const m of paths) {
+    try { m.ctx.sendCodes(); } catch (e) { m.logs.push(e.message); }
+    const text = m.logs.join('\n');
+    for (const secret of ['482913', '135790', 'recipient-one', 'recipient-two', KEY]) assert.ok(!text.includes(secret), `${secret} must not be logged`);
+  }
+});
+
+test('sendCodes reads no clock, so no real date or time can change its result', () => {
+  const body = SRC.slice(SRC.indexOf('function sendCodes'), SRC.indexOf('\nfunction', SRC.indexOf('function sendCodes') + 10));
+  assert.doesNotMatch(body, /\bDate\b|formatDate|Date\.now/);
 });

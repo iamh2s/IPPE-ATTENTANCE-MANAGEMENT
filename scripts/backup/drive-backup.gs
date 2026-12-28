@@ -11,12 +11,44 @@ const PART = 50000;  // rows per file; a multiple of PAGE, so a part fills exact
 const KEEP_DAYS = 30;
 const KEEP_MONTHS = 365;
 
-// Run once by hand. Removes any earlier daily trigger first, so there is always exactly one, between 01:00 and 02:00 India time.
+// Run once by hand. Removes any earlier backup or code trigger first, so there is exactly one of each: the backup between 01:00 and 02:00 India time, and the code sender every minute.
 function setup() {
   ScriptApp.getProjectTriggers().forEach((t) => {
-    if (t.getHandlerFunction() === 'backup') ScriptApp.deleteTrigger(t);
+    if (['backup', 'sendCodes'].includes(t.getHandlerFunction())) ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('backup').timeBased().everyDays(1).atHour(1).inTimezone(TZ).create();
+  ScriptApp.newTrigger('sendCodes').timeBased().everyMinutes(1).create();
+}
+
+// Sends the delete-zone codes the database queued (O14). An idle run makes one request and sends nothing.
+// Logs only fixed text: a code, an address or a row is never printed, and a thrown message never carries one.
+function sendCodes() {
+  const cfg = config_();
+  let res;
+  try {
+    res = post_(cfg, 'mail_take', { p_key: cfg.key });
+  } catch (e) {
+    console.log('Codes: the database could not be reached; the next run tries again.');
+    return;
+  }
+  const code = res.getResponseCode();
+  if (code >= 500) { console.log('Codes: the database is unavailable; the next run tries again.'); return; }
+  if (code !== 200) throw new Error(`mail_take failed: HTTP ${code}${errorCode_(res.getContentText())}.`);
+  let rows;
+  try { rows = JSON.parse(res.getContentText()); } catch (e) { throw new Error('mail_take returned an unreadable reply.'); }
+  if (!Array.isArray(rows)) throw new Error('mail_take returned an unexpected reply.');
+  let quota = MailApp.getRemainingDailyQuota();
+  let unsent = 0;
+  let failed = 0;
+  rows.forEach((r) => {
+    if (quota < 1) { unsent++; return; }
+    try {
+      MailApp.sendEmail({ to: r.to, subject: r.subject, body: r.body, name: 'IPPE Attendance' });
+      quota--;
+    } catch (e) { failed++; }
+  });
+  if (unsent) console.log('Codes: the daily email quota ran out; some codes were not sent.');
+  if (failed) throw new Error(`Could not send ${failed} code email(s).`);
 }
 
 function backup() {
@@ -135,14 +167,18 @@ function config_() {
   return cfg;
 }
 
-function rpc_(cfg, fn, body) {
-  const res = UrlFetchApp.fetch(`${cfg.url}/rest/v1/rpc/${fn}`, {
+function post_(cfg, fn, body) {
+  return UrlFetchApp.fetch(`${cfg.url}/rest/v1/rpc/${fn}`, {
     method: 'post',
     contentType: 'application/json',
     muteHttpExceptions: true,
     headers: { apikey: cfg.pub, Authorization: `Bearer ${cfg.pub}` },
     payload: JSON.stringify(body),
   });
+}
+
+function rpc_(cfg, fn, body) {
+  const res = post_(cfg, fn, body);
   const code = res.getResponseCode();
   if (code !== 200) throw new Error(`${fn} failed: HTTP ${code}${errorCode_(res.getContentText())}.`);
   return JSON.parse(res.getContentText());
