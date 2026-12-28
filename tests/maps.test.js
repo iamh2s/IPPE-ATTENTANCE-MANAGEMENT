@@ -4,7 +4,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { register } from 'node:module';
-import { parseMapsText, mapsUrl, accuracyText } from '../js/geo.js';
+import { parseMapsText, mapsUrl, accuracyText, MAX_PASTE } from '../js/geo.js';
 
 register(
   'data:text/javascript,' +
@@ -81,6 +81,39 @@ test('MP-07 a pasted link is never fetched or opened', () => {
     globalThis.open = real.open;
   }
   assert.equal(touched, 0);
+});
+
+// ---------- T-150: a long paste is answered at once ----------
+const took = (text) => {
+  const t0 = performance.now();
+  const r = parseMapsText(text);
+  return [performance.now() - t0, r];
+};
+
+test('MP-13 text over the cap is refused at once, whatever it holds, and the message still says what to do', () => {
+  assert.ok(MAX_PASTE > 2000, 'above the longest Google Maps place link (about 2,000 characters)');
+  for (const text of ['1' + ' '.repeat(30000) + 'x', '12.9716, 77.5946'.padEnd(MAX_PASTE + 1, ' '), 'https://www.google.com/maps/@12.9716,77.5946,15z/' + 'a'.repeat(MAX_PASTE)]) {
+    const [ms, r] = took(text);
+    assert.ok(ms < 100, `took ${ms} ms`);
+    assert.equal(r.lat, undefined);
+    assert.match(r.problem, /too long.*right-click/i);
+  }
+});
+
+test('MP-14 under the cap, a run of spaces cannot make the numbers pattern slow (no backtracking)', () => {
+  for (const text of ['1' + ' '.repeat(MAX_PASTE - 2) + 'x', ' '.repeat(MAX_PASTE), '1' + ' ,'.repeat(MAX_PASTE / 2 - 1), '1 ' + ' '.repeat(MAX_PASTE - 4) + '2x']) {
+    const [ms, r] = took(text);
+    assert.ok(ms < 100, `took ${ms} ms`);
+    assert.equal(r.lat, undefined);
+  }
+});
+
+test('MP-15 a real, long place link (over 2,000 characters) is still read, and the paste box allows the same length', () => {
+  const link = 'https://www.google.com/maps/place/Head+office/@12.9716,77.5946,17z/data=' + '!3m1!4b1!4m6!3m5!1s0x3bae1670c9b44e6d:0xf8dfc3e8517e4fe0!8m2'.repeat(35) + '!3d12.9720!4d77.5950';
+  assert.ok(link.length > 2000 && link.length <= MAX_PASTE, String(link.length));
+  ok(link, 12.972, 77.595);
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, new RegExp(`<input id="zone-paste" type="text" maxlength="${MAX_PASTE}`));
 });
 
 // ---------- N3: the address ----------
@@ -211,7 +244,7 @@ test('ZM-04 text that cannot be read changes nothing, says why in the alert, and
 
 test('ZM-05 the paste box and its button are labelled and described in the page, and the zone form turns off autofill history for the paste', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.match(html, /<label class="field"><span>Paste from Google Maps<\/span><input id="zone-paste" type="text" autocomplete="off" aria-describedby="zone-paste-help"><\/label>/);
+  assert.match(html, /<label class="field"><span>Paste from Google Maps<\/span><input id="zone-paste" type="text" maxlength="4000" autocomplete="off" aria-describedby="zone-paste-help"><\/label>/);
   assert.match(html, /<p id="zone-paste-help" class="note">[^<]*right-click[^<]*<\/p>/i);
   assert.match(html, /<button id="zone-paste-go" type="button" class="btn">Fill latitude and longitude<\/button>/);
 });

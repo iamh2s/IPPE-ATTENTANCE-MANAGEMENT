@@ -528,7 +528,7 @@
         <label class="field"><span>Longitude</span><input id="zone-lng" type="number" required min="-180" max="180" step="any" inputmode="decimal"></label>
         <label class="field"><span>Radius in metres (100 to 2000)</span><input id="zone-radius" type="number" required min="100" max="2000" step="1" value="150" inputmode="numeric"></label>
       </div>
-      <label class="field"><span>Paste from Google Maps</span><input id="zone-paste" type="text" autocomplete="off" aria-describedby="zone-paste-help"></label>
+      <label class="field"><span>Paste from Google Maps</span><input id="zone-paste" type="text" maxlength="4000" autocomplete="off" aria-describedby="zone-paste-help"></label>
       <p id="zone-paste-help" class="note">In Google Maps, right-click the place and click the numbers at the top of the menu to copy them. Paste them here, or paste a full Google Maps link.</p>
       <p><button id="zone-paste-go" type="button" class="btn">Fill latitude and longitude</button></p>
       <p><button id="zone-here" type="button" class="btn">Use my current location</button></p>

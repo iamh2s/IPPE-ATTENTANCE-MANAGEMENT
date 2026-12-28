@@ -44,9 +44,10 @@ export const here = () =>
   });
 
 // ---- Google Maps links (Spec N). Links only: no API key, no script, and pasted text is read as text, never fetched or opened. ----
+export const MAX_PASTE = 4000; // Google Maps place links run to about 2,000 characters; anything longer is not one
 const NUM = '-?\\d+(?:\\.\\d+)?';
 const HOW = 'In Google Maps, right-click the place, click the numbers at the top of the menu to copy them, then paste them here.';
-const PLAIN = new RegExp(`^(${NUM})\\s*(?:,\\s*|\\s+)(${NUM})$`); // "12.97160, 77.59460", as Google Maps copies it
+const PLAIN = new RegExp(`^(${NUM})(?:\\s*,\\s*|\\s+)(${NUM})$`); // one separator pattern: spaces never match twice, so there is no backtracking // "12.97160, 77.59460", as Google Maps copies it
 const PIN = new RegExp(`!3d(${NUM})!4d(${NUM})`); // the place's own pin
 const QUERY = new RegExp(`[?&](?:q|query|ll)=(${NUM}),\\s*(${NUM})(?![\\d.])`);
 const CENTRE = new RegExp(`@(${NUM}),(${NUM})(?![\\d.])`); // where the map is centred: the last resort
@@ -65,7 +66,9 @@ function mapsPage(text) {
 
 /** Pasted text to { lat, lng }, or { problem } saying what to do. Reads the pin, then q= / query= / ll=, then the map centre. */
 export function parseMapsText(text) {
-  const t = String(text ?? '').trim();
+  const raw = String(text ?? '');
+  if (raw.length > MAX_PASTE) return { problem: `That text is too long to be a Google Maps link. ${HOW}` }; // checked before any pattern runs
+  const t = raw.trim();
   if (/maps\.app\.goo\.gl|goo\.gl\/maps/i.test(t)) return { problem: `Short Google Maps links cannot be read. ${HOW}` };
   let found = t.match(PLAIN);
   if (!found) {
