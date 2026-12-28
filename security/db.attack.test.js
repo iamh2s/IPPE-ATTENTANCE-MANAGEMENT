@@ -1431,3 +1431,160 @@ describe('O: Spec O (zone delete codes, mail_take, supervisors\' positions)', { 
     }
   });
 });
+
+// ---------- OH: the fast path for codes (Spec O14: pg_net posts to the Apps Script web app; THREAT_MODEL T-164 to T-168) ----------
+// PGlite has no pg_net, so a stub `net` schema stands in for it: same http_post signature, and Supabase's grants (anon and
+// authenticated may use the schema; PUBLIC may execute its functions, which is Postgres's default for any new function).
+describe('OH: Spec O fast path (pg_net hook, set_mail_url)', { skip: SKIP }, () => {
+  const T0 = '2026-12-16T04:30:00Z';
+  const ID = 'AKfycbzQ7v2LmN8xR4tY6uI0oP3aS5dF7gH9jK1lZ2xC4vB6nM8qW0eR';  // made up, the real ID's shape
+  const URL_OK = `https://script.google.com/macros/s/${ID}/exec`;
+  const STUB_NET = `
+    create schema if not exists net;
+    create table if not exists net.calls (n serial, args jsonb);
+    create table if not exists net.http_request_queue (id bigserial, url text, body bytea, headers jsonb);
+    create table if not exists net._http_response (id bigint, status_code int, content text);
+    create or replace function net.http_post(url text, body jsonb default '{}'::jsonb, params jsonb default '{}'::jsonb,
+      headers jsonb default '{"Content-Type": "application/json"}'::jsonb, timeout_milliseconds int default 5000)
+    returns bigint language plpgsql security definer as $$
+    begin
+      insert into net.calls (args) values (jsonb_build_object('url', url, 'body', body, 'params', params, 'headers', headers));
+      return 1;
+    end $$;
+    create or replace function net.http_get(url text, params jsonb default '{}'::jsonb, headers jsonb default '{}'::jsonb,
+      timeout_milliseconds int default 5000) returns bigint language sql as 'select 1::bigint';
+    grant usage on schema net to anon, authenticated;
+    grant all on all tables in schema net to anon, authenticated;
+    grant execute on all functions in schema net to public, anon, authenticated;`;
+  const landed = async (t, db) => (await db.sql(`select 1 from pg_proc where proname = 'set_mail_url'`)).length > 0
+    || (t.todo('pending Spec O14 fast path: private.set_mail_url does not exist yet'), false);
+  const setMailUrl = (db, url) => db.sql('select private.set_mail_url($1)', [url]);
+  // Every row of every private table, as text: where the stored URL (or a leak) would be.
+  const privateText = async (db) => {
+    const tabs = await db.sql(`select c.relname as t from pg_class c where c.relnamespace = 'private'::regnamespace and c.relkind = 'r'`);
+    const out = {};
+    for (const { t } of tabs) out[t] = (await db.sql(`select coalesce(string_agg(to_jsonb(x)::text, ' '), '') as s from private.${t} x`))[0].s;
+    return out;
+  };
+  const setup = async (t, withNet = true) => {
+    const w = await world(t);
+    if (!(await landed(t, w.db))) return null;
+    if (withNet) await w.db.exec(STUB_NET);
+    w.key = (await w.db.sql('select private.new_backup_key() as k'))[0].k;
+    return w;
+  };
+  const calls = async (db) => (await db.sql('select args from net.calls order by n')).map((r) => r.args);
+
+  test('OH-01 set_mail_url and the table holding the URL: owner only, never reachable by anon or authenticated, never backed up', async (t) => {
+    const w = await setup(t, false);
+    if (!w) return;
+    for (const role of ['anon', 'authenticated']) {
+      const fns = await w.db.sql(`select p.oid::regprocedure::text as f from pg_proc p
+        where p.proname in ('set_mail_url') and has_function_privilege($1, p.oid, 'execute')`, [role]);
+      assert.deepEqual(fns, [], `${role} may run set_mail_url`);
+    }
+    await setMailUrl(w.db, URL_OK);
+    const holding = Object.entries(await privateText(w.db)).filter(([, s]) => s.includes(ID)).map(([k]) => k);
+    assert.equal(holding.length, 1, `the URL is stored once, in a private table: ${holding}`);
+    for (const role of ['anon', 'authenticated']) {
+      const privs = await w.db.sql(`select privilege_type as p from information_schema.role_table_grants
+        where table_schema = 'private' and table_name = $1 and grantee in ($2, 'PUBLIC')`, [holding[0], role]);
+      assert.deepEqual(privs, [], `${role} has privileges on private.${holding[0]}`);
+      assert.equal((await w.db.sql(`select has_table_privilege($1, 'private.${holding[0]}', 'select') as s`, [role]))[0].s, false);
+    }
+    const tables = (await w.db.sql('select private.backup_tables() as t'))[0].t;
+    assert.ok(!JSON.stringify(tables).includes(holding[0]), `${holding[0]} is in backup_tables()`);
+    // Nothing a caller can read gives it back: no public table, no reply of the RPCs that touch it.
+    const pub = await w.db.sql(`select c.relname as t from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'`);
+    for (const { t: tab } of pub) {
+      const s = (await w.db.sql(`select coalesce(string_agg(to_jsonb(x)::text, ' '), '') as s from public.${tab} x`))[0].s;
+      assert.ok(!s.includes(ID), `public.${tab} holds the web app URL`);
+    }
+    const page = await w.db.rpc('anon', 'backup_page', { p_key: w.key, p_table: null, p_after: null, p_limit: 1 });
+    assert.ok(!JSON.stringify(page).includes(ID), 'the backup manifest names the URL');
+  });
+
+  test('OH-02 SSRF: set_mail_url takes only https://script.google.com/macros/s/<20-200 of A-Za-z0-9_->/exec and keeps the old URL otherwise', async (t) => {
+    const w = await setup(t, false);
+    if (!w) return;
+    await setMailUrl(w.db, URL_OK);
+    const id19 = ID.slice(0, 19), id201 = ID.repeat(5).slice(0, 201);
+    const bad = [
+      '', `http://script.google.com/macros/s/${ID}/exec`, `https://script.google.com.evil.example/macros/s/${ID}/exec`,
+      `https://evil.example/script.google.com/macros/s/${ID}/exec`, `https://script.google.com@evil.example/macros/s/${ID}/exec`,
+      `https://user@script.google.com/macros/s/${ID}/exec`, `https://script.google.com:8443/macros/s/${ID}/exec`,
+      `${URL_OK}?x=1`, `${URL_OK}#f`, `${URL_OK}/`, `${URL_OK}\n`, ` ${URL_OK}`, `${URL_OK} `, `https://script.google.com/macros/s/${ID}/dev`,
+      `https://script.google.com/macros/s/${id19}/exec`, `https://script.google.com/macros/s/${id201}/exec`,
+      `https://script.google.com/macros/s/${ID}%2F..%2Fx/exec`, `https://script.google.com/macros/s/../${ID}/exec`,
+      `https://script.google.com/macros/s/${ID}/exec\nhttps://evil.example/`, `https://script.googleusercontent.com/macros/s/${ID}/exec`,
+      `https://script.google.com/a/macros/example.com/s/${ID}/exec`, `https://\u0455cript.google.com/macros/s/${ID}/exec`,
+      `https://script.google.com/macros/s/${ID.slice(0, 30)}.${ID.slice(31)}/exec`, `file:///etc/passwd`, `https://127.0.0.1/macros/s/${ID}/exec`,
+    ];
+    for (const u of bad) {
+      await assert.rejects(setMailUrl(w.db, u), (e) => typeof e.message === 'string', `accepted ${JSON.stringify(u)}`);
+    }
+    const still = Object.values(await privateText(w.db)).join(' ');
+    assert.ok(still.includes(URL_OK.replaceAll('/', '\\/')) || still.includes(URL_OK), 'a refused URL leaves the stored one');
+    for (const u of [`https://script.google.com/macros/s/${ID.slice(0, 20)}/exec`, `https://script.google.com/macros/s/${'a_-9'.repeat(50)}/exec`]) await setMailUrl(w.db, u);
+    await setMailUrl(w.db, null);  // null removes it: codes then wait for the minute trigger
+    assert.ok(!Object.values(await privateText(w.db)).join(' ').includes('script.google.com'), 'null leaves no URL behind');
+    // From the app (a signed-in caller who somehow reached it): refused, even if it could execute the function.
+    await assert.rejects(w.db.query(w.hr, 'select private.set_mail_url($1)', [URL_OK]), /forbidden|permission denied/);
+  });
+
+  test('OH-03 the hook posts only to the stored URL, with no code, address or key, once per code; no URL, no post; the code still queues', async (t) => {
+    const w = await setup(t);
+    if (!w) return;
+    // As on live once schema.sql has run: nobody but the owner may execute in net, and the hook (SECURITY DEFINER) still posts.
+    await w.db.sql('revoke all on all functions in schema net from public, anon, authenticated');
+    const z = await w.db.addZone({ by: w.hr, name: 'Alpha' });
+    await w.db.withClock(T0, () => w.db.rpc(w.hr, 'zone_delete_start', { p_id: z.id }));
+    assert.deepEqual(await calls(w.db), [], 'no URL set: no post');
+    await setMailUrl(w.db, URL_OK);
+    await w.db.withClock(T0, () => w.db.rpc(w.hr, 'zone_delete_start', { p_id: z.id }));
+    const got = await calls(w.db);
+    assert.equal(got.length, 1, `one post per code: ${JSON.stringify(got)}`);
+    assert.equal(got[0].url, URL_OK);
+    assert.ok(got[0].body == null || JSON.stringify(got[0].body) === '{}', `an empty body: ${JSON.stringify(got[0].body)}`);
+    assert.ok(got[0].params == null || JSON.stringify(got[0].params) === '{}', `no query parameters: ${JSON.stringify(got[0].params)}`);
+    const mails = await w.db.withClock(T0, () => w.db.rpc('anon', 'mail_take', { p_key: w.key }));
+    assert.equal(mails.length, 1, 'the code is still queued for mail_take');
+    const code = mails[0].body.match(/(?<!\d)(\d{6})(?!\d)/)[1];
+    const sent = JSON.stringify(got);
+    for (const [what, s] of [['code', code], ['address', w.hr.profile.email], ['key', w.key], ['zone name', 'Alpha'], ['p_key', 'p_key']]) {
+      assert.ok(!sent.includes(s), `the request carries the ${what}`);
+    }
+    // Only the code path posts: no function but zone_delete_start (and a private helper it calls) names http_post.
+    const naming = (await w.db.sql(`select n.nspname || '.' || p.proname as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname in ('public', 'private') and p.prosrc ~ 'http_(post|get|delete)'`)).map((r) => r.f);
+    assert.ok(naming.includes('public.zone_delete_start') || naming.some((f) => f.startsWith('private.')), `who posts: ${naming}`);
+    assert.deepEqual(naming.filter((f) => f.startsWith('public.') && f !== 'public.zone_delete_start'), [], 'another RPC can post');
+    for (const role of ['anon', 'authenticated']) {
+      const exec = await w.db.sql(`select p.oid::regprocedure::text as f from pg_proc p where p.pronamespace = 'private'::regnamespace
+        and p.prosrc ~ 'http_(post|get|delete)' and has_function_privilege($1, p.oid, 'execute')`, [role]);
+      assert.deepEqual(exec, [], `${role} may run the hook helper directly`);
+    }
+  });
+
+  // The PUBLIC-grant trap: revoking from anon and authenticated leaves PUBLIC's execute, which every role inherits. A database
+  // where net exists before schema.sql runs (live: pg_net turned on, then schema.sql pasted) must end with none of it reachable.
+  test('OH-04 nothing in schema net is reachable by anon or authenticated, even with Supabase\'s grants made before schema.sql', async (t) => {
+    const probe = await world(t);
+    if (!(await landed(t, probe.db))) return;
+    const { PGlite } = await import('@electric-sql/pglite');
+    const pg = await PGlite.create();
+    t.after(() => pg.close());
+    await pg.exec(readFileSync(new URL('../tests/db/supabase-shim.sql', import.meta.url), 'utf8'));
+    await pg.exec(STUB_NET);
+    await pg.exec(readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8'));
+    for (const role of ['anon', 'authenticated']) {
+      const fns = (await pg.query(`select p.oid::regprocedure::text as f from pg_proc p
+        where p.pronamespace = 'net'::regnamespace and has_function_privilege($1, p.oid, 'execute')`, [role])).rows.map((r) => r.f);
+      assert.deepEqual(fns, [], `${role} may execute in net (PUBLIC's default grant?)`);
+      const tabs = (await pg.query(`select c.relname as t from pg_class c where c.relnamespace = 'net'::regnamespace and c.relkind = 'r'
+        and (has_table_privilege($1, c.oid, 'select') or has_table_privilege($1, c.oid, 'insert') or has_table_privilege($1, c.oid, 'update')
+          or has_table_privilege($1, c.oid, 'delete'))`, [role])).rows.map((r) => r.t);
+      assert.deepEqual(tabs, [], `${role} may read or write net tables (the queue holds the URL, responses the script's reply)`);
+    }
+  });
+});

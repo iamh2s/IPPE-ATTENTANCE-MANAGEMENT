@@ -1236,3 +1236,63 @@ Tester's `holidays.test.js` covers the rest.
   - **Sun 3 Jan 2027, 09:00:** the same four tests and Z-05 failed with `sunday_closed`.
 
   All five failures came only from the test's own clock; no app bug was found. The Z block now runs on a Wednesday at 10:00 India time, with the clock moving on from there. After the fix, all 121 pass at the real time and at all three dates. S-06 was fixed earlier, in 9123650.
+
+## Order S-17 (2026-12-28): Spec O, map in the app, supervisors' positions, zone delete by emailed code, pg_net fast path
+
+**Verdict: clear to ship. No High or Medium finding.**
+- **One Low stays open:** T-160, the per-person daily cap.
+- **Two live checks for the owner:** T-168, and the web app URL kept private (T-164).
+- **The pg_net hook** was reviewed in the working copy, then landed as 5b37eb2. O, OH, NP and A-01 were run again on that commit: 20 pass, 1 todo (O-05).
+
+### Backend: 57f9606 (spec), 4ebbfdc (contract), d5dc108 (O7), a4ea000 (zone delete), 5b37eb2 (pg_net hook): no finding
+- **O7.** `position_json` gives positions to HR, or to the subject's current supervisor when that is not the viewer. Every reader goes through it (O-09, O-10, NP-01, NP-05).
+  - **Info:** when someone changes team, the new supervisor sees that person's last 90 days of positions (T-157).
+- **Zone delete.** `zone_delete_finish` checks in this order: role, write budget, the edit rule, the format (no try used), then the live code for this person and this zone.
+  - A wrong code is **returned**, so the try is saved (T-161, the contract change in 4ebbfdc). The 5th wrong try ends the code.
+  - The right code ends it and soft-deletes the zone. The audit row has neither the code nor the address.
+  - The code comes from `gen_random_uuid()` bytes, kept as a salted sha256.
+  - `<>` on the hash is not constant-time. That doesn't matter here: tries are capped, and network jitter dwarfs the timing.
+  - `night_close` erases codes after an hour, and the outbox and day counters once they expire.
+- **mail_take.** The key is checked first, and it has its own budget of 120 an hour. In one statement it deletes everything queued and returns only the live rows, with `to`, `subject` and `body` (O-06, O-07).
+- **The hook (5b37eb2).**
+  - `private.mail_url_ok` is anchored, and the table's CHECK enforces it too.
+  - `set_mail_url` refuses any signed-in caller. `null` clears the URL.
+  - The post carries `{}`, sends only after commit, and its errors are swallowed, so the minute trigger is the fallback.
+  - The grants block revokes `net` from PUBLIC, anon and authenticated, and stops if `postgres` itself would lose `http_post`.
+  - OH-01 to OH-04 pass. They catch 8 faults planted in the real code: a loose anchor, `.*` in the pattern, a select grant on `mail_hook`, an execute grant on `set_mail_url`, the address in the body, the code in the URL, a revoke without PUBLIC, and no table revoke.
+- **Low, open: T-160.** There is no per-person daily cap. One person (or a stolen session) can use the app's 80 emails a day in 16 hours. O-05 stays todo; I propose 10 a day per person.
+
+### Frontend: 5e5f2d6, 7bae2e3, 1143522, 3e68a09, 017939f, 5f1af83: clear
+- **CSP.** The only addition is `https://tile.openstreetmap.org`, in `img-src` (OM-01). The tiles send only the origin as referrer; the page keeps `no-referrer`.
+- **Leaflet.**
+  - It is vendored, never in `index.html`, and loaded only by `map-loader.js` from 'self'.
+  - **Origin checked:** `leaflet.js` and `leaflet.css` hash to the SRI values Leaflet publishes for 1.9.4 (`sha256-20nQ…ZBo=` and `sha256-p4Nx…BMY=`). OM-02 now pins both, so the pin does not rest on our copy.
+  - The PNGs and LICENSE are inert under the CSP; VL-01 pins them.
+- **XSS.** Names reach Leaflet only as `el('span', {}, name)` nodes. The marker `title` is an attribute, and the attribution is a fixed literal (OM-03).
+- **Delete screens.**
+  - The code box is `inputmode=numeric`, `maxlength=6`, `autocomplete=one-time-code`.
+  - The code is never stored or logged, and junk is refused before any call.
+  - `tries_left` is shown from the server's reply. A deletion counts only on `{id, deleted_at}` (5f1af83).
+
+### Devops: 6a6652d, cb06ae3, 94f4f5a, 3df3c0a, f9fd7ca: clear
+- **The deploy** adds `vendor/` only (CI-02b), and `/vendor/*` is cached for a year. That is safe because the folder name carries the version.
+- **The script.**
+  - Four scopes, the new one `script.send_mail` (MailApp: send only, no reading).
+  - Log lines are plain literals. MailApp gets exactly `mail_take`'s fields.
+  - `doPost` takes no request and answers `ok`, and there is no `doGet` (CI-14).
+  - **T-166 decision:** keeping the URL private was not enough on its own. f9fd7ca adds a 60-second CacheService guard before any fetch, so posts and the trigger together stay within the 120-an-hour budget, and a flood spends no UrlFetch (CI-14d).
+- **README** (3df3c0a): deploy as Me / Anyone, and tells the owner not to share the URL. The URL is never committed (CI-01) and never named by the browser (CI-14c).
+
+### Tester: dbca6de, e3af297, 81b4d1a: clear
+- These change tests only. The e2e test drives the real `sendCodes()` with a fake MailApp, and the backup round trip keeps `deleted_at` and `deleted_by`.
+- Neither puts a real URL, key or address in the repo (CI-01 passes).
+
+### Tests added (2e02e34 and this order)
+- **O-01 to O-11:** codes, tries, caps, mail_take, privacy, O7. They caught 18 of 19 faults planted in a stand-in, and the one miss is now its own case.
+- **OH-01 to OH-04:** the hook, the SSRF pattern, and `net`'s grants against Supabase-style grants made *before* schema.sql.
+- **Updated:** NP-01, NP-05 and A-01 follow O7 and `mail_take`. CI-02b and CI-14 cover the new script. OM-02 is pinned.
+
+### For the owner at release (THREAT_MODEL 6)
+- After pasting `schema.sql`, look for `WARNING: net: … can still reach schema net`. On live, `net` belongs to Supabase's admin role, so a revoke run as `postgres` may not take back that role's grants.
+- Settings → API → Exposed schemas must list neither `net` nor `extensions`.
+- Keep the web app URL out of chats and documents.

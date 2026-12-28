@@ -466,8 +466,14 @@ test('OM-01 CSP: Spec O adds exactly one host, the OSM tiles, in img-src only; t
   assert.doesNotMatch(policies['index.html meta'][0], /openstreetmap\.org(?!\s|;|$)|\*\.tile|a\.tile|\{s\}/, 'one exact host, no subdomain wildcard');
 });
 
-// The pins are taken at review from the registry tarball, which must match Spec O's published sha512 integrity.
-const LEAFLET_PINS = null; // { 'leaflet.js': 'sha256-…', … } once 1.9.4 is vendored and checked against the tarball
+// The two files that run or style the page are pinned to the SRI hashes Leaflet itself publishes for 1.9.4 on its download
+// page (the unpkg snippet), so the pin does not rest on our own copy. The published CSS has CRLF line ends, the JS has LF; each
+// is hashed in that form, whatever line ends a checkout gives (.gitattributes stores LF). The PNGs and LICENSE are inert under
+// the CSP and pinned by tests/vendor-leaflet.test.js. Checked at review on 2026-12-28 (REVIEW.md, Spec O).
+const LEAFLET_PINS = {
+  'leaflet.js': ['\n', 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo='],
+  'leaflet.css': ['\r\n', 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY='],
+};
 test('OM-02 Leaflet comes only from vendor/leaflet-1.9.4, file for file as pinned, and never from a CDN or the first page load', async (t) => {
   for (const f of ['index.html', '_headers', ...JS.map((j) => j.name)].filter((f) => existsSync(join(ROOT, f)))) {
     assert.doesNotMatch(read(f), /(?:unpkg\.com|cdnjs\.cloudflare\.com|jsdelivr\.net[^\s'"]*leaflet|leafletjs\.com)/i, `${f}: no Leaflet from a CDN`);
@@ -479,9 +485,10 @@ test('OM-02 Leaflet comes only from vendor/leaflet-1.9.4, file for file as pinne
   const files = walk(LEAFLET_DIR).map((f) => f.slice(LEAFLET_DIR.length + 1)).sort();
   assert.deepEqual(files.filter((f) => !/^images\/[\w-]+\.png$/.test(f)), ['LICENSE', 'leaflet.css', 'leaflet.js'], 'only the library, its CSS, its icons and its licence');
   assert.match(readFileSync(join(ROOT, LEAFLET_DIR, 'leaflet.js'), 'utf8').slice(0, 300), /Leaflet 1\.9\.4/);
-  if (!LEAFLET_PINS) return t.todo('pin the vendored files\' hashes at review');
-  const got = Object.fromEntries(files.map((f) => [f, `sha256-${createHash('sha256').update(readFileSync(join(ROOT, LEAFLET_DIR, f))).digest('base64')}`]));
-  assert.deepEqual(got, LEAFLET_PINS);
+  for (const [f, [eol, pin]] of Object.entries(LEAFLET_PINS)) {
+    const text = readFileSync(join(ROOT, LEAFLET_DIR, f), 'latin1').replace(/\r?\n/g, eol);
+    assert.equal(`sha256-${createHash('sha256').update(Buffer.from(text, 'latin1')).digest('base64')}`, pin, `${f} is Leaflet 1.9.4 as published`);
+  }
 });
 
 test('OM-03 no name reaches Leaflet as HTML; tiles come only from the OSM host with the origin as referrer', (t) => {
