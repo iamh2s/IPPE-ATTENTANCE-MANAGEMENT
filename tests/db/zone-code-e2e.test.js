@@ -10,7 +10,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, workerData, parentPort, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
-import { world, rejectsWith, SKIP } from './harness.js';
+import { world, rejectsWith, SKIP, SCHEMA_FILE } from './harness.js';
 
 const SCRIPT = fileURLToPath(new URL('../../scripts/backup/drive-backup.gs', import.meta.url));
 const URL_BASE = 'https://abcdefghijklmnopqrst.supabase.co';
@@ -18,7 +18,7 @@ const PUB = 'sb_publishable_test';
 
 // ---- the worker: sendCodes() from drive-backup.gs with a fake MailApp ---------------------------------------------------------
 function inWorker() {
-  const { props, port, flag, quota } = workerData;
+  const { props, port, flag, quota, entry, cacheIn } = workerData;
   const sent = [];
   const logs = [];
   const fetchSync = (req) => { // ask the main thread, then sleep until it answers
@@ -27,8 +27,11 @@ function inWorker() {
     Atomics.store(flag, 0, 0);
     return receiveMessageOnPort(port).message;
   };
+  const cache = new Set(cacheIn); // Apps Script's script cache, as far as doPost's debounce uses it (a 60 s TTL is not modelled: a key set in one run is set in the next)
   const ctx = vm.createContext({
     Date,
+    CacheService: { getScriptCache: () => ({ get: (k) => (cache.has(k) ? '1' : null), put: (k) => { cache.add(k); } }) },
+    ContentService: { MimeType: { TEXT: 'text' }, createTextOutput: (text) => ({ text, setMimeType() { return this; } }) },
     console: { log: (...a) => logs.push(a.join(' ')), error: (...a) => logs.push(a.join(' ')), warn: (...a) => logs.push(a.join(' ')) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: () => {} }) },
     UrlFetchApp: { fetch: (url, opts) => { const r = fetchSync({ url, opts }); return { getResponseCode: () => r.code, getContentText: () => r.text ?? '' }; } },
@@ -36,8 +39,9 @@ function inWorker() {
   });
   vm.runInContext(readFileSync(SCRIPT, 'utf8'), ctx);
   let error = null;
-  try { ctx.sendCodes(); } catch (e) { error = String(e.message); }
-  parentPort.postMessage({ error, sent, logs });
+  let answer = null;
+  try { answer = ctx[entry]({})?.text ?? null; } catch (e) { error = String(e.message); }
+  parentPort.postMessage({ error, sent, logs, answer, cache: [...cache] });
 }
 
 // ---- the main thread: PostgREST in front of PGlite ----------------------------------------------------------------------------
@@ -57,8 +61,8 @@ async function postgrest(db, url, opts) {
   }
 }
 
-/** Runs sendCodes() against db with this BACKUP_KEY. Returns {error, sent, logs, calls}. */
-async function runSendCodes(db, key, { quota = 100 } = {}) {
+/** Runs sendCodes() (the trigger) or doPost() (the web app hook: entry 'doPost') against db with this BACKUP_KEY. Returns {error, sent, logs, calls, answer, cache}. */
+async function runSendCodes(db, key, { quota = 100, entry = 'sendCodes', cache = [] } = {}) {
   const flag = new Int32Array(new SharedArrayBuffer(4));
   const { port1, port2 } = new MessageChannel();
   const calls = [];
@@ -70,7 +74,7 @@ async function runSendCodes(db, key, { quota = 100 } = {}) {
     Atomics.notify(flag, 0);
   });
   const props = { SUPABASE_URL: URL_BASE, SUPABASE_PUBLISHABLE_KEY: PUB, BACKUP_KEY: key };
-  const worker = new Worker(new URL(import.meta.url), { workerData: { props, port: port2, flag, quota }, transferList: [port2] });
+  const worker = new Worker(new URL(import.meta.url), { workerData: { props, port: port2, flag, quota, entry, cacheIn: cache }, transferList: [port2] });
   const done = await new Promise((ok, fail) => { worker.once('message', ok); worker.once('error', fail); });
   port1.close();
   await worker.terminate();
@@ -183,6 +187,83 @@ function main() {
       const run = await w.db.withClock(later, () => runSendCodes(w.db, key));
       assert.equal(run.error, null);
       assert.equal(run.sent.length, 0, 'the code is dead, so the email is not worth sending');
+    });
+
+    // ---- the fast path (O14): zone_delete_start -> net.http_post (stub) -> doPost() -> the same sendCodes() ----------------------
+    const HOOK_URL = 'https://script.google.com/macros/s/AKfycbTestOnly_0123456789abcdefghij-KLMNOP/exec'; // made up
+    const hookCalls = (db) => db.sql('select url, body, timeout_ms from net.calls order by n');
+    // PGlite has no pg_net: a stub net.http_post with the real signature records its calls; schema.sql is applied again over it,
+    // as the owner's paste would be after the extension exists (the same stub as mail_hook.test.js).
+    async function hookWorld(t, { url = HOOK_URL } = {}) {
+      const w = await world(t);
+      await w.db.exec(`
+        create schema net;
+        create table net.calls (n bigint generated always as identity primary key, url text, body jsonb, timeout_ms int);
+        create function net.http_post(url text, body jsonb default '{}'::jsonb, params jsonb default '{}'::jsonb,
+                                      headers jsonb default '{"Content-Type": "application/json"}'::jsonb,
+                                      timeout_milliseconds int default 2000) returns bigint
+        language sql as $$ insert into net.calls (url, body, timeout_ms) values (url, body, timeout_milliseconds) returning n $$;`);
+      await w.db.exec(readFileSync(SCHEMA_FILE, 'utf8'));
+      if (url) await w.db.sql('select private.set_mail_url($1)', [url]);
+      w.key = await newKey(w.db);
+      w.zone = await w.db.addZone({ by: w.hr, name: 'Fast yard' });
+      return w;
+    }
+
+    test('fast path: start posts once to the stored URL; doPost sends the email at once and its code deletes the zone; a later trigger run sends nothing', async (t) => {
+      const w = await hookWorld(t);
+      await w.db.rpc(w.hr, 'zone_delete_start', { p_id: w.zone.id });
+      assert.deepEqual(await hookCalls(w.db), [{ url: HOOK_URL, body: {}, timeout_ms: 10000 }], 'one post, to the stored URL, empty body');
+
+      const post = await runSendCodes(w.db, w.key, { entry: 'doPost' });  // what Google runs when pg_net's POST arrives
+      assert.equal(post.error, null);
+      assert.equal(post.answer, 'ok');
+      assert.equal(post.sent.length, 1);
+      assert.equal(post.sent[0].to, await emailOf(w.db, w.hr));
+      assert.match(post.sent[0].body, /Fast yard/);
+      assert.deepEqual(post.logs, [], 'nothing logged');
+
+      const done = await finish(w, w.hr, w.zone, codeIn(post.sent[0].body));
+      assert.ok(done.deleted_at, 'the emailed code deletes the zone');
+      assert.equal((await zoneRow(w.db, w.zone)).deleted_by, w.hr.id);
+
+      const later = await runSendCodes(w.db, w.key);  // the every-minute trigger
+      assert.equal(later.error, null);
+      assert.equal(later.sent.length, 0, 'the post already took the email: no second email');
+      assert.equal((await hookCalls(w.db)).length, 1, 'the trigger run posts nothing');
+    });
+
+    test('no stored URL: start posts nothing, and the minute trigger alone delivers the email and the code deletes the zone', async (t) => {
+      const w = await hookWorld(t, { url: null });
+      await w.db.rpc(w.hr, 'zone_delete_start', { p_id: w.zone.id });
+      assert.deepEqual(await hookCalls(w.db), [], 'no URL, no post');
+
+      const run = await runSendCodes(w.db, w.key);
+      assert.equal(run.error, null);
+      assert.equal(run.sent.length, 1);
+      assert.ok((await finish(w, w.hr, w.zone, codeIn(run.sent[0].body))).deleted_at);
+      assert.equal((await hookCalls(w.db)).length, 0);
+    });
+
+    test('doPost debounce (T-166): a second post within 60 s sends nothing and fetches nothing; the minute trigger still delivers that email', async (t) => {
+      const w = await hookWorld(t);
+      const other = await w.db.addZone({ by: w.hr2, name: 'Second yard', lat: 13.1, lng: 80.3 });
+      await w.db.rpc(w.hr, 'zone_delete_start', { p_id: w.zone.id });
+      const first = await runSendCodes(w.db, w.key, { entry: 'doPost' });
+      assert.equal(first.sent.length, 1);
+      assert.deepEqual(first.cache.length, 1, 'the guard is set');
+
+      await w.db.rpc(w.hr2, 'zone_delete_start', { p_id: other.id });
+      assert.equal((await hookCalls(w.db)).length, 2, 'the database posted again');
+      const second = await runSendCodes(w.db, w.key, { entry: 'doPost', cache: first.cache });
+      assert.equal(second.answer, 'ok');
+      assert.equal(second.sent.length, 0);
+      assert.equal(second.calls.length, 0, 'no request to the database at all');
+
+      const trigger = await runSendCodes(w.db, w.key);
+      assert.equal(trigger.sent.length, 1, 'the trigger sends what the debounce left');
+      assert.match(trigger.sent[0].body, /Second yard/);
+      assert.equal(trigger.sent[0].to, await emailOf(w.db, w.hr2));
     });
 
     test('the daily mail quota is respected: an email past the quota is not sent, and the log says so without naming anything', async (t) => {
