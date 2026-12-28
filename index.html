@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- shortcut: tslib and iceberg-js are supabase-js 2.120.0's CDN dependencies; re-check them in the browser on every supabase-js bump, or vendor supabase-js -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/ https://cdn.jsdelivr.net/npm/tslib@2.8.1/+esm https://cdn.jsdelivr.net/npm/iceberg-js@0.8.1/+esm https://challenges.cloudflare.com/turnstile/v0/api.js; connect-src 'self' https://vthxvazuzshcetnjihxy.supabase.co; frame-src https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/ https://cdn.jsdelivr.net/npm/tslib@2.8.1/+esm https://cdn.jsdelivr.net/npm/iceberg-js@0.8.1/+esm https://challenges.cloudflare.com/turnstile/v0/api.js; connect-src 'self' https://vthxvazuzshcetnjihxy.supabase.co; frame-src https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>IPPE Attendance</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm">
@@ -528,6 +528,9 @@
         <label class="field"><span>Longitude</span><input id="zone-lng" type="number" required min="-180" max="180" step="any" inputmode="decimal"></label>
         <label class="field"><span>Radius in metres (100 to 2000)</span><input id="zone-radius" type="number" required min="100" max="2000" step="1" value="150" inputmode="numeric"></label>
       </div>
+      <div id="zone-map" class="map" role="region" aria-label="Zone map. Click to place the zone centre, drag the pin to move it. You can also type the numbers." hidden></div>
+      <p id="zone-map-note" class="note" role="status"></p>
+      <p id="zone-map-help" class="note">On the map, click to place the centre and drag the pin to move it. The circle follows the radius. You can always type the numbers instead.</p>
       <label class="field"><span>Paste from Google Maps</span><input id="zone-paste" type="text" maxlength="4000" autocomplete="off" aria-describedby="zone-paste-help"></label>
       <p id="zone-paste-help" class="note">In Google Maps, right-click the place and click the numbers at the top of the menu to copy them. Paste them here, or paste a full Google Maps link.</p>
       <p><button id="zone-paste-go" type="button" class="btn">Fill latitude and longitude</button></p>

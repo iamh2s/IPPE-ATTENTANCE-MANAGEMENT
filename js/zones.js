@@ -2,16 +2,20 @@
 // Only the server decides who may edit (can_edit) and what a zone applies to. Same list-and-form pattern as codes.js.
 import { rpc, state } from './api.js';
 import { $, el, emptyRow, run, say, fail, mapsLink } from './dom.js';
+import { zoneMap } from './map.js';
 import { RADIUS, MAX_ACCURACY_M, accuracyOk, zoneProblem, scopeLabel, here, whereError, parseMapsText } from './geo.js';
 
 let zones = [];
 let editing = null; // id of the zone in the form, or null for a new one
+let map = null; // the map on this screen, once Leaflet has loaded; the number fields work without it
 
 export function init() {
   $('#zone-form').addEventListener('submit', submit);
   $('#zone-clear').addEventListener('click', reset);
   $('#zone-here').addEventListener('click', useHere);
   $('#zone-paste-go').addEventListener('click', fillFromPaste);
+  for (const id of ['#zone-lat', '#zone-lng']) $(id).addEventListener('input', () => pinFromFields(true));
+  $('#zone-radius').addEventListener('input', () => pinFromFields(false));
   $('#zone-paste').addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
     e.preventDefault(); // Enter fills the numbers; it does not save the zone
@@ -24,6 +28,41 @@ export async function show() {
   if (!list) return;
   zones = list;
   render();
+  await ensureMap();
+}
+
+// Leaflet loads the first time this screen shows (never at start-up, never on the check-in screen). If it cannot, the numbers still work.
+async function ensureMap() {
+  if (map) return;
+  $('#zone-map').hidden = false; // a hidden box has no size to draw a map in
+  try {
+    map = await zoneMap($('#zone-map'), pick);
+    $('#zone-map-note').textContent = '';
+    drawMap(true);
+    pinFromFields(true);
+  } catch {
+    $('#zone-map').hidden = true;
+    $('#zone-map-note').textContent = 'The map could not be loaded. You can still type the numbers.';
+  }
+}
+
+const drawMap = (fitView = false) => map?.zones(zones.filter((z) => z.id !== editing), fitView);
+
+// The pin and circle follow the number fields. A place that cannot exist (empty, out of range) has no pin; a radius the server would refuse has no circle.
+function pinFromFields(view) {
+  const num = (s) => (String(s).trim() === '' ? NaN : Number(s));
+  const [lat, lng, r] = [num($('#zone-lat').value), num($('#zone-lng').value), num($('#zone-radius').value)];
+  const place = Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+  map?.place(place ? lat : null, lng, r >= RADIUS.min && r <= RADIUS.max ? r : null, view);
+}
+
+// A click on the map or a dropped pin: write the numbers, as "Use my current location" does.
+function pick(lat, lng) {
+  $('#zone-lat').value = lat.toFixed(6);
+  $('#zone-lng').value = lng.toFixed(6);
+  $('#zone-acc').textContent = '';
+  pinFromFields(false);
+  say('Latitude and longitude set from the map.');
 }
 
 function reset() {
@@ -33,6 +72,8 @@ function reset() {
   $('#zone-acc').textContent = '';
   $('#zone-paste').value = '';
   $('#zone-form-h').textContent = 'Add work zone';
+  pinFromFields(false);
+  drawMap();
 }
 
 function edit(z) {
@@ -45,6 +86,8 @@ function edit(z) {
   $('#zone-active').checked = z.active;
   $('#zone-acc').textContent = '';
   $('#zone-paste').value = ''; // text left from another zone must not fill this one
+  pinFromFields(true);
+  drawMap();
   $('#zone-name').focus();
 }
 
@@ -59,6 +102,7 @@ function fillFromPaste() {
   $('#zone-lng').value = String(got.lng);
   $('#zone-paste').value = '';
   $('#zone-acc').textContent = '';
+  pinFromFields(true);
   say('Latitude and longitude filled from the pasted Google Maps text.');
 }
 
@@ -74,6 +118,7 @@ async function useHere() {
     $('#zone-lat').value = pos.lat.toFixed(6);
     $('#zone-lng').value = pos.lng.toFixed(6);
     $('#zone-acc').textContent = `Filled from your location, accurate to about ${pos.accuracy} m.`;
+    pinFromFields(true);
     say('Latitude and longitude filled from your location.');
   }, $('#zone-form'));
 }
@@ -108,6 +153,7 @@ async function toggle(z) {
 }
 
 function render() {
+  drawMap();
   const role = state.me.role;
   $('#zone-table tbody').replaceChildren(
     ...(zones.length ? [] : [emptyRow(6, 'No zones yet. Add the first one above.')]),
