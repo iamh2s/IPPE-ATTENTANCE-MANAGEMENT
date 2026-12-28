@@ -331,6 +331,13 @@ test('an HTTP 5xx logs one short line and returns', () => {
   assert.equal(m.sent.length, 0);
 });
 
+test('rate_limited (the 120-an-hour budget) is not a failure: one short line, nothing sent, the next minute tries again', () => {
+  const m = mailWorld({ take: () => ({ code: 400, text: '{"message":"rate_limited"}' }) });
+  assert.doesNotThrow(() => m.ctx.sendCodes());
+  assert.equal(m.logs.length, 1);
+  assert.equal(m.sent.length, 0);
+});
+
 test('forbidden from the database throws with the short code, so the owner gets the failure email', () => {
   const m = mailWorld({ take: () => ({ code: 403, text: '{"message":"forbidden"}' }) });
   assert.throws(() => m.ctx.sendCodes(), (e) => e.message === 'mail_take failed: HTTP 403 forbidden.');

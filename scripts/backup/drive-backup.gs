@@ -33,7 +33,11 @@ function sendCodes() {
   }
   const code = res.getResponseCode();
   if (code >= 500) { console.log('Codes: the database is unavailable; the next run tries again.'); return; }
-  if (code !== 200) throw new Error(`mail_take failed: HTTP ${code}${errorCode_(res.getContentText())}.`);
+  if (code !== 200) {
+    const why = errorCode_(res.getContentText());
+    if (why === ' rate_limited') { console.log('Codes: the database budget is used up for now; the next run tries again.'); return; }
+    throw new Error(`mail_take failed: HTTP ${code}${why}.`);
+  }
   let rows;
   try { rows = JSON.parse(res.getContentText()); } catch (e) { throw new Error('mail_take returned an unreadable reply.'); }
   if (!Array.isArray(rows)) throw new Error('mail_take returned an unexpected reply.');
