@@ -58,6 +58,7 @@ function inWorker() {
   };
   const p = { ...props };
   const ctx = vm.createContext({
+    Date, // the worker's own, so a test run with a pinned clock (a preload) gives the script the same day as the database
     Drive,
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => p[k] ?? null, setProperty: (k, v) => { p[k] = v; } }) },
     UrlFetchApp: { fetch: (url, opts) => { const r = fetchSync({ url, opts }); return { getResponseCode: () => r.code, getContentText: () => r.text ?? '' }; } },
