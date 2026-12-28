@@ -1,5 +1,5 @@
 // The Dashboard (js/dashboard.js): what each role sees. The check-in card, balance, holiday-work line and Today card are stubs.
-import { test, beforeEach } from 'node:test';
+import { test, mock, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { register } from 'node:module';
@@ -29,6 +29,9 @@ class N {
   text() { return this.textContent + this.kids.map((k) => (typeof k === 'string' ? k : k.text())).join(' '); }
 }
 
+// Today is pinned to Wed 16 Dec 2026, 10:30 India time: the fixtures sit around that date, and no real date (a Sunday, the 1st, a year end) can change a result.
+const PIN = Date.parse('2026-12-16T05:00:00Z');
+mock.timers.enable({ apis: ['Date'], now: PIN }); // for this whole file
 const T = today();
 const MONTH_START = `${T.slice(0, 8)}01`;
 const CODES = ['P', 'A', 'CL', 'WFH', 'OD'].map((code) => ({ code, label: code, active: true, present_value: 1 }));

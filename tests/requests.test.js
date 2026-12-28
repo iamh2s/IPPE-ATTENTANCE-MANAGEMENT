@@ -1,8 +1,11 @@
 // The Requests section (js/requests.js) driven in Node: a fake page, a fake server, js/api.js and js/dashboard.js stubbed by a loader hook.
-import { test, beforeEach } from 'node:test';
+import { test, mock, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { today, addDays } from '../js/dom.js';
+
+// Today is pinned to Wed 16 Dec 2026, 10:30 India time: the fixtures sit around that date, and no real date (a Sunday, the 1st, a year end) can change a result.
+const PIN = Date.parse('2026-12-16T05:00:00Z');
 
 register(
   'data:text/javascript,' +
@@ -33,7 +36,9 @@ const flush = () => new Promise((r) => setImmediate(r));
 const leave = (o = {}) => ({ id: 21, employee_id: 'e2', full_name: 'Raj Two', code: 'CL', from_date: '2026-12-17', to_date: '2026-12-19', days: 3, reason: 'Wedding', status: 'pending', decided_by_name: null, created_at: '2026-12-16T05:00:00+00:00', can_decide: true, ...o });
 const req = (o = {}) => ({ id: 7, employee_id: 'e1', full_name: 'Eve One', att_date: '2026-12-15', field: 'check_in', new_time: '2026-12-15T03:35:00+00:00', reason: 'Phone died', status: 'pending', decided_by_name: null, decided_at: null, created_at: '2026-12-15T04:00:00+00:00', can_decide: true, ...o });
 
+afterEach(() => mock.timers.reset());
 beforeEach(() => {
+  mock.timers.enable({ apis: ['Date'], now: PIN });
   page = Object.fromEntries(['#sec-requests', '#req-filter', '#req-table tbody', '#alert', '#status'].map((s) => [s, new N()]));
   page['#req-filter'].value = 'pending';
   globalThis.document = { activeElement: null, querySelector: (s) => page[s], createElement: (t) => new N(t) };

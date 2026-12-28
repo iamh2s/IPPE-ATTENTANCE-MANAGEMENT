@@ -6,6 +6,9 @@ import { readFileSync } from 'node:fs';
 import { register } from 'node:module';
 import { indiaDate, RULES } from '../js/hours.js';
 
+// Today is pinned to Wed 16 Dec 2026, 10:30 India time: the fixtures sit around that date, and no real date (a Sunday, the 1st, a year end) can change a result.
+const PIN = Date.parse('2026-12-16T05:00:00Z');
+
 register(
   'data:text/javascript,' +
     encodeURIComponent(`export async function resolve(s, c, next) {
@@ -29,11 +32,11 @@ class Node_ {
 const STATE = { me: { id: 'u1', worker_type: 'labour' } }; // one object: the api stub is loaded once and keeps the first state it sees
 let page, calls, argsSeen, server, confirms, answerYes, n = 0;
 const flush = () => new Promise((r) => setImmediate(r));
-const T = indiaDate();
+const T = indiaDate(PIN);
 const row = (o = {}) => ({ employee_id: 'u1', att_date: T, check_in: `${T}T03:30:00Z`, lunch_start: null, lunch_end: null, check_out: null, auto_out: false, ...o });
 
 beforeEach(() => {
-  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: PIN });
   page = Object.fromEntries(['#ci-card', '#ci-sw', '#ci-sw-t', '#ci-text', '#ci-note', '#ci-ot', '#ci-loc', '#h-ci', '#alert', '#status'].map((id) => [id, new Node_(id)]));
   const listeners = [];
   globalThis.document = { visibilityState: 'visible', activeElement: null, querySelector: (s) => page[s], addEventListener: (t, f) => t === 'visibilitychange' && listeners.push(f), fire: () => listeners.forEach((f) => f()) };

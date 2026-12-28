@@ -1,5 +1,5 @@
 // Slice Q, the attendance history screen (js/history.js) in Node: fake page, fake server, js/api.js stubbed.
-import { test, beforeEach } from 'node:test';
+import { test, mock, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { today, addDays } from '../js/dom.js';
@@ -26,6 +26,9 @@ class N {
   replaceChildren(...k) { this.kids = k; }
   text() { return this.textContent + this.kids.map((k) => (typeof k === 'string' ? k : k.text())).join(' '); }
 }
+// Today is pinned to Wed 16 Dec 2026, 10:30 India time: the fixtures sit around that date, and no real date (a Sunday, the 1st, a year end) can change a result.
+const PIN = Date.parse('2026-12-16T05:00:00Z');
+mock.timers.enable({ apis: ['Date'], now: PIN }); // for this whole file
 const T = today();
 const CODES = [{ code: 'P', label: 'Present', present_value: 1 }, { code: 'A', label: 'Absent', present_value: 0 }];
 const EVE = { id: 'e1', full_name: 'Eve One', emp_code: 'E1', department: 'Site', worker_type: 'staff', role: 'employee', supervisor_name: 'Sam S', doj: addDays(T, -400), date_of_leaving: null, phone: '99999', wfh_eligible: false, active: true };

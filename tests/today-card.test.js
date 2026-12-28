@@ -6,6 +6,9 @@ import { readFileSync } from 'node:fs';
 import { register } from 'node:module';
 import { indiaDate } from '../js/hours.js';
 
+// Today is pinned to Wed 16 Dec 2026, 10:30 India time: the fixtures sit around that date, and no real date (a Sunday, the 1st, a year end) can change a result.
+const PIN = Date.parse('2026-12-16T05:00:00Z');
+
 register(
   'data:text/javascript,' +
     encodeURIComponent(`export async function resolve(s, c, next) {
@@ -36,7 +39,7 @@ const listeners = [];
 const byId = (id) => [page['.dash'], ...page['.dash'].after_].map((r) => r.find((x) => x.attrs.id === id)).find(Boolean);
 
 beforeEach(() => {
-  mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: PIN });
   T = indiaDate();
   page = Object.fromEntries(['.dash', '#sec-dashboard', '#alert', '#status'].map((s) => [s, new N()]));
   page['#alert'].textContent = 'KEEP-ALERT';

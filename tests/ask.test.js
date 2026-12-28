@@ -1,9 +1,12 @@
 // "Ask for leave" in My attendance (js/ask.js), driven in Node:
 // a fake page, a fake server, js/api.js stubbed by a loader hook.
-import { test, beforeEach } from 'node:test';
+import { test, mock, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { indiaDate } from '../js/hours.js';
+
+// Today is pinned to Wed 16 Dec 2026, 10:30 India time: the fixtures sit around that date, and no real date (a Sunday, the 1st, a year end) can change a result.
+const PIN = Date.parse('2026-12-16T05:00:00Z');
 
 register(
   'data:text/javascript,' +
@@ -38,7 +41,9 @@ const flush = () => new Promise((r) => setImmediate(r));
 
 const leave = (o = {}) => ({ id: 5, employee_id: 'me', full_name: 'Eve One', code: 'CL', from_date: day(3), to_date: day(4), days: 2, reason: 'Family function', status: 'pending', decided_by_name: null, created_at: `${day(0)}T05:00:00Z`, can_decide: false, ...o });
 
+afterEach(() => mock.timers.reset());
 beforeEach(() => {
+  mock.timers.enable({ apis: ['Date'], now: PIN });
   const ids = ['#leave-form', '#leave-code', '#leave-from', '#leave-to', '#leave-reason', '#leave-table tbody', '#ask-note', '#alert', '#status'];
   page = Object.fromEntries(ids.map((s) => [s, new N()]));
   globalThis.document = { activeElement: null, querySelector: (s) => page[s], createElement: (t) => new N(t) };
