@@ -235,6 +235,14 @@ If a run fails, the script stops before it saves anything, and Google emails you
 4. **Run `setup()` once.** In the editor, choose `setup` and click **Run**, then allow access when Google asks. Running it again still leaves one daily trigger, between 01:00 and 02:00 India time. To test, choose `backup` and run it; it should create today's folder in the backup folder. The first run stores the backup folder's id in `FOLDER_ID` by itself; you do not set it.
 5. **Turn on failure emails.** Open the **Triggers** page (the clock icon), click **Notification settings**, and choose **Notify me immediately** for failures.
 
+### Release: emailed codes for deleting a zone
+
+Do this once, when the release that adds zone deletion goes live. Until it is done, no code arrives by email, and the screen says so.
+
+1. Paste the new `drive-backup.gs` into `Code.gs`, and the new `appsscript.json` into the manifest, as in step 1 above.
+2. Run `setup()` once, as in step 4 above. It keeps the daily backup trigger, and adds one that runs every minute to send the codes.
+3. When Google asks, allow **Send email as you**. The codes come from your Google account.
+
 ### How to restore
 
 1. Create a new Supabase project. In its SQL editor, paste `supabase/schema.sql` from the release in use on the backup's date, and run it.
