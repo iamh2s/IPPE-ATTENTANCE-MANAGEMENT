@@ -221,9 +221,9 @@ async function finishDelete(ev) {
       fail(`${errorText({ code: 'code_wrong' })} ${got.tries_left} ${got.tries_left === 1 ? 'try' : 'tries'} left.`);
       return $('#zone-del-code').focus();
     }
-    if (got?.error) {
+    if (got?.error || !got?.deleted_at) { // success is {id, deleted_at}; anything else is not a deletion
       backToStepOne();
-      return fail({ code: got.error });
+      return fail({ code: got?.error });
     }
     zones = await rpc('get_zones');
     closeDelete(false);
