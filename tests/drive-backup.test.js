@@ -115,6 +115,10 @@ function mailWorld({ take = () => ({ code: 200, text: '[]' }), quota = 100, fail
     console: { log: (s) => logs.push(s), warn: (s) => logs.push(s), error: (s) => logs.push(s) },
     Utilities: { formatDate: () => DAY, newBlob: (text, mime) => ({ text, mime }), gzip: (blob) => blob },
     ScriptApp: scriptApp(triggers),
+    ContentService: {
+      MimeType: { TEXT: 'text/plain' },
+      createTextOutput: (text) => ({ text, setMimeType() { return this; }, getContent() { return this.text; } }),
+    },
   });
   vm.runInContext(SRC, ctx);
   return { ctx, props, triggers, sent, logs, calls };
@@ -380,6 +384,36 @@ test('codes and addresses never reach the log or an error message, on any path',
     const text = m.logs.join('\n');
     for (const secret of ['482913', '135790', 'recipient-one', 'recipient-two', KEY]) assert.ok(!text.includes(secret), `${secret} must not be logged`);
   }
+});
+
+test('doPost runs sendCodes once and answers plain-text ok', () => {
+  const m = mailWorld({ take: () => ({ code: 200, text: '[]' }) });
+  const out = m.ctx.doPost({ postData: { contents: '' } });
+  assert.equal(m.calls.length, 1, 'one mail_take call, the same as the trigger');
+  assert.equal(out.getContent(), 'ok');
+});
+
+test('doPost never reads or echoes the request: any access to the request object throws, and the answer is still ok', () => {
+  const m = mailWorld({ take: () => ({ code: 200, text: '[]' }) });
+  const hostile = new Proxy({}, { get() { throw new Error('request was read'); }, has() { throw new Error('request was read'); }, ownKeys() { throw new Error('request was read'); } });
+  let out;
+  assert.doesNotThrow(() => { out = m.ctx.doPost(hostile); });
+  assert.equal(out.getContent(), 'ok');
+});
+
+test('doGet does not exist: only the POST from the database hook is accepted', () => {
+  const m = mailWorld();
+  assert.equal(typeof m.ctx.doGet, 'undefined');
+});
+
+test('two doPosts in a row send each code once: mail_take deletes what it returns', () => {
+  // A stateful fake of mail_take: it returns the queue and empties it, as the database does.
+  let queue = [...QUEUED];
+  const m = mailWorld({ take: () => { const rows = queue; queue = []; return { code: 200, text: JSON.stringify(rows) }; } });
+  m.ctx.doPost({});
+  m.ctx.doPost({});
+  assert.equal(m.sent.length, QUEUED.length, 'two posts, two codes: no code is sent twice');
+  assert.deepEqual(m.sent.map((x) => x.to).sort(), QUEUED.map((r) => r.to).sort());
 });
 
 test('sendCodes reads no clock, so no real date or time can change its result', () => {

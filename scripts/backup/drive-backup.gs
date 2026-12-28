@@ -55,6 +55,12 @@ function sendCodes() {
   if (failed) throw new Error(`Could not send ${failed} code email(s).`);
 }
 
+// Web app hook: the database POSTs here right after a code is queued, so it goes out in seconds. The request is never read or echoed; mail_take deletes what it returns, so two posts cannot send a code twice.
+function doPost() {
+  sendCodes();
+  return ContentService.createTextOutput('ok').setMimeType(ContentService.MimeType.TEXT);
+}
+
 function backup() {
   const cfg = config_();
   const head = rpc_(cfg, 'backup_page', { p_key: cfg.key });
