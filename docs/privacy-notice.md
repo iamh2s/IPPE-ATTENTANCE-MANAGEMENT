@@ -2,7 +2,7 @@
 
 HR pastes the text below into the app's **Privacy** page before staff start using the app.
 
-Before pasting, fill in the two places marked `[ ]`, and check that the rest still matches how the app is used. This draft is written with India's Digital Personal Data Protection Act, 2023 in mind, but it is not legal advice.
+Before pasting, fill in the places marked `[ ]` in the app (never in the repo), and check that the rest still matches how the app is used. This draft is written with India's Digital Personal Data Protection Act, 2023 in mind, but it is not legal advice.
 
 ---
 
@@ -11,7 +11,7 @@ Before pasting, fill in the two places marked `[ ]`, and check that the rest sti
 This app records your working hours. This page explains what it records, why, who can see it, and how long it is kept.
 
 ### What the app records
-- **Your details:** your name, employee code, department, phone number and work email, plus your team, your role and your joining date.
+- **Your details:** your name, employee code, department and phone number; the email address of the Google account you sign in with (for most staff, their own Gmail); your role, your supervisor and team, whether you are staff or labour, and whether you may work from home; and your joining date and, when you leave, your leaving date.
 - **Your attendance:** each day's check-in and check-out times, any time you switched off during the day, and your attendance mark (for example Present, Leave or OD).
 - **Your position at your first check-in of the day:** the location your phone gives when you first check in each day, and how accurate that reading is. This is also recorded if you check in from home, on OD, or with a permission.
 - **Work zone checks:** whether you were inside a work zone when you checked in. During the day, the app checks every few minutes that you are still inside a zone. Those positions are compared and then dropped. They are never saved.
@@ -44,7 +44,13 @@ We use your information only for these purposes. We do not sell it, and we do no
 - Every change to attendance is recorded.
 
 ### Your choices and rights
-- **Allowing location:** you can refuse location access on your phone. The app then cannot confirm that you are in a work zone, and HR or your supervisor will mark your attendance instead.
+- **Allowing location:** you can refuse location access on your phone. The app then records no position, and what happens at check-in depends on your situation:
+  - **No work zone applies to you,** or you are on approved OD or inside an approved permission: you can still check in.
+  - **You are allowed to work from home:** you are checked in as working from home.
+  - **Otherwise:** the app cannot confirm that you are in a work zone, so it refuses the check-in.
+  - **After 18:30:** staff cannot check in at all. Labourers can check in only from inside a work zone, with location on.
+
+  If you could not check in, you can ask for a time correction in the app, or ask your supervisor or HR to mark your attendance.
 - **Your rights:** you can ask to see the information held about you, ask for a mistake to be corrected, and ask how it is used. You can ask for information to be erased when it is no longer needed. Some records, such as attendance used for payroll, may have to be kept by law.
 - **Complaints:** if you are not satisfied with the answer, you may complain to the Data Protection Board of India.
 

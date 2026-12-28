@@ -931,8 +931,8 @@ describe('NP: check-in positions (Spec N)', { skip: SKIP }, () => {
   const DAY = '2026-12-16';                  // a Wednesday
   const MORNING = `${DAY}T04:00:00Z`;        // 09:30 India
   const at = (w, fn, iso = MORNING) => w.db.withClock(iso, fn);
-  const POS = { lat: 13.08271357913, lng: 80.27072468024, acc: 11.97531 };  // inside HQ; digits no other value has
-  const DIGITS = ['1357913', '2468024', '97531'];
+  const POS = { lat: 13.08271357913, lng: 80.27072468024, acc: 11.97531864 };  // inside HQ; 7+ digit runs that no time, id or other value can hold by chance
+  const DIGITS = ['1357913', '2468024', '97531864'];
   const KEYS = /"in_(lat|lng|accuracy_m)"/;
   const sent = { p_lat: POS.lat, p_lng: POS.lng, p_accuracy: POS.acc };
   const landed = async (t, db) => (await db.sql(`select 1 from information_schema.columns where table_schema = 'public'
@@ -1031,14 +1031,14 @@ describe('NP: check-in positions (Spec N)', { skip: SKIP }, () => {
     await w.db.addZone({ by: w.hr });
     await at(w, () => w.db.rpc(w.e1, 'check_in', sent));
     const first = await w.db.sql(`select in_lat, in_lng, in_accuracy_m from public.checkins where employee_id = $1`, [w.e1.id]);
-    const moved = { p_lat: 13.08270011223, p_lng: 80.27070044556, p_accuracy: 8.86421 };  // digits that occur in no POS value
+    const moved = { p_lat: 13.08270011223, p_lng: 80.27070044556, p_accuracy: 8.86421975 };  // digits that occur in no POS value
     await at(w, () => w.db.rpc(w.e1, 'ping_location', moved), `${DAY}T05:00:00Z`);
     await at(w, () => w.db.rpc(w.e1, 'check_out', moved), `${DAY}T06:00:00Z`).catch(() => {});
     await at(w, () => w.db.rpc(w.e1, 'check_in', moved), `${DAY}T07:00:00Z`).catch(() => {});
     await at(w, () => w.db.rpc(w.e2, 'ping_location', moved), `${DAY}T05:00:00Z`).catch(() => {}); // not checked in
     assert.deepEqual(await w.db.sql(`select in_lat, in_lng, in_accuracy_m from public.checkins where employee_id = $1`, [w.e1.id]), first);
     const all = JSON.stringify(await w.db.sql(`select to_jsonb(x)::text as r from public.checkins x`));
-    assert.ok(!['0011223', '0044556', '86421'].some((d) => all.includes(d)), 'a later position is stored nowhere in checkins');
+    assert.ok(!['0011223', '0044556', '86421975'].some((d) => all.includes(d)), 'a later position is stored nowhere in checkins');
   });
 
   // The replies NP-01 does not call (overtime and holiday-work rows carry the day's times) all go through position_json,
