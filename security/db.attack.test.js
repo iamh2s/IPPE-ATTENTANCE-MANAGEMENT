@@ -1240,24 +1240,28 @@ describe('O: Spec O (zone delete codes, mail_take, supervisors\' positions)', { 
     assert.ok(audit.some((a) => /delet/i.test(a.new_value)), 'the deletion is audited');
   });
 
-  test('O-04 the caps: 5 codes an hour for one person, 80 a day for the app', async (t) => {
+  test('O-04 the caps: 5 codes an hour and 10 a day for one person, 80 a day for the app', async (t) => {
     const w = await setup(t);
     if (!w) return;
-    const people = [w.hr, w.hr2, w.sup, w.sup2];
+    // Eight people who may delete a zone (the cast's four, and four employees made supervisors), and a ninth.
+    await w.db.sql(`update public.profiles set role = 'supervisor' where id = any($1)`, [[w.e1, w.e2, w.wfh, w.e4, w.free].map((p) => p.id)]);
+    const people = [w.hr, w.hr2, w.sup, w.sup2, w.e1, w.e2, w.wfh, w.e4];
+    const ninth = w.free;
     const zoneOf = new Map();
-    for (const p of people) zoneOf.set(p, await w.db.addZone({ by: p, name: `Z ${p.profile.emp_code}`, scope: p.profile.role === 'hr' ? 'everyone' : 'team' }));
+    for (const p of [...people, ninth]) zoneOf.set(p, await w.db.addZone({ by: p, name: `Z ${p.profile.emp_code}`, scope: p === w.hr || p === w.hr2 ? 'everyone' : 'team' }));
     for (let i = 0; i < 5; i++) await startOk(w, w.hr, zoneOf.get(w.hr).id, plus(T0, i * 60));
-    await refused(start(w, w.hr, zoneOf.get(w.hr).id, plus(T0, 300)), ['mail_cap', 'rate_limited'], 'a 6th code within the hour');
-    // Four people, five an hour, four hours (10:00 to 13:59 India time): the day's 80, then nobody gets one.
+    await refused(start(w, w.hr, zoneOf.get(w.hr).id, plus(T0, 300)), ['rate_limited'], 'a 6th code within the hour');
+    // Eight people, five an hour, two hours (10:00 to 11:59 India time): ten each, the day's 80.
     let sent = 5;
-    for (let h = 0; h < 4; h++) {
+    for (let h = 0; h < 2; h++) {
       for (const p of people) {
         if (h === 0 && p === w.hr) continue;
         for (let i = 0; i < 5; i++) { await startOk(w, p, zoneOf.get(p).id, plus(T0, h * 3600 + 600 + i * 60)); sent++; }
       }
     }
     assert.equal(sent, 80);
-    for (const p of people) await refused(start(w, p, zoneOf.get(p).id, plus(T0, 4 * 3600 + 600)), ['mail_cap'], `the 81st code of the day (${p.profile.role})`);
+    await refused(start(w, ninth, zoneOf.get(ninth).id, plus(T0, 2 * 3600 + 600)), ['mail_cap'], 'a 9th person after the app\'s 80');
+    await refused(start(w, w.hr2, zoneOf.get(w.hr2).id, plus(T0, 2 * 3600 + 660)), ['mail_cap', 'rate_limited'], 'the 81st code of the day');
   });
 
   // T-160: 5 an hour lets one person spend the whole day's 80 in 16 hours, which blocks zone deletes for everyone until midnight
@@ -1278,18 +1282,18 @@ describe('O: Spec O (zone delete codes, mail_take, supervisors\' positions)', { 
     assert.equal(ok, limit - 4, `the start and 3 wrong codes used 4 of the ${limit} writes of the minute`);
   });
 
-  test('O-05 one person cannot spend the app\'s whole daily cap (T-160)', { todo: 'T-160: a per-person daily cap is proposed, not yet in Spec O' }, async (t) => {
+  test('O-05 one person cannot spend the app\'s whole daily cap: 10 codes an India day (T-160, e3cf195)', async (t) => {
     const w = await setup(t);
     if (!w) return;
     const z = await w.db.addZone({ by: w.hr, name: 'Alpha' });
-    let got = 0;
-    for (let h = 0; h < 13 && got <= 10; h++) {
-      for (let i = 0; i < 5; i++) {
-        try { await startOk(w, w.hr, z.id, plus('2026-12-15T18:40:00Z', h * 3600 + i * 60)); got++; } catch { break; }
-      }
-    }
-    assert.ok(got <= 10, `one person got ${got} codes in a day`);
-    await startOk(w, w.hr2, (await w.db.addZone({ by: w.hr2, name: 'Bravo' })).id, '2026-12-16T08:00:00Z');  // the others still can
+    const day = '2026-12-15T18:40:00Z';  // 00:10 India time
+    for (let h = 0; h < 2; h++) for (let i = 0; i < 5; i++) await startOk(w, w.hr, z.id, plus(day, h * 3600 + i * 60));
+    // Taking the emails and replacing codes must not reset the count.
+    await w.db.withClock(plus(day, 2 * 3600), () => w.db.rpc('anon', 'mail_take', { p_key: w.key }));
+    await refused(start(w, w.hr, z.id, plus(day, 3 * 3600)), ['rate_limited'], 'the 11th code of the India day, hours later');
+    await refused(start(w, w.hr, z.id, plus(day, 23 * 3600 + 40 * 60)), ['rate_limited'], 'still the same India day at 23:50');
+    await startOk(w, w.hr2, (await w.db.addZone({ by: w.hr2, name: 'Bravo' })).id, plus(day, 3 * 3600));  // the others still can
+    await startOk(w, w.hr, z.id, plus(day, 24 * 3600));  // 00:10 next India day: ten again
   });
 
   test('O-06 mail_take needs the backup key, from anon only, and spends a rate budget', async (t) => {

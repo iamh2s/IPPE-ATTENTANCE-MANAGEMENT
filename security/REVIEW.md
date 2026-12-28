@@ -1240,7 +1240,7 @@ Tester's `holidays.test.js` covers the rest.
 ## Order S-17 (2026-12-28): Spec O, map in the app, supervisors' positions, zone delete by emailed code, pg_net fast path
 
 **Verdict: clear to ship. No High or Medium finding.**
-- **One Low stays open:** T-160, the per-person daily cap.
+- **T-160** (the per-person daily cap, Low) was closed in e3cf195; see the follow-up below.
 - **Two live checks for the owner:** T-168, and the web app URL kept private (T-164).
 - **The pg_net hook** was reviewed in the working copy, then landed as 5b37eb2. O, OH, NP and A-01 were run again on that commit: 20 pass, 1 todo (O-05).
 
@@ -1260,7 +1260,7 @@ Tester's `holidays.test.js` covers the rest.
   - The post carries `{}`, sends only after commit, and its errors are swallowed, so the minute trigger is the fallback.
   - The grants block revokes `net` from PUBLIC, anon and authenticated, and stops if `postgres` itself would lose `http_post`.
   - OH-01 to OH-04 pass. They catch 8 faults planted in the real code: a loose anchor, `.*` in the pattern, a select grant on `mail_hook`, an execute grant on `set_mail_url`, the address in the body, the code in the URL, a revoke without PUBLIC, and no table revoke.
-- **Low, open: T-160.** There is no per-person daily cap. One person (or a stolen session) can use the app's 80 emails a day in 16 hours. O-05 stays todo; I propose 10 a day per person.
+- **Low, closed in e3cf195: T-160.** When reviewed there was no per-person daily cap. One person (or a stolen session) can use the app's 80 emails a day in 16 hours. O-05 stays todo; I propose 10 a day per person.
 
 ### Frontend: 5e5f2d6, 7bae2e3, 1143522, 3e68a09, 017939f, 5f1af83: clear
 - **CSP.** The only addition is `https://tile.openstreetmap.org`, in `img-src` (OM-01). The tiles send only the origin as referrer; the page keeps `no-referrer`.
@@ -1296,3 +1296,13 @@ Tester's `holidays.test.js` covers the rest.
 - After pasting `schema.sql`, look for `WARNING: net: … can still reach schema net`. On live, `net` belongs to Supabase's admin role, so a revoke run as `postgres` may not take back that role's grants.
 - Settings → API → Exposed schemas must list neither `net` nor `extensions`.
 - Keep the web app URL out of chats and documents.
+
+### Follow-up (2026-12-28): e3cf195 closes T-160
+- **Clear.** `zone_delete_start` refuses a person's 11th code of the India day with `rate_limited`. It counts `private.zone_codes` from the start of the India day; `mail_take` and code replacement never delete those rows, and `night_close` now keeps them for the whole day.
+- **O-05 is a real test now.** It checks:
+  - 10 codes, then `rate_limited` hours later and at 23:50 India time;
+  - other people are unaffected;
+  - the count starts again at 00:10 the next day.
+  It catches three faults planted in the real code: a cap of 100, counting the outbox, and an hourly window.
+- **O-04** now has 8 people × 10 codes reach the app's 80, after which a 9th person gets `mail_cap`.
+- **99aadc1 and 899ecd5** change tests only. The made-up web app URL in 899ecd5 passes CI-01.
