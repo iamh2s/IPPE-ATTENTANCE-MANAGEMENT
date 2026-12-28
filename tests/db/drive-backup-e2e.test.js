@@ -146,7 +146,7 @@ function sameTables(got, want) {
 
 /** Rows in every saved table, awkward text in the free-text columns, uuid keys that sort first and last, a text-keyed table. */
 async function seed(db, w) {
-  const today = await db.today();
+  const today = await db.workday();
   await db.rpc(w.sup, 'save_day', { p_date: today, p_rows: [row(w.e1, 'P'), row(w.e2, 'A', 'sick, "flu"')] });
   await db.rpc(w.hr, 'upsert_status_code', { p: { code: 'TRN', label: 'Training – off site', present_value: 1 } });
   await db.seedAttendance(w.e4, '2026-11-02', 'TRN', 'line one\nline two, "quoted" ₹ é \\ tab\there');

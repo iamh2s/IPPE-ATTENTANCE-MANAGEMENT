@@ -107,7 +107,7 @@ describe('check-in and check-out', { skip: SKIP }, () => {
 
   test('check-in counts against the write budget: the 31st write in a minute is rate_limited', async (t) => {
     const w = await world(t);
-    for (let i = 0; i < 30; i++) await w.db.rpc(w.sup, 'save_day', { p_date: await w.db.today(), p_rows: [{ employee_id: w.e1.id, status: 'P' }] });
+    for (let i = 0; i < 30; i++) await w.db.rpc(w.sup, 'save_day', { p_date: await w.db.workday(), p_rows: [{ employee_id: w.e1.id, status: 'P' }] });
     await rejectsWith(w.db.rpc(w.sup, 'check_in'), 'rate_limited');
   });
 

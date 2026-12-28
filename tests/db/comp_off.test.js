@@ -151,7 +151,7 @@ describe('get_comp_off visibility', { skip: SKIP }, () => {
 
   test('saving through save_day (not just seeding) moves the balance: Sunday P earns, a later CO uses it', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     const sunday = sundayOnOrBefore(today);
     const monday = addDays(sunday, -6);
     // A Sunday from private.sunday_rule_from() (2026-12-18) earns for labourers only: use one, or the test breaks with the date.

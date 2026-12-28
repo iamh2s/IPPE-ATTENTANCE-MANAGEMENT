@@ -1,7 +1,7 @@
 // upsert_employee, set_active, set_role, set_supervisor, last-HR guard (docs/CONTRACT.md sections 3 and 6).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { world, rejectsWith, denied, SKIP, row, addDepartments } from './harness.js';
+import { world, rejectsWith, denied, SKIP, row, addDepartments, addDays } from './harness.js';
 
 const PROFILE_KEYS = ['active', 'date_of_leaving', 'department', 'doj', 'email', 'emp_code', 'full_name', 'id', 'is_owner', 'phone', 'role', 'supervisor_id', 'wfh_eligible', 'worker_type'];
 const upsert = (w, who, p) => w.db.rpc(who, 'upsert_employee', { p });
@@ -338,10 +338,11 @@ describe('set_role', { skip: SKIP }, () => {
   test('a new HR has HR powers at once; a demoted HR loses them at once', async (t) => {
     const w = await world(t);
     await setRole(w, w.hr, w.e1, 'hr');
-    const audit = await w.db.rpc(w.e1, 'get_audit', { p_from: '2026-12-01', p_to: '2026-12-31' });
+    const around = { p_from: addDays(await w.db.today(), -1), p_to: addDays(await w.db.today(), 1) };
+    const audit = await w.db.rpc(w.e1, 'get_audit', around);
     assert.ok(audit.some((r) => r.action === 'role_change'), 'the new HR can read the audit log');
     await setRole(w, w.hr, w.e1, 'employee');
-    await rejectsWith(w.db.rpc(w.e1, 'get_audit', { p_from: '2026-12-01', p_to: '2026-12-31' }), 'forbidden');
+    await rejectsWith(w.db.rpc(w.e1, 'get_audit', around), 'forbidden');
   });
 
   test('an unknown role name is invalid_input and changes nothing', async (t) => {
@@ -391,7 +392,7 @@ describe('set_role', { skip: SKIP }, () => {
 
 describe('set_supervisor', { skip: SKIP }, () => {
   const setSup = (w, who, emp, sup) => w.db.rpc(who, 'set_supervisor', { p_employee: emp.id, p_supervisor: sup ? sup.id : null });
-  const day = (w) => w.db.today();
+  const day = (w) => w.db.workday();
 
   test('HR assigns a supervisor: the supervisor can now mark that person, and it is audited as team_change', async (t) => {
     const w = await world(t);

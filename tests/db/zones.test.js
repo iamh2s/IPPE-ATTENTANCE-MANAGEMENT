@@ -209,7 +209,7 @@ describe('which zones apply to whom', { skip: SKIP }, () => {
     const fns = await w.db.sql(`select pg_get_function_arguments(p.oid) as a from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'check_in'`);
     assert.equal(fns.length, 1);
     assert.match(fns[0].a, /p_lat double precision DEFAULT NULL.*p_lng double precision DEFAULT NULL.*p_accuracy double precision DEFAULT NULL/);
-    assert.ok(await w.db.rpc(w.e1, 'check_in'));
+    assert.ok(await w.db.withClock(AT('04:00'), () => w.db.rpc(w.e1, 'check_in')));
   });
 });
 

@@ -145,6 +145,11 @@ export async function createDb() {
     async today() {
       return (await db.sql(`select private.today()::text as d`))[0].d;
     },
+    /** Today, or the day before when today is a Sunday: a supervisor cannot mark an off day (Sundays and holidays are HR's). */
+    async workday() {
+      const d = await db.today();
+      return new Date(`${d}T00:00:00Z`).getUTCDay() === 0 ? addDays(d, -1) : d;
+    },
     /**
      * Run fn with the database clock pinned to an instant (ISO string). PGlite reads Date.now(), so this moves
      * now() for every statement inside fn. Tests in one file run one after another, so the patch cannot leak.

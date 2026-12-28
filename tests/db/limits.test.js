@@ -26,13 +26,13 @@ describe('write RPCs share one limit: 30 calls per user per minute', { skip: SKI
     test(`${name}: the 31st call in a minute is rate_limited`, async (t) => {
       const w = await world(t);
       const hr = await w.db.addPerson({ role: 'hr' }); // a fresh user, so a limit shared between RPCs cannot hide anything
-      await hitLimit(make(w, hr, await w.db.today()), WRITE_LIMIT);
+      await hitLimit(make(w, hr, await w.db.workday()), WRITE_LIMIT);
     });
   }
 
   test('a rate limited save_day changes nothing', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     const hr = await w.db.addPerson({ role: 'hr' });
     for (let i = 0; i < WRITE_LIMIT; i++) await w.db.rpc(hr, 'save_day', { p_date: today, p_rows: [row(w.e1, 'P')] });
     await rejectsWith(w.db.rpc(hr, 'save_day', { p_date: today, p_rows: [row(w.e1, 'A'), row(w.e2, 'A')] }), 'rate_limited');
@@ -42,7 +42,7 @@ describe('write RPCs share one limit: 30 calls per user per minute', { skip: SKI
 
   test('the limit is per user: someone else is not affected', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     await hitLimit(writes.save_day(w, w.hr, today), WRITE_LIMIT);
     assert.equal((await w.db.rpc(w.hr2, 'save_day', { p_date: today, p_rows: [row(w.e2, 'P')] })).saved, 1);
     assert.equal((await w.db.rpc(w.sup, 'save_day', { p_date: today, p_rows: [row(w.e1, 'P')] })).saved, 1);
@@ -50,7 +50,7 @@ describe('write RPCs share one limit: 30 calls per user per minute', { skip: SKI
 
   test('the window slides: after a minute passes the user can call again', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     const call = writes.save_day(w, w.hr, today);
     await hitLimit(call, WRITE_LIMIT);
     await w.db.ageRateLog('2 minutes');
@@ -96,7 +96,7 @@ describe('rate classes: all writes share one budget, all reads another', { skip:
 
   test('30 writes spread over all six write RPCs use up the budget: the 31st of any of them is rate_limited', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     const hr = await w.db.addPerson({ role: 'hr' });
     const calls = writeCalls(w, hr, today);
     for (let i = 0; i < WRITE_LIMIT; i++) await calls[i % calls.length]();
@@ -105,7 +105,7 @@ describe('rate classes: all writes share one budget, all reads another', { skip:
 
   test('so cycling through the write RPCs does not give 6 x 30 calls', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     const hr = await w.db.addPerson({ role: 'hr' });
     const calls = writeCalls(w, hr, today);
     let ok = 0;
@@ -125,7 +125,7 @@ describe('rate classes: all writes share one budget, all reads another', { skip:
 
   test('writes and reads are separate budgets: exhausting one leaves the other open', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     const hr = await w.db.addPerson({ role: 'hr' });
     const writes = writeCalls(w, hr, today);
     const reads = readCalls(w, hr);
@@ -141,7 +141,7 @@ describe('rate classes: all writes share one budget, all reads another', { skip:
 
   test('the budget is per user', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     const a = await w.db.addPerson({ role: 'hr' });
     const b = await w.db.addPerson({ role: 'hr' });
     const calls = writeCalls(w, a, today);
@@ -160,7 +160,7 @@ describe('size caps', { skip: SKIP }, () => {
 
   test('save_day takes up to 500 rows and refuses 501 (too_many_rows), saving nothing', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     const ids = (await bulk(w, MAX_ROWS + 1)).map((r) => r.id);
     const rows = (n) => ids.slice(0, n).map((id) => ({ employee_id: id, status: 'P', note: null }));
     await rejectsWith(w.db.rpc(w.hr, 'save_day', { p_date: today, p_rows: rows(MAX_ROWS + 1) }), 'too_many_rows');
@@ -171,7 +171,7 @@ describe('size caps', { skip: SKIP }, () => {
 
   test('read ranges: 366 days pass, 367 do not (get_attendance and get_audit)', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     const from = addDays(today, -400);
     await rejectsWith(w.db.rpc(w.hr, 'get_attendance', { p_from: from, p_to: addDays(from, 367) }), 'range_too_large');
     assert.deepEqual(await w.db.rpc(w.hr, 'get_attendance', { p_from: from, p_to: addDays(from, 366) }), []);
@@ -181,7 +181,7 @@ describe('size caps', { skip: SKIP }, () => {
 
   test('a year of marking for one person comes back whole through get_attendance (no silent 1000 row cut)', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     await w.db.sql(
       `insert into public.attendance (employee_id, att_date, status)
        select $1, $2::date - g, 'P' from generate_series(0, 365) g`,

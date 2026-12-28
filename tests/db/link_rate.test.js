@@ -41,7 +41,7 @@ describe('link_profile: 10 calls per user per minute, its own class', { skip: SK
 
   test('link calls use none of the read or write budget', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     for (let i = 0; i < LINK_LIMIT; i++) await link(w, w.sup);
     for (let i = 0; i < READ_LIMIT; i++) await w.db.rpc(w.sup, 'get_comp_off', {});
     await rejectsWith(w.db.rpc(w.sup, 'get_comp_off', {}), 'rate_limited');
@@ -51,7 +51,7 @@ describe('link_profile: 10 calls per user per minute, its own class', { skip: SK
 
   test('a full read and write budget does not block signing in', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     for (let i = 0; i < READ_LIMIT; i++) await w.db.rpc(w.sup, 'get_comp_off', {});
     for (let i = 0; i < WRITE_LIMIT; i++) await w.db.rpc(w.sup, 'save_day', { p_date: today, p_rows: [row(w.e1, i % 2 ? 'A' : 'P')] });
     await rejectsWith(w.db.rpc(w.sup, 'get_comp_off', {}), 'rate_limited');

@@ -28,7 +28,7 @@ describe('upsert_status_code', { skip: SKIP }, () => {
   test('a new code can be used in save_day at once and every user can read it', async (t) => {
     const w = await world(t);
     await upsertCode(w, w.hr, { code: 'WO', label: 'Weekly off' });
-    assert.equal((await w.db.rpc(w.hr, 'save_day', { p_date: await w.db.today(), p_rows: [row(w.e1, 'WO')] })).saved, 1);
+    assert.equal((await w.db.rpc(w.hr, 'save_day', { p_date: await w.db.workday(), p_rows: [row(w.e1, 'WO')] })).saved, 1);
     assert.ok((await w.db.query(w.e1, `select code from public.status_codes`)).some((r) => r.code === 'WO'));
   });
 
@@ -41,7 +41,7 @@ describe('upsert_status_code', { skip: SKIP }, () => {
 
   test('a deactivated code stops being accepted by save_day, old rows keep their status', async (t) => {
     const w = await world(t);
-    const day = await w.db.today();
+    const day = await w.db.workday();
     await w.db.rpc(w.hr, 'save_day', { p_date: day, p_rows: [row(w.e1, 'SL')] });
     await upsertCode(w, w.hr, { code: 'SL', active: false });
     await rejectsWith(w.db.rpc(w.hr, 'save_day', { p_date: addDays(day, -1), p_rows: [row(w.e1, 'SL')] }), 'unknown_code');
@@ -102,7 +102,7 @@ describe('upsert_status_code', { skip: SKIP }, () => {
 describe('audit trail', { skip: SKIP }, () => {
   test('save_day: insert, update and delete each leave one row with the right old and new value', async (t) => {
     const w = await world(t);
-    const day = await w.db.today();
+    const day = await w.db.workday();
     const save = (status) => w.db.rpc(w.hr, 'save_day', { p_date: day, p_rows: [row(w.e1, status)] });
     await save('P');
     await save('A');
@@ -114,7 +114,7 @@ describe('audit trail', { skip: SKIP }, () => {
 
   test('a note is recorded with the value', async (t) => {
     const w = await world(t);
-    await w.db.rpc(w.hr, 'save_day', { p_date: await w.db.today(), p_rows: [row(w.e1, 'P', 'came late')] });
+    await w.db.rpc(w.hr, 'save_day', { p_date: await w.db.workday(), p_rows: [row(w.e1, 'P', 'came late')] });
     const [r] = await w.db.auditFor(w.e1, 'insert');
     assert.ok(r.new_value.startsWith('P'));
     assert.ok(r.new_value.includes('came late'));
@@ -122,7 +122,7 @@ describe('audit trail', { skip: SKIP }, () => {
 
   test('a supervisor’s change is attributed to the supervisor', async (t) => {
     const w = await world(t);
-    await w.db.rpc(w.sup, 'save_day', { p_date: await w.db.today(), p_rows: [row(w.e1, 'P')] });
+    await w.db.rpc(w.sup, 'save_day', { p_date: await w.db.workday(), p_rows: [row(w.e1, 'P')] });
     assert.equal((await w.db.auditFor(w.e1, 'insert'))[0].changed_by, w.sup.id);
   });
 
@@ -182,7 +182,7 @@ describe('get_audit', { skip: SKIP }, () => {
 
   test('rows have exactly the contract fields', async (t) => {
     const w = await world(t);
-    await w.db.rpc(w.hr, 'save_day', { p_date: await w.db.today(), p_rows: [row(w.e1, 'P')] });
+    await w.db.rpc(w.hr, 'save_day', { p_date: await w.db.workday(), p_rows: [row(w.e1, 'P')] });
     const [r] = await audit(w, w.hr);
     assert.deepEqual(Object.keys(r).sort(), AUDIT_KEYS);
     assert.deepEqual({ action: r.action, old: r.old_value, new: r.new_value, by: r.changed_by, emp: r.employee_id }, { action: 'insert', old: null, new: 'P', by: w.hr.id, emp: w.e1.id });
@@ -191,7 +191,7 @@ describe('get_audit', { skip: SKIP }, () => {
 
   test('newest first', async (t) => {
     const w = await world(t);
-    const day = await w.db.today();
+    const day = await w.db.workday();
     for (const s of ['P', 'A', 'OD', 'SL']) await w.db.rpc(w.hr, 'save_day', { p_date: day, p_rows: [row(w.e1, s)] });
     const rows = await audit(w, w.hr, { p_employee: w.e1.id });
     assert.deepEqual(rows.map((r) => r.new_value), ['SL', 'OD', 'A', 'P']);
@@ -201,7 +201,7 @@ describe('get_audit', { skip: SKIP }, () => {
 
   test('filters by employee', async (t) => {
     const w = await world(t);
-    const day = await w.db.today();
+    const day = await w.db.workday();
     await w.db.rpc(w.hr, 'save_day', { p_date: day, p_rows: [row(w.e1, 'P'), row(w.e2, 'A')] });
     const only1 = await audit(w, w.hr, { p_employee: w.e1.id });
     assert.deepEqual(only1.map((r) => r.employee_id), [w.e1.id]);
@@ -237,7 +237,7 @@ describe('get_audit', { skip: SKIP }, () => {
 
   test('pages with p_limit and p_offset without gaps or repeats', async (t) => {
     const w = await world(t);
-    const day = await w.db.today();
+    const day = await w.db.workday();
     for (const s of ['P', 'A', 'OD', 'SL', 'CL']) await w.db.rpc(w.hr, 'save_day', { p_date: day, p_rows: [row(w.e1, s)] });
     const full = await audit(w, w.hr, { p_employee: w.e1.id });
     const p1 = await audit(w, w.hr, { p_employee: w.e1.id, p_limit: 2, p_offset: 0 });

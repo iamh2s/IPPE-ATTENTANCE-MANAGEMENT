@@ -9,7 +9,7 @@ const get = (w, who, from, to, emp) => w.db.rpc(who, 'get_attendance', { p_from:
 describe('save_day', { skip: SKIP }, () => {
   test('HR saves rows for several people and gets {saved, deleted}; rows carry marked_by and note', async (t) => {
     const w = await world(t);
-    const day = await w.db.today();
+    const day = await w.db.workday();
     const r = await save(w, w.hr, day, [row(w.e1, 'P'), row(w.e4, 'A', 'sick call')]);
     assert.deepEqual(r, { saved: 2, deleted: 0 });
     const [a] = await w.db.attendanceOf(w.e1);
@@ -20,7 +20,7 @@ describe('save_day', { skip: SKIP }, () => {
 
   test('saving the same payload again is safe: still one row per person and day', async (t) => {
     const w = await world(t);
-    const day = await w.db.today();
+    const day = await w.db.workday();
     const rows = [row(w.e1, 'P'), row(w.e2, 'OD')];
     await save(w, w.hr, day, rows);
     const again = await save(w, w.hr, day, rows);
@@ -32,7 +32,7 @@ describe('save_day', { skip: SKIP }, () => {
 
   test('changing a status overwrites the row, records who changed it and moves updated_at', async (t) => {
     const w = await world(t);
-    const day = await w.db.today();
+    const day = await w.db.workday();
     await save(w, w.hr, day, [row(w.e1, 'A')]);
     const [{ t: before }] = await w.db.sql(`select updated_at::text as t from public.attendance where employee_id = $1`, [w.e1.id]);
     await save(w, w.sup, day, [row(w.e1, 'P', 'came late')]);
@@ -45,7 +45,7 @@ describe('save_day', { skip: SKIP }, () => {
 
   test('every status code is accepted for a normal employee except WFH', async (t) => {
     const w = await world(t);
-    const day = await w.db.today();
+    const day = await w.db.workday();
     const codes = ['P', 'A', 'OD', 'PERM', 'HL', 'CL', 'SL', 'LOP', 'CO', 'HOL'];
     for (const [i, code] of codes.entries()) assert.equal((await save(w, w.hr, addDays(day, -i), [row(w.e1, code)])).saved, 1, code);
     assert.deepEqual((await w.db.attendanceOf(w.e1)).map((r) => r.status).sort(), [...codes].sort());
@@ -53,7 +53,7 @@ describe('save_day', { skip: SKIP }, () => {
 
   test('note: 500 characters are fine, 501 are refused and nothing is saved', async (t) => {
     const w = await world(t);
-    const day = await w.db.today();
+    const day = await w.db.workday();
     assert.equal((await save(w, w.hr, day, [row(w.e1, 'P', 'x'.repeat(500))])).saved, 1);
     await rejectsWith(save(w, w.hr, addDays(day, -1), [row(w.e1, 'P', 'x'.repeat(501))]), 'invalid_input');
     assert.equal((await w.db.attendanceOf(w.e1)).length, 1);
@@ -62,7 +62,7 @@ describe('save_day', { skip: SKIP }, () => {
   describe('delete (status null)', () => {
     test('HR deletes an existing row; deleting a missing row reports 0', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       await save(w, w.hr, day, [row(w.e1, 'P')]);
       assert.deepEqual(await save(w, w.hr, day, [row(w.e1, null)]), { saved: 0, deleted: 1 });
       assert.deepEqual(await w.db.attendanceOf(w.e1), []);
@@ -71,7 +71,7 @@ describe('save_day', { skip: SKIP }, () => {
 
     test('a supervisor may not delete, even for their own team', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       await save(w, w.hr, day, [row(w.e1, 'P')]);
       await rejectsWith(save(w, w.sup, day, [row(w.e1, null)]), 'forbidden');
       assert.equal((await w.db.attendanceOf(w.e1)).length, 1);
@@ -79,7 +79,7 @@ describe('save_day', { skip: SKIP }, () => {
 
     test('an employee may not delete or save anything', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       await save(w, w.hr, day, [row(w.e1, 'P')]);
       await rejectsWith(save(w, w.e1, day, [row(w.e1, null)]), 'forbidden');
       await rejectsWith(save(w, w.e1, day, [row(w.e1, 'P')]), 'forbidden');
@@ -90,7 +90,7 @@ describe('save_day', { skip: SKIP }, () => {
   describe('status codes', () => {
     test('an unknown code, a lower case code and a deactivated code are unknown_code', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       await rejectsWith(save(w, w.hr, day, [row(w.e1, 'ZZZ')]), 'unknown_code');
       await rejectsWith(save(w, w.hr, day, [row(w.e1, 'p')]), 'unknown_code');
       await w.db.rpc(w.hr, 'upsert_status_code', { p: { code: 'SL', active: false } });
@@ -100,7 +100,7 @@ describe('save_day', { skip: SKIP }, () => {
 
     test('WFH: HR may set it for an eligible employee only', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       assert.equal((await save(w, w.hr, day, [row(w.wfh, 'WFH')])).saved, 1);
       await rejectsWith(save(w, w.hr, day, [row(w.e1, 'WFH')]), 'wfh_not_allowed');
       assert.deepEqual(await w.db.attendanceOf(w.e1), []);
@@ -108,14 +108,14 @@ describe('save_day', { skip: SKIP }, () => {
 
     test('WFH: a supervisor may never set it, even for an eligible team member', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       await rejectsWith(save(w, w.sup, day, [row(w.wfh, 'WFH')]), 'forbidden');
       assert.deepEqual(await w.db.attendanceOf(w.wfh), []);
     });
 
     test('WFH eligibility is checked when saving: switching it off blocks the next WFH save', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       await w.db.rpc(w.hr, 'upsert_employee', { p: { id: w.wfh.id, wfh_eligible: false } });
       await rejectsWith(save(w, w.hr, day, [row(w.wfh, 'WFH')]), 'wfh_not_allowed');
     });
@@ -124,41 +124,41 @@ describe('save_day', { skip: SKIP }, () => {
   describe('supervisor scope', () => {
     test('can mark own team members', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       assert.deepEqual(await save(w, w.sup, day, [row(w.e1, 'P'), row(w.e2, 'A'), row(w.wfh, 'OD')]), { saved: 3, deleted: 0 });
     });
 
     test('cannot mark someone else’s team, an unassigned employee, an HR, or another supervisor', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       for (const target of [w.e4, w.free, w.hr, w.sup2]) await rejectsWith(save(w, w.sup, day, [row(target, 'P')]), 'forbidden');
     });
 
     test('cannot mark themselves', async (t) => {
       const w = await world(t);
-      await rejectsWith(save(w, w.sup, await w.db.today(), [row(w.sup, 'P')]), 'forbidden');
+      await rejectsWith(save(w, w.sup, await w.db.workday(), [row(w.sup, 'P')]), 'forbidden');
       assert.deepEqual(await w.db.attendanceOf(w.sup), []);
       // Defence in depth: even if bad data (SQL editor) made a supervisor their own supervisor, they still cannot mark themselves.
       await w.db.sql(`update public.profiles set supervisor_id = id where id = $1`, [w.sup.id]);
-      await rejectsWith(save(w, w.sup, await w.db.today(), [row(w.sup, 'P')]), 'forbidden');
+      await rejectsWith(save(w, w.sup, await w.db.workday(), [row(w.sup, 'P')]), 'forbidden');
       assert.deepEqual(await w.db.attendanceOf(w.sup), []);
     });
 
     test('a deactivated team member cannot be marked', async (t) => {
       const w = await world(t);
-      await rejectsWith(save(w, w.sup, await w.db.today(), [row(w.off, 'P')]), 'invalid_input');
+      await rejectsWith(save(w, w.sup, await w.db.workday(), [row(w.off, 'P')]), 'invalid_input');
     });
 
     test('all or nothing: one forbidden row in the batch saves nothing', async (t) => {
       const w = await world(t);
-      await rejectsWith(save(w, w.sup, await w.db.today(), [row(w.e1, 'P'), row(w.e2, 'P'), row(w.e4, 'P')]), 'forbidden');
+      await rejectsWith(save(w, w.sup, await w.db.workday(), [row(w.e1, 'P'), row(w.e2, 'P'), row(w.e4, 'P')]), 'forbidden');
       assert.deepEqual(await w.db.attendanceOf(w.e1), []);
       assert.deepEqual(await w.db.attendanceOf(w.e2), []);
     });
 
     test('a supervisor demoted to employee can no longer mark the team; promoted back they can', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       await w.db.rpc(w.hr, 'set_role', { p_profile: w.sup.id, p_role: 'employee' });
       await rejectsWith(save(w, w.sup, day, [row(w.e1, 'P')]), 'forbidden');
       await w.db.rpc(w.hr, 'set_role', { p_profile: w.sup.id, p_role: 'supervisor' });
@@ -167,10 +167,15 @@ describe('save_day', { skip: SKIP }, () => {
   });
 
   describe('date window (today is Asia/Kolkata)', () => {
+    // Sundays are HR's, so the supervisor-window tests pin the clock to a Wednesday (today - 7 is then a Wednesday too).
+    const WED = '2026-12-16T06:00:00Z';
+
     test('a supervisor can save from today - 7 up to today, both ends included', async (t) => {
       const w = await world(t);
-      const today = await w.db.today();
-      for (const d of [today, addDays(today, -1), addDays(today, -7)]) assert.equal((await save(w, w.sup, d, [row(w.e1, 'P')])).saved, 1, d);
+      await w.db.withClock(WED, async () => {
+        const today = await w.db.today();
+        for (const d of [today, addDays(today, -1), addDays(today, -7)]) assert.equal((await save(w, w.sup, d, [row(w.e1, 'P')])).saved, 1, d);
+      });
     });
 
     test('a supervisor outside that window gets date_locked and nothing is saved or audited', async (t) => {
@@ -235,9 +240,11 @@ describe('save_day', { skip: SKIP }, () => {
     for (const tz of ZONES) {
       test(`the supervisor window is the same with the session time zone set to ${tz}`, async (t) => {
         const w = await world(t);
-        const today = await w.db.today();
-        for (const d of [today, addDays(today, -7)]) assert.equal((await saveIn(w, w.sup, tz, d, [row(w.e1, 'P')])).saved >= 0, true, d);
-        for (const d of [addDays(today, 1), addDays(today, -8)]) await rejectsWith(saveIn(w, w.sup, tz, d, [row(w.e1, 'P')]), 'date_locked');
+        await w.db.withClock(WED, async () => {
+          const today = await w.db.today();
+          for (const d of [today, addDays(today, -7)]) assert.equal((await saveIn(w, w.sup, tz, d, [row(w.e1, 'P')])).saved >= 0, true, d);
+          for (const d of [addDays(today, 1), addDays(today, -8)]) await rejectsWith(saveIn(w, w.sup, tz, d, [row(w.e1, 'P')]), 'date_locked');
+        });
       });
 
       test(`HR's +/- 366 day window is the same with the session time zone set to ${tz}`, async (t) => {
@@ -252,13 +259,13 @@ describe('save_day', { skip: SKIP }, () => {
   describe('all or nothing for HR too', () => {
     test('a bad code in the last row undoes the earlier saves', async (t) => {
       const w = await world(t);
-      await rejectsWith(save(w, w.hr, await w.db.today(), [row(w.e1, 'P'), row(w.e2, 'ZZZ')]), 'unknown_code');
+      await rejectsWith(save(w, w.hr, await w.db.workday(), [row(w.e1, 'P'), row(w.e2, 'ZZZ')]), 'unknown_code');
       assert.deepEqual(await w.db.attendanceOf(w.e1), []);
     });
 
     test('a bad row after a delete undoes the delete', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       await save(w, w.hr, day, [row(w.e1, 'P')]);
       await rejectsWith(save(w, w.hr, day, [row(w.e1, null), row(w.e2, 'WFH')]), 'wfh_not_allowed');
       assert.equal((await w.db.attendanceOf(w.e1)).length, 1);
@@ -266,7 +273,7 @@ describe('save_day', { skip: SKIP }, () => {
 
     test('no audit rows are left by a failed save', async (t) => {
       const w = await world(t);
-      await rejectsWith(save(w, w.hr, await w.db.today(), [row(w.e1, 'P'), row(w.e2, 'ZZZ')]), 'unknown_code');
+      await rejectsWith(save(w, w.hr, await w.db.workday(), [row(w.e1, 'P'), row(w.e2, 'ZZZ')]), 'unknown_code');
       assert.deepEqual(await w.db.auditFor(w.e1), []);
     });
   });
@@ -274,7 +281,7 @@ describe('save_day', { skip: SKIP }, () => {
   describe('who may call', () => {
     test('a Google user without a profile gets not_registered, a deactivated user gets inactive, anon is denied', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       await rejectsWith(save(w, w.stranger, day, [row(w.e1, 'P')]), 'not_registered');
       await rejectsWith(save(w, w.off, day, [row(w.e1, 'P')]), 'inactive');
       await denied(save(w, 'anon', day, [row(w.e1, 'P')]));
@@ -283,12 +290,12 @@ describe('save_day', { skip: SKIP }, () => {
     test('a deactivated HR loses access immediately', async (t) => {
       const w = await world(t);
       await w.db.rpc(w.hr, 'set_active', { p_profile: w.hr2.id, p_active: false });
-      await rejectsWith(save(w, w.hr2, await w.db.today(), [row(w.e1, 'P')]), 'inactive');
+      await rejectsWith(save(w, w.hr2, await w.db.workday(), [row(w.e1, 'P')]), 'inactive');
     });
 
     test('nobody marks or clears their own day, HR included; HR marks another HR (security Medium)', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       await rejectsWith(save(w, w.hr, day, [row(w.hr, 'P')]), 'forbidden');
       await rejectsWith(save(w, w.hr, day, [row(w.e1, 'P'), row(w.hr, 'P')]), 'forbidden');  // in a batch too, all or nothing
       assert.deepEqual(await w.db.attendanceOf(w.e1), []);
@@ -310,14 +317,14 @@ describe('save_day', { skip: SKIP }, () => {
 
     test('p_rows must be a non-empty JSON array', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       // a JS string passed to a jsonb argument is raw JSON text, so a JSON string value must be stringified
       for (const bad of [[], {}, null, JSON.stringify('P'), 5]) await rejectsWith(save(w, w.hr, day, bad), 'invalid_input');
     });
 
     test('an unknown, malformed or missing employee id is invalid_input', async (t) => {
       const w = await world(t);
-      const day = await w.db.today();
+      const day = await w.db.workday();
       await rejectsWith(save(w, w.hr, day, [{ employee_id: '00000000-0000-0000-0000-000000000000', status: 'P' }]), 'invalid_input');
       await rejectsWith(save(w, w.hr, day, [{ employee_id: 'not-a-uuid', status: 'P' }]), 'invalid_input');
       await rejectsWith(save(w, w.hr, day, [{ status: 'P' }]), 'invalid_input');
@@ -325,7 +332,7 @@ describe('save_day', { skip: SKIP }, () => {
 
     test('a deactivated employee cannot be marked, not even by HR', async (t) => {
       const w = await world(t);
-      await rejectsWith(save(w, w.hr, await w.db.today(), [row(w.off, 'P')]), 'invalid_input');
+      await rejectsWith(save(w, w.hr, await w.db.workday(), [row(w.off, 'P')]), 'invalid_input');
     });
   });
 });

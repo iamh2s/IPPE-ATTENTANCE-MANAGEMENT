@@ -216,7 +216,7 @@ describe('restore from the Drive backup (scripts/backup/restore.mjs)', { skip: S
    *  off, uuid keys that sort first and last, zones before the check-ins that point at them. Backed up in pages of 2. */
   async function backedUp(t) {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     await w.db.rpc(w.sup, 'save_day', { p_date: today, p_rows: [row(w.e1, 'P'), row(w.e2, 'A', 'sick, "flu"')] });
     await w.db.rpc(w.hr, 'upsert_status_code', { p: { code: 'TRN', label: 'Training – off site', present_value: 1 } });
     await w.db.rpc(w.hr, 'set_supervisor', { p_employee: w.e4.id, p_supervisor: w.sup.id });
@@ -287,7 +287,7 @@ back by 1:30', 'approved', $3, '2026-11-02 10:15:00+00', '2026-11-02 09:00:00+00
     }
     const hana = await db.addUser({ email: 'hana.hr@example.com' });
     assert.equal((await db.rpc(hana, 'link_profile')).id, w.hr.id);
-    assert.equal((await db.rpc(hana, 'save_day', { p_date: await db.today(), p_rows: [row(w.free, 'P')] })).saved, 1);
+    assert.equal((await db.rpc(hana, 'save_day', { p_date: await db.workday(), p_rows: [row(w.free, 'P')] })).saved, 1);
   });
 
   test('a database that already has people or attendance is refused and left as it was; --force replaces it, writing no audit rows', async (t) => {

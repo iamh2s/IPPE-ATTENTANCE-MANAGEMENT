@@ -2,12 +2,12 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { createDb, world, rejectsWith, denied, SKIP, SCHEMA_FILE, FIRST_HR_FILE, row } from './harness.js';
+import { createDb, world, rejectsWith, denied, SKIP, SCHEMA_FILE, FIRST_HR_FILE, row, addDays } from './harness.js';
 
 describe('schema.sql can be re-run on a live database', { skip: SKIP }, () => {
   test('re-running keeps all data, edited status codes and still locks everything down', async (t) => {
     const w = await world(t);
-    const today = await w.db.today();
+    const today = await w.db.workday();
     await w.db.rpc(w.hr, 'save_day', { p_date: today, p_rows: [row(w.e1, 'P', 'kept')] });
     await w.db.rpc(w.hr, 'upsert_status_code', { p: { code: 'P', label: 'Present (edited)', sort: 7 } });
     const count = async (table) => (await w.db.sql(`select count(*)::int as n from ${table}`))[0].n;
@@ -80,7 +80,7 @@ describe('first_hr.sql', { skip: SKIP || (!existsSync(FIRST_HR_FILE) && 'supabas
 
     const emp = await db.rpc(g, 'upsert_employee', { p: { email: 'first.employee@example.com', full_name: 'First Employee', emp_code: 'F1' } });
     assert.equal(emp.role, 'employee');
-    assert.equal((await db.rpc(g, 'get_audit', { p_from: '2026-01-01', p_to: '2026-12-31' })).length > 0, true);
+    assert.equal((await db.rpc(g, 'get_audit', { p_from: addDays(await db.today(), -1), p_to: addDays(await db.today(), 1) })).length > 0, true);
   });
 
   test('the email is lower-cased and trimmed', async (t) => {
