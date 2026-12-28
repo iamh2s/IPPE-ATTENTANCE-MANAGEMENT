@@ -445,7 +445,7 @@ RPCs fail with `raise exception '<code>'`. The frontend reads `error.message` an
 | `not_registered` | No linked profile for this Google account | "Your Google account is not registered. Contact HR." |
 | `inactive` | Profile deactivated | "Your account is deactivated. Contact HR." |
 | `forbidden` | Role or team does not allow this | "You don't have permission for this." |
-| `rate_limited` | Too many calls in one minute (section 9), including sign-ins | "Too many requests. Wait a minute and try again." |
+| `rate_limited` | Too many calls in one minute (section 9), including sign-ins. **Also `zone_delete_start`** when the caller has used their codes: 5 an hour, 10 an India day (spec O14, T-160) | "Too many requests. Wait a minute and try again." For `zone_delete_start` the screen says: "You've asked for too many codes. Each person can ask for 5 an hour and 10 a day. Try again later, or switch the zone off for now." |
 | `too_many_rows` | save_day or import_employees > 500 rows | "Too many rows in one save." |
 | `range_too_large` | Date span > 366 days or reversed | "Pick a range of 12 months or less." |
 | `wfh_not_allowed` | WFH for a non-eligible employee | "WFH is not allowed for this employee." |

@@ -179,6 +179,9 @@ function closeDelete(back) {
   if (back && z) $(`tr[data-zone="${z.id}"] .del`)?.focus();
 }
 
+// zone_delete_start's rate_limited is the cap on codes (backend: 5 a person an hour, 10 an India day), not the one-minute limit; docs/CONTRACT.md carries the same words.
+const CODE_CAP = "You've asked for too many codes. Each person can ask for 5 an hour and 10 a day. Try again later, or switch the zone off for now.";
+
 async function sendCode() {
   const z = deleting;
   if (!z) return;
@@ -188,7 +191,7 @@ async function sendCode() {
       got = await rpc('zone_delete_start', { p_id: z.id });
     } catch (e) {
       await ifGone(e);
-      throw e;
+      throw e?.code === 'rate_limited' ? CODE_CAP : e; // here the limit is the codes' own (fail() shows a string as it is)
     }
     $('#zone-del-sent').textContent = `We sent a 6-digit code to ${got.email_hint}. It works for 10 minutes.`; // the hint is the server's: first letter, dots, the domain
     $('#zone-del-send').hidden = true;

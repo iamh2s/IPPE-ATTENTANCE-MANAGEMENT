@@ -66,6 +66,7 @@ async function zones() {
   await flush();
 }
 const coded = (code) => Object.assign(new Error(code), { code });
+const CODE_CAP = "You've asked for too many codes. Each person can ask for 5 an hour and 10 a day. Try again later, or switch the zone off for now.";
 const rowButtons = () => page['#zone-table tbody'].all().filter((b) => b.tag === 'button');
 const button = (label) => rowButtons().find((b) => b.attrs['aria-label'] === label);
 const rpcs = (name) => calls.filter((c) => c[0] === name).map((c) => c[1]);
@@ -163,7 +164,7 @@ test('ZD-08 each refusal has its own plain message; the code is never echoed; ex
     if (step === 'start') page['#zone-del-send'].click();
     else await finish('123456');
     await flush();
-    assert.equal(page['#alert'].textContent, errorText({ code }), `${step} ${code}`);
+    assert.equal(page['#alert'].textContent, step === 'start' && code === 'rate_limited' ? CODE_CAP : errorText({ code }), `${step} ${code}`);
     texts.add(`${code}: ${page['#alert'].textContent}`);
     assert.doesNotMatch(page['#alert'].textContent, /123456/);
     if (code === 'code_expired') assert.equal(page['#zone-del-send'].hidden, false, 'ask again is one click away');
@@ -171,7 +172,7 @@ test('ZD-08 each refusal has its own plain message; the code is never echoed; ex
     reply = {};
   }
   for (const code of ['code_wrong', 'code_tries', 'code_expired', 'mail_cap']) assert.notEqual(errorText({ code }), errorText({ code: 'nope' }), `${code} has its own text`);
-  assert.equal(new Set([...texts].map((t) => t.split(': ')[1])).size, 5, 'five different messages: mail_cap, rate_limited, forbidden, invalid_input, code_expired');
+  assert.equal(new Set([...texts].map((t) => t.split(': ')[1])).size, 6, 'six different messages: mail_cap, the code cap, forbidden, invalid_input, code_expired, and the minute limit on finish');
 });
 
 test('ZD-09 Cancel closes the panel, sends nothing and returns focus to that zone\'s Delete button; Escape does the same', async () => {
@@ -214,4 +215,14 @@ test('ZD-12 the page has the delete panel: a labelled heading, a numeric one-tim
   for (const a of ['inputmode="numeric"', 'autocomplete="one-time-code"', 'maxlength="6"', 'pattern="[0-9]{6}"', 'required']) assert.ok(code.includes(a), a);
   assert.match(html, /No email after 2 minutes\? Ask again, or tell HR\./);
   assert.match(html, /<p id="zone-del-sent" class="note" role="status">/);
+});
+
+test('ZD-13 asking for a code too often (rate_limited from zone_delete_start) says the real caps, 5 an hour and 10 a day, and stays on step one; the contract carries the same words', async () => {
+  await open();
+  reply.zone_delete_start = coded('rate_limited');
+  page['#zone-del-send'].click();
+  await flush();
+  assert.equal(page['#alert'].textContent, CODE_CAP);
+  assert.equal(page['#zone-del-more'].hidden, true);
+  assert.match(readFileSync(new URL('../docs/CONTRACT.md', import.meta.url), 'utf8'), new RegExp(CODE_CAP.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 });
