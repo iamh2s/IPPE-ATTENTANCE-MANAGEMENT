@@ -542,6 +542,19 @@
         <button type="submit" class="btn primary">Save zone</button>
       </div>
     </form>
+    <form id="zone-del" class="card no-print" autocomplete="off" aria-labelledby="zone-del-h" hidden>
+      <h3 id="zone-del-h" tabindex="-1"></h3>
+      <p id="zone-del-ask"></p>
+      <p><button id="zone-del-send" type="button" class="btn danger">Email me a code</button></p>
+      <div id="zone-del-more" hidden>
+        <p id="zone-del-sent" class="note" role="status"></p>
+        <label class="field"><span>6-digit code</span><input id="zone-del-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
+        <p class="note">No email after 2 minutes? Ask again, or tell HR.</p>
+        <p><button id="zone-del-again" type="button" class="btn">Email me a new code</button></p>
+        <p><button type="submit" class="btn danger">Delete zone</button></p>
+      </div>
+      <p><button id="zone-del-cancel" type="button" class="btn">Cancel</button></p>
+    </form>
     <div class="table-wrap tall" tabindex="0" role="region" aria-label="Work zones table">
       <table id="zone-table">
         <caption>Work zones</caption>

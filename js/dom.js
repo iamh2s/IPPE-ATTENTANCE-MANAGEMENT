@@ -59,6 +59,10 @@ const ERRORS = {
   permission_too_long: 'For more than 2 hours, ask for a half-day leave.',
   off_day: 'That day is a Sunday or a company holiday. Only HR changes marks for those days, and OD or a permission cannot be asked or approved for them.',
   overtime_outside: 'Overtime must start at 6:30 PM or later.',
+  code_wrong: "That code isn't right. Check the email and try again.", // zone delete (Spec O13)
+  code_tries: 'Too many wrong tries. Ask for a new code.',
+  code_expired: 'This code has expired or was replaced. Ask for a new code.',
+  mail_cap: 'The app has sent all the emails it can today. Try again tomorrow, or switch the zone off for now.',
 };
 export const errorText = (e) =>
   typeof e === 'string' ? e : (ERRORS[e?.code] ?? 'Something went wrong. Check your connection, reload the page and try again.');

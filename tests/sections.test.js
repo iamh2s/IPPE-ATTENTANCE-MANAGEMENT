@@ -23,7 +23,7 @@ class N {
   all() { return this.kids.flatMap((k) => (typeof k === 'string' ? [] : [k, ...k.all()])); }
 }
 
-test('G-01 a zone with can_edit false has no Edit and no Deactivate; one with can_edit true has both', async () => {
+test('G-01 a zone with can_edit false has no Edit, Deactivate or Delete; one with can_edit true has all three', async () => {
   const page = new Proxy({}, { get: (o, k) => (o[k] ??= new N()) });
   globalThis.document = { querySelector: (s) => page[s], createElement: (t) => new N(t) };
   const zone = (o) => ({ id: 1, name: 'Site A', lat: 1, lng: 2, radius_m: 150, scope: 'everyone', active: true, created_by_name: 'Hari', can_edit: false, ...o });
@@ -32,7 +32,7 @@ test('G-01 a zone with can_edit false has no Edit and no Deactivate; one with ca
   m.init();
   await m.show();
   const labels = page['#zone-table tbody'].all().filter((b) => b.tag === 'button').map((b) => b.attrs['aria-label']);
-  assert.deepEqual(labels, ['Edit Mine', 'Deactivate Mine']);
+  assert.deepEqual(labels, ['Edit Mine', 'Deactivate Mine', 'Delete Mine']);
 });
 
 test('G-02 Zones and Requests open for supervisor and HR only, like Mark; an employee cannot reach them', () => {

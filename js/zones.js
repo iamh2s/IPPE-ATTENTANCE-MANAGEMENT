@@ -1,12 +1,13 @@
 // Work zones (supervisor, HR): a circle on the map where check-in is allowed. HR sees all zones; a supervisor sees the "everyone" zones and their own.
 // Only the server decides who may edit (can_edit) and what a zone applies to. Same list-and-form pattern as codes.js.
 import { rpc, state } from './api.js';
-import { $, el, emptyRow, run, say, fail, mapsLink } from './dom.js';
+import { $, el, emptyRow, run, say, fail, errorText, mapsLink } from './dom.js';
 import { zoneMap } from './map.js';
 import { RADIUS, MAX_ACCURACY_M, accuracyOk, zoneProblem, scopeLabel, here, whereError, parseMapsText } from './geo.js';
 
 let zones = [];
 let editing = null; // id of the zone in the form, or null for a new one
+let deleting = null; // the zone whose delete panel is open
 let map = null; // the map on this screen, once Leaflet has loaded; the number fields work without it
 
 export function init() {
@@ -14,6 +15,11 @@ export function init() {
   $('#zone-clear').addEventListener('click', reset);
   $('#zone-here').addEventListener('click', useHere);
   $('#zone-paste-go').addEventListener('click', fillFromPaste);
+  $('#zone-del-send').addEventListener('click', sendCode);
+  $('#zone-del-again').addEventListener('click', sendCode);
+  $('#zone-del-cancel').addEventListener('click', () => closeDelete(true));
+  $('#zone-del').addEventListener('submit', finishDelete);
+  $('#zone-del').addEventListener('keydown', (e) => e.key === 'Escape' && closeDelete(true));
   for (const id of ['#zone-lat', '#zone-lng']) $(id).addEventListener('input', () => pinFromFields(true));
   $('#zone-radius').addEventListener('input', () => pinFromFields(false));
   $('#zone-paste').addEventListener('keydown', (e) => {
@@ -152,6 +158,97 @@ async function toggle(z) {
   }, $('#sec-zones'));
 }
 
+// ---- delete a zone: two steps, both by the person (Spec O5, O12). The server emails the code and checks it; nothing here can skip a step. ----
+function askDelete(z) {
+  deleting = z;
+  $('#zone-del-h').textContent = `Delete zone ${z.name}?`;
+  $('#zone-del-ask').textContent = "This can't be undone. We'll email a code to the address you signed in with. Type it here to confirm.";
+  $('#zone-del-sent').textContent = '';
+  $('#zone-del-code').value = '';
+  $('#zone-del-more').hidden = true;
+  $('#zone-del-send').hidden = false;
+  $('#zone-del').hidden = false;
+  $('#zone-del-h').focus();
+}
+
+function closeDelete(back) {
+  const z = deleting;
+  deleting = null;
+  $('#zone-del').hidden = true;
+  $('#zone-del-code').value = '';
+  if (back && z) $(`tr[data-zone="${z.id}"] .del`)?.focus();
+}
+
+async function sendCode() {
+  const z = deleting;
+  if (!z) return;
+  await run(async () => {
+    let got;
+    try {
+      got = await rpc('zone_delete_start', { p_id: z.id });
+    } catch (e) {
+      await ifGone(e);
+      throw e;
+    }
+    $('#zone-del-sent').textContent = `We sent a 6-digit code to ${got.email_hint}. It works for 10 minutes.`; // the hint is the server's: first letter, dots, the domain
+    $('#zone-del-send').hidden = true;
+    $('#zone-del-more').hidden = false;
+    $('#zone-del-code').value = '';
+    $('#zone-del-code').focus();
+  }, $('#zone-del'));
+}
+
+async function finishDelete(ev) {
+  ev.preventDefault();
+  const z = deleting;
+  if (!z) return;
+  const code = $('#zone-del-code').value.trim();
+  if (!/^\d{6}$/.test(code)) {
+    fail('Type the 6 digits from the email.');
+    return $('#zone-del-code').focus(); // nothing was sent, so no try is used
+  }
+  await run(async () => {
+    let got;
+    try {
+      got = await rpc('zone_delete_finish', { p_id: z.id, p_code: code });
+    } catch (e) {
+      if (e?.code === 'code_expired') backToStepOne();
+      else await ifGone(e);
+      throw e; // run() shows the message for this code
+    }
+    if (got?.error === 'code_wrong') { // a wrong code is returned, not raised, so the server keeps the try
+      $('#zone-del-code').value = '';
+      fail(`${errorText({ code: 'code_wrong' })} ${got.tries_left} ${got.tries_left === 1 ? 'try' : 'tries'} left.`);
+      return $('#zone-del-code').focus();
+    }
+    if (got?.error) {
+      backToStepOne();
+      return fail({ code: got.error });
+    }
+    zones = await rpc('get_zones');
+    closeDelete(false);
+    if (editing === z.id) reset();
+    render();
+    say(`Deleted zone ${z.name}.`);
+    $('#h-zones').focus();
+  }, $('#zone-del'));
+}
+
+// The zone is gone or no longer yours (invalid_input, forbidden): close the panel and show the list as it now is.
+async function ifGone(e) {
+  if (e?.code !== 'forbidden' && e?.code !== 'invalid_input') return;
+  closeDelete(false);
+  zones = await rpc('get_zones').catch(() => zones);
+  render();
+}
+
+function backToStepOne() {
+  $('#zone-del-more').hidden = true;
+  $('#zone-del-send').hidden = false;
+  $('#zone-del-code').value = '';
+  $('#zone-del-send').focus();
+}
+
 function render() {
   drawMap();
   const role = state.me.role;
@@ -173,6 +270,7 @@ function render() {
             ? [
                 el('button', { type: 'button', class: 'btn small', 'aria-label': `Edit ${z.name}`, onclick: () => edit(z) }, 'Edit'),
                 el('button', { type: 'button', class: 'btn small toggle', 'aria-label': `${z.active ? 'Deactivate' : 'Activate'} ${z.name}`, onclick: () => toggle(z) }, z.active ? 'Deactivate' : 'Activate'),
+                el('button', { type: 'button', class: 'btn small danger del', 'aria-label': `Delete ${z.name}`, onclick: () => askDelete(z) }, 'Delete'),
               ]
             : el('span', { class: 'muted' }, 'Read only'),
           mapsLink(z.lat, z.lng, z.name),
