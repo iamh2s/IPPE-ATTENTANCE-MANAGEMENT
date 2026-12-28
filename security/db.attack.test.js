@@ -27,6 +27,8 @@ const asClaims = (db, claims, text, params = []) =>
 
 const userIdOf = async (db, profileId) => (await db.sql('select user_id from public.profiles where id = $1', [profileId]))[0].user_id;
 const yesterday = async (db) => addDays(await db.today(), -1);
+// The last day before today that is not a Sunday (an off day refuses a mark: off_day), so a test does not fail on Mondays.
+const lastWorkday = async (db) => { const d = await yesterday(db); return new Date(`${d}T00:00:00Z`).getUTCDay() === 0 ? addDays(d, -1) : d; };
 
 describe('C: catalog checks the tester does not make', { skip: SKIP }, () => {
   test('C-01 anon and authenticated hold no column or sequence privileges beyond SELECT on profiles and status_codes', async (t) => {
@@ -208,7 +210,7 @@ describe('I: IDOR and escalation through RPC arguments', { skip: SKIP }, () => {
 describe('S: save_day abuse', { skip: SKIP }, () => {
   test('S-06 mass assignment: marked_by, att_date, updated_at and id in a row are ignored; the audit names the caller', async (t) => {
     const w = await world(t);
-    const D = await yesterday(w.db);
+    const D = await lastWorkday(w.db);
     await w.db.rpc(w.sup, 'save_day', { p_date: D, p_rows: [{
       employee_id: w.e1.id, status: 'A', note: 'x', marked_by: w.hr.id, att_date: '2020-01-01',
       updated_at: '2000-01-01T00:00:00Z', id: 1, changed_by: w.hr.id }] });
@@ -505,7 +507,7 @@ describe('Z: zones and location (step B)', { skip: SKIP }, () => {
     assert.equal(r.d, iso.slice(0, 10));
   });
 
-  test('Z-06 a sent position appears in no table (public or private, rate log included) and in no error message, detail or hint', async (t) => {
+  test('Z-06 a sent position appears in no table (public or private, rate log included) but Spec N\'s three check-in columns, and in no error message, detail or hint', async (t) => {
     const w = await world(t);
     await w.db.addZone({ by: w.hr });
     const inside = { lat: 13.08271234567, lng: 80.27079876543 }, outside = { lat: 13.55512345678, lng: 80.27079876543 };
@@ -523,7 +525,8 @@ describe('Z: zones and location (step B)', { skip: SKIP }, () => {
     const tables = await w.db.sql(`select c.oid::regclass::text as t from pg_class c where c.relkind in ('r', 'p')
       and c.relnamespace in ('public'::regnamespace, 'private'::regnamespace)`);
     for (const { t: tbl } of tables) {
-      const hits = await w.db.sql(`select 1 from ${tbl} x where ${sent.map((_, i) => `row_to_json(x)::text like $${i + 1}`).join(' or ')}`,
+      // Spec N keeps the first check-in's position in checkins.in_lat, in_lng, in_accuracy_m (NP tests); nowhere else.
+      const hits = await w.db.sql(`select 1 from ${tbl} x where ${sent.map((_, i) => `(to_jsonb(x) - 'in_lat' - 'in_lng' - 'in_accuracy_m')::text like $${i + 1}`).join(' or ')}`,
         sent.map((s) => `%${s}%`));
       assert.deepEqual(hits, [], `${tbl} holds a sent coordinate`);
     }
@@ -918,5 +921,143 @@ describe('OT: overtime (slice O)', { skip: SKIP }, () => {
     }
     const [mine] = await at(w, () => w.db.rpc(w.hr, 'get_comp_off', { p_employee: w.e1.id }));
     assert.equal(Number(mine.earned), 0, 'at most 30 minutes a day were worked after 18:00 (today: 1 comp-off day)');
+  });
+});
+
+// Spec N (N4 to N9): the day's first check-in keeps the phone's position in public.checkins (in_lat, in_lng, in_accuracy_m).
+// Only HR reads it, it goes nowhere else (audit, corrections, export, rate log), and the nightly job erases it 90 days after its
+// day (THREAT_MODEL 5.29). The Drive backup carries it by design (N9). Todo until the backend lands the columns.
+describe('NP: check-in positions (Spec N)', { skip: SKIP }, () => {
+  const DAY = '2026-12-16';                  // a Wednesday
+  const MORNING = `${DAY}T04:00:00Z`;        // 09:30 India
+  const at = (w, fn, iso = MORNING) => w.db.withClock(iso, fn);
+  const POS = { lat: 13.08271357913, lng: 80.27072468024, acc: 11.97531 };  // inside HQ; digits no other value has
+  const DIGITS = ['1357913', '2468024', '97531'];
+  const KEYS = /"in_(lat|lng|accuracy_m)"/;
+  const sent = { p_lat: POS.lat, p_lng: POS.lng, p_accuracy: POS.acc };
+  const landed = async (t, db) => (await db.sql(`select 1 from information_schema.columns where table_schema = 'public'
+      and table_name = 'checkins' and column_name in ('in_lat', 'in_lng', 'in_accuracy_m')`)).length === 3
+    || (t.todo('pending Spec N: public.checkins has no in_lat, in_lng, in_accuracy_m yet'), false);
+  const leaks = (what, value) => {
+    const text = JSON.stringify(value ?? null);
+    return [...(KEYS.test(text) ? [`${what}: a position key`] : []), ...DIGITS.filter((d) => text.includes(d)).map((d) => `${what}: ${d}`)];
+  };
+  const setPositions = (db) => db.sql(`update public.checkins set in_lat = $1, in_lng = $2, in_accuracy_m = $3`, [POS.lat, POS.lng, POS.acc]);
+  // Every nightly job schema.sql schedules, run once as the scheduler would (no pg_cron in PGlite).
+  const nightly = (db) => [...readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8')
+    .matchAll(/cron\.schedule\('[\w-]+',\s*'[^']*',\s*'(select private\.\w+\(\))'\)/g)].map((m) => m[1]);
+
+  test('NP-01 no RPC gives a non-HR caller a saved position (keys or values); HR does see it', async (t) => {
+    const w = await world(t);
+    if (!(await landed(t, w.db))) return;
+    await w.db.addZone({ by: w.hr });
+    const found = [];
+    const name = (who) => ['e1', 'e2', 'sup', 'sup2', 'wfh', 'e4', 'hr'].find((k) => w[k] === who);
+    for (const who of [w.e1, w.e2, w.sup, w.wfh, w.e4, w.hr]) {
+      const r = await at(w, () => w.db.rpc(who, 'check_in', sent));
+      if (who !== w.hr) found.push(...leaks(`check_in reply to ${name(who)}`, r));  // N6: not even the person's own
+    }
+    await setPositions(w.db);  // every row of the day now holds a position, whatever check_in kept
+    for (const [fn, args] of [['ping_location', sent], ['check_out', sent]]) {
+      found.push(...leaks(`${fn} reply`, await at(w, () => w.db.rpc(w.e1, fn, args), `${DAY}T05:00:00Z`).catch(() => null)));
+    }
+    const targets = [undefined, w.e1.id, w.e2.id, w.sup.id, w.wfh.id, w.e4.id, w.hr.id];
+    for (const who of [w.e1, w.e2, w.sup, w.sup2, w.wfh, w.e4]) {
+      for (const id of targets) {
+        for (const [fn, key] of [['get_checkins', 'p_employee'], ['get_history', 'p_person']]) {
+          const args = { p_from: DAY, p_to: DAY, ...(id ? { [key]: id } : {}) };
+          found.push(...leaks(`${fn} as ${name(who)} for ${id ?? 'self'}`, await at(w, () => w.db.rpc(who, fn, args)).catch(() => null)));
+        }
+      }
+      found.push(...leaks(`get_corrections as ${name(who)}`, await at(w, () => w.db.rpc(who, 'get_corrections', { p_status: 'all' })).catch(() => null)));
+    }
+    assert.deepEqual(found, []);
+    // The positive control: HR (another HR, not the person) reads it, so the scan above is not empty by accident.
+    const hr = JSON.stringify(await at(w, () => w.db.rpc(w.hr2, 'get_checkins', { p_from: DAY, p_to: DAY, p_employee: w.e1.id })));
+    assert.ok(DIGITS.slice(0, 2).every((d) => hr.includes(d)), 'HR sees the saved position through get_checkins');
+    await denied(w.db.rpc('anon', 'get_checkins', { p_from: DAY, p_to: DAY }));
+  });
+
+  test('NP-02 a saved position reaches no other table and no audit, correction or export output', async (t) => {
+    const w = await world(t);
+    if (!(await landed(t, w.db))) return;
+    await w.db.addZone({ by: w.hr });
+    await at(w, () => w.db.rpc(w.e1, 'check_in', sent));
+    await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, check_out, in_lat, in_lng, in_accuracy_m)
+      values ($1, '2026-12-15', '2026-12-15T04:00:00Z', '2026-12-15T12:00:00Z', $2, $3, $4)`, [w.e1.id, POS.lat, POS.lng, POS.acc]);
+    await setPositions(w.db);
+    // A correction of a day with a position, decided by HR, and an HR mark of that day: the paths that copy check-in rows.
+    const [{ id }] = [await at(w, () => w.db.rpc(w.e1, 'request_correction', { p: { att_date: '2026-12-15', field: 'check_in', time: '09:15', reason: 'Late bus' } }))];
+    await at(w, () => w.db.rpc(w.hr, 'decide_correction', { p_id: id, p_approve: true }));
+    await at(w, () => w.db.rpc(w.hr, 'save_day', { p_date: '2026-12-15', p_rows: [row(w.e1, 'P')] }));
+    const found = [];
+    found.push(...leaks('export_all', await at(w, () => w.db.rpc(w.hr, 'export_all', { p_year: 2026 }))));
+    found.push(...leaks('get_audit', await at(w, () => w.db.rpc(w.hr, 'get_audit', { p_from: '2026-12-14', p_to: DAY }))));
+    found.push(...leaks('get_corrections', await at(w, () => w.db.rpc(w.hr, 'get_corrections', { p_status: 'all' }))));
+    const tables = await w.db.sql(`select c.oid::regclass::text as t from pg_class c where c.relkind in ('r', 'p')
+      and c.relnamespace in ('public'::regnamespace, 'private'::regnamespace)`);
+    for (const { t: tbl } of tables) {
+      // public.checkins keeps the three columns and nothing else of the position (no copy in a note or another column).
+      const rows = await w.db.sql(`select (to_jsonb(x) - 'in_lat' - 'in_lng' - 'in_accuracy_m')::text as r from ${tbl} x`);
+      found.push(...leaks(tbl, rows.map((r) => r.r)));
+    }
+    assert.deepEqual(found, []);
+    assert.equal((await w.db.sql(`select count(*)::int as n from public.checkins where in_lat is not null`))[0].n, 2, 'the control rows still hold positions');
+  });
+
+  test('NP-03 the nightly jobs erase a position once its day is over 90 days back, keep the times, and keep newer positions', async (t) => {
+    const w = await world(t);
+    if (!(await landed(t, w.db))) return;
+    const today = await w.db.today();
+    const days = { old: addDays(today, -91), edge: addDays(today, -89), recent: addDays(today, -1) };
+    const people = { old: w.e1, edge: w.e2, recent: w.e4 };
+    for (const [k, d] of Object.entries(days)) {
+      await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, check_out, in_lat, in_lng, in_accuracy_m)
+        values ($1, $2::date, ($2::date + time '04:00') at time zone 'UTC', ($2::date + time '12:00') at time zone 'UTC', $3, $4, $5)`,
+      [people[k].id, d, POS.lat, POS.lng, POS.acc]);
+    }
+    const jobs = nightly(w.db);
+    assert.ok(jobs.length >= 3, `the nightly jobs: ${jobs}`);
+    for (let run = 1; run <= 2; run++) for (const job of jobs) await w.db.sql(job);  // twice: the erase is idempotent
+    const got = Object.fromEntries((await w.db.sql(`select att_date::text as d, in_lat, in_lng, in_accuracy_m, check_in is not null and check_out is not null as times
+      from public.checkins where att_date in ($1::date, $2::date, $3::date)`, [days.old, days.edge, days.recent])).map((r) => [r.d, r]));
+    assert.deepEqual(got[days.old], { d: days.old, in_lat: null, in_lng: null, in_accuracy_m: null, times: true }, 'over 90 days: erased, times kept');
+    for (const d of [days.edge, days.recent]) assert.ok(got[d].in_lat !== null && got[d].in_accuracy_m !== null, `${d}: still within 90 days`);
+  });
+
+  test('NP-04 ping_location, a later ON and check_out never store or replace a position', async (t) => {
+    const w = await world(t);
+    if (!(await landed(t, w.db))) return;
+    await w.db.addZone({ by: w.hr });
+    await at(w, () => w.db.rpc(w.e1, 'check_in', sent));
+    const first = await w.db.sql(`select in_lat, in_lng, in_accuracy_m from public.checkins where employee_id = $1`, [w.e1.id]);
+    const moved = { p_lat: 13.08270011223, p_lng: 80.27070044556, p_accuracy: 8.86421 };  // digits that occur in no POS value
+    await at(w, () => w.db.rpc(w.e1, 'ping_location', moved), `${DAY}T05:00:00Z`);
+    await at(w, () => w.db.rpc(w.e1, 'check_out', moved), `${DAY}T06:00:00Z`).catch(() => {});
+    await at(w, () => w.db.rpc(w.e1, 'check_in', moved), `${DAY}T07:00:00Z`).catch(() => {});
+    await at(w, () => w.db.rpc(w.e2, 'ping_location', moved), `${DAY}T05:00:00Z`).catch(() => {}); // not checked in
+    assert.deepEqual(await w.db.sql(`select in_lat, in_lng, in_accuracy_m from public.checkins where employee_id = $1`, [w.e1.id]), first);
+    const all = JSON.stringify(await w.db.sql(`select to_jsonb(x)::text as r from public.checkins x`));
+    assert.ok(!['0011223', '0044556', '86421'].some((d) => all.includes(d)), 'a later position is stored nowhere in checkins');
+  });
+
+  // The replies NP-01 does not call (overtime and holiday-work rows carry the day's times) all go through position_json,
+  // so the gate is checked once, for every role, and the code is held to it: a new reader of the columns fails here first.
+  test('NP-05 position_json gives the position to HR only, and every function naming the columns or dumping a check-in row is known', async (t) => {
+    const w = await world(t);
+    if (!(await landed(t, w.db))) return;
+    await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, in_lat, in_lng, in_accuracy_m)
+      values ($1, '2026-12-15', '2026-12-15T04:00:00Z', $2, $3, $4)`, [w.e1.id, POS.lat, POS.lng, POS.acc]);
+    const got = await w.db.sql(`select p.role, private.position_json(c, p) as j
+      from public.checkins c cross join public.profiles p`);
+    assert.ok(got.length >= 8, 'every profile was tried');
+    for (const { role, j } of got) assert.equal(Object.keys(j).length > 0, role === 'hr', `${role}: ${JSON.stringify(j)}`);
+    const fns = await w.db.sql(`select n.nspname || '.' || p.proname as f, p.prosrc as src from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname in ('public', 'private')`);
+    const naming = fns.filter((x) => /in_lat|in_lng|in_accuracy_m/.test(x.src)).map((x) => x.f).sort();
+    assert.deepEqual(naming, ['private.night_close', 'private.position_json', 'private.position_keys', 'public.check_in'],
+      'only the gate, the erase and the first check-in name the position columns (review any other)');
+    const dumps = fns.filter((x) => /public\.checkins/.test(x.src) && /to_jsonb\(\s*\w+\s*\)/.test(x.src) && !/position_keys\(\)/.test(x.src)).map((x) => x.f);
+    assert.deepEqual(dumps, [], 'a whole check-in row is turned into JSON only after private.position_keys() is removed');
   });
 });

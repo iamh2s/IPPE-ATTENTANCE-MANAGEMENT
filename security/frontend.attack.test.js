@@ -330,3 +330,99 @@ test('F-11 a session timeout calls supabase signOut and then reloads, even if si
   assert.match(ses, /if \(reason !== 'manual'\) \{[^}]*onEnd\(reason\);/, 'every non-manual end (idle, max, another tab) calls onEnd');
   assert.doesNotMatch(ses, /innerHTML|\.style\b|setAttribute\(\s*'style'/, 'panel text and look stay CSP-clean');
 });
+
+// ---------- Spec N (39fb341): Google Maps links (THREAT_MODEL 5.29) ----------
+// The address is built only from finite numbers on the globe, pasted text is read and never fetched or opened, and the
+// link opens with no opener and no referrer. Hostile values: anything a row, a paste or a tampered reply could carry.
+const geo = () => import(pathToFileURL(join(ROOT, 'js/geo.js')).href);
+const MAPS_FORM = /^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=(-?\d+(?:\.\d+)?(?:e-\d+)?),(-?\d+(?:\.\d+)?(?:e-\d+)?)$/;
+const HOSTILE = [NaN, Infinity, -Infinity, '12', '12.97', ' 12', '', null, undefined, true, {}, [], [12], { valueOf: () => 12 }, 12n,
+  180.000001, -180.000001, 1e308, -1e308, '12,77"><img src=x onerror=alert(1)>', 'javascript:alert(1)',
+  '12&query=evil', Symbol.iterator, () => 12, new Number(12)];
+
+test('FM-01 mapsUrl gives the one Google Maps form for finite numbers on the globe and "" for anything else', async () => {
+  const { mapsUrl } = await geo();
+  for (const [lat, lng] of [[0, 0], [90, 180], [-90, -180], [12.9716, 77.5946], [-0, 0], [13.08271357913, 80.27072468024], [1e-7, -1e-7]]) {
+    const u = mapsUrl(lat, lng), m = u.match(MAPS_FORM);
+    assert.ok(m, `${lat},${lng} -> ${u}`);
+    assert.deepEqual([Number(m[1]), Number(m[2])], [lat + 0, lng + 0]);
+    assert.equal(new URL(u).searchParams.get('query'), `${m[1]},${m[2]}`);
+  }
+  for (const bad of [90.000001, -90.000001]) assert.equal(mapsUrl(bad, 77.5), '', `lat ${bad}`);
+  for (const bad of HOSTILE) {
+    assert.equal(mapsUrl(bad, 77.5), '', `lat ${String(bad?.toString?.() ?? typeof bad)}`);
+    assert.equal(mapsUrl(12.9, bad), '', `lng ${String(bad?.toString?.() ?? typeof bad)}`);
+  }
+  // Fuzz: whatever goes in, the result is "" or exactly the form.
+  const pick = () => [Math.random() * 400 - 200, HOSTILE[Math.floor(Math.random() * HOSTILE.length)]][Math.floor(Math.random() * 2)];
+  for (let i = 0; i < 5000; i++) { const u = mapsUrl(pick(), pick()); assert.ok(u === '' || MAPS_FORM.test(u), u); }
+});
+
+test('FM-02 parseMapsText never opens or fetches anything, and returns only numbers on the globe or a problem', async (t) => {
+  const { parseMapsText } = await geo();
+  const calls = [];
+  const trap = (name) => function () { calls.push(name); throw new Error(`${name} called`); };
+  const saved = {};
+  for (const name of ['fetch', 'XMLHttpRequest', 'Image', 'WebSocket', 'EventSource', 'open', 'importScripts']) {
+    saved[name] = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value: trap(name), configurable: true, writable: true });
+  }
+  t.after(() => { for (const [name, d] of Object.entries(saved)) d ? Object.defineProperty(globalThis, name, d) : delete globalThis[name]; });
+  const inputs = ['12.97160, 77.59460', '12.9716 77.5946', 'https://maps.app.goo.gl/AbCdEf123', 'https://goo.gl/maps/xyz', 'maps.app.goo.gl/x',
+    'https://www.google.com/maps/place/X/@12.9,77.5,17z/data=!3d12.97!4d77.59', 'https://www.google.com/maps?q=12.97,77.59',
+    'https://www.google.com/maps/search/?api=1&query=12.97%2C77.59', 'https://evil.example/maps/@12.9,77.5,15z', 'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>', 'http://127.0.0.1/maps/@1,1,1z', 'https://www.google.com/maps/@91,77,15z', '12,77"><img src=x>',
+    '<img src=x onerror=alert(1)>', '', null, undefined, 42, { toString: () => '12, 77' }, 'https://www.google.com/maps/@%E0%A4%A,1,1z'];
+  for (const input of inputs) {
+    const r = parseMapsText(input);
+    const keys = Object.keys(r).sort().join();
+    assert.ok(keys === 'lat,lng' || keys === 'problem', `${String(input)}: ${keys}`);
+    if (keys === 'problem') assert.equal(typeof r.problem, 'string');
+    else assert.ok(typeof r.lat === 'number' && typeof r.lng === 'number' && Math.abs(r.lat) <= 90 && Math.abs(r.lng) <= 180, String(input));
+  }
+  assert.deepEqual(calls, []);
+  for (const short of inputs.slice(2, 5)) assert.ok(parseMapsText(short).problem, `${short}: a short link fills in nothing`);
+  // And statically: the location rules and the zone screen hold no network or navigation call at all.
+  for (const f of ['js/geo.js', 'js/zones.js']) {
+    assert.doesNotMatch(stripComments(read(f)), /\bfetch\s*\(|XMLHttpRequest|new\s+Image\b|sendBeacon|WebSocket|EventSource|window\.open|\blocation\s*\.\s*(?:href|assign|replace)|\blocation\s*=|import\s*\(/, f);
+  }
+  const fill = read('js/zones.js').match(/function fillFromPaste\(\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
+  assert.match(fill, /parseMapsText\(\$\('#zone-paste'\)\.value\)/, 'the pasted text goes only to parseMapsText');
+  assert.match(fill, /\$\('#zone-lat'\)\.value = String\(got\.lat\);\s*\$\('#zone-lng'\)\.value = String\(got\.lng\);/, 'only the numbers go into the form');
+});
+
+test('FM-03 every new-tab link is the Maps link: href only from mapsUrl, rel "noopener noreferrer", text not HTML', async (t) => {
+  const made = [];
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, writable: true,
+    value: { createElement: (tag) => { const a = { tag, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } }; made.push(a); return a; } } });
+  t.after(() => (saved ? Object.defineProperty(globalThis, 'document', saved) : delete globalThis.document));
+  const { mapsLink, positionBits } = await import(pathToFileURL(join(ROOT, 'js/dom.js')).href);
+  const { mapsUrl } = await geo();
+  const a = mapsLink(12.97, 77.59, '<b>Office</b>');
+  assert.deepEqual({ tag: a.tag, href: a.href, target: a.target, rel: a.rel, text: a.textContent },
+    { tag: 'a', href: mapsUrl(12.97, 77.59), target: '_blank', rel: 'noopener noreferrer', text: 'View on Google Maps' });
+  assert.equal(a.innerHTML, undefined);
+  for (const bad of HOSTILE) {
+    assert.equal(mapsLink(bad, 77.59, 'x'), '');
+    assert.deepEqual(positionBits(bad, 77.59, 10, 'x'), [], 'a position the browser cannot trust shows nothing');
+  }
+  assert.equal(made.length, 1, 'no element is made for a value that is not a usable number');
+  // Statically: '_blank' appears only in mapsLink, next to the rel and an href from mapsUrl.
+  const blanks = JS.flatMap(({ name, text }) => [...stripComments(text).matchAll(/_blank/g)].map(() => name));
+  assert.deepEqual(blanks, ['js/dom.js']);
+  assert.doesNotMatch(html, /_blank|target=/, 'index.html opens no new tab');
+  const body = read('js/dom.js').match(/export function mapsLink\(lat, lng, who\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
+  assert.match(body, /const href = mapsUrl\(lat, lng\);\s*if \(!href\) return '';/);
+  assert.match(body, /a\.rel = 'noopener noreferrer';/);
+  assert.deepEqual([...body.matchAll(/a\.href = (\w+);/g)].map((m) => m[1]), ['href']);
+});
+
+// T-150 (Low, open): the plain-numbers pattern backtracks on long runs of spaces (30,000 spaces: about 1.5 s in HR's own tab),
+// and #zone-paste has no maxlength. Only the person pasting is slowed. Fix: maxlength on #zone-paste, or one \s pattern.
+test('FM-04 a long paste is answered at once (T-150)', { todo: 'T-150: add maxlength to #zone-paste or tighten the PLAIN pattern' }, async () => {
+  const { parseMapsText } = await geo();
+  const started = performance.now();
+  parseMapsText(`1${' '.repeat(30000)}x`);
+  assert.ok(performance.now() - started < 100, 'parseMapsText of a 30,000-character paste took over 100 ms');
+});

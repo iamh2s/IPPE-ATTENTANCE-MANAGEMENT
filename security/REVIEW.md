@@ -1201,3 +1201,26 @@ Tester's `holidays.test.js` covers the rest.
 - **CI-01e:** no key file of any kind is in the repo; the public-key pin is gone with 13c1b91.
 - **CI-02c:** no repository secret anywhere in the README, and the key goes only to Script Properties.
 - **CI-02d:** reworded only.
+
+## Order S-16 (2026-12-28): Spec N, check-in positions and Google Maps links
+
+**Verdict:** no High, no Medium. One Low is open (T-150). THREAT_MODEL 5.29 holds T-146 to T-153.
+
+### Review of 39fb341 (frontend): clear
+- **The address is built from numbers only.** `mapsUrl` returns the one `https://www.google.com/maps/search/?api=1&query=<lat>,<lng>` form only when both values pass `Number.isFinite` and lie on the globe, and `''` otherwise. Strings, objects, BigInt, NaN, Infinity and injection text all give `''` (FM-01, with a 5,000-value fuzz).
+- **Pasted text is never fetched or opened.** `parseMapsText` uses patterns and `URL` only. With every network and window call trapped, no input reaches one, and neither `js/geo.js` nor `js/zones.js` holds one. Short links fill in nothing, and only `String(got.lat)` and `String(got.lng)` reach the form (FM-02).
+- **The link** is made by `mapsLink` alone: `href` only from `mapsUrl`, `target="_blank"`, `rel="noopener noreferrer"` and `textContent`. It is the only new-tab link in js/** and index.html. A value that is not a usable number makes no element at all (FM-03).
+- **Nothing lets HTML in.** There is no new sink (F-04), and the name in the link's label is set with `setAttribute`.
+- **Low, open: T-150.** The plain-numbers pattern backtracks on long runs of spaces (30,000 spaces take about 1.5 s), and `#zone-paste` has no `maxlength`. Only the HR person who pastes is slowed. Fix: add a `maxlength`, or tighten the pattern. FM-04 is its todo.
+- **Info.** The host check also accepts look-alike hosts such as `google.evil.com`. This is harmless, because nothing is fetched and only the numbers are used. A tiny value shows as `1e-7` in the address; this is cosmetic.
+
+### Backend working copy (uncommitted, read only): no finding
+- **Reading.** The position is HR's only: every check-in reply drops `position_keys()` and adds `position_json()`, which is `{}` for any role but `hr`. This covers `check_in`, `check_out`, `ping_location`, `get_checkins` and `get_history`, plus the overtime and holiday-work rows. Corrections, the audit and `export_all` carry none, and table grants are unchanged.
+- **Retention.** `night_close` erases positions over `position_days()` (90) and keeps the times.
+- **Storage.** Only `check_in` writes the columns, and a check constraint requires all three values or none.
+
+### Tests
+- **NP-01 to NP-05** (db.attack). They are todo until the columns exist. On the working copy all five pass, and they catch six planted faults: a supervisor gate, a copy into another table, an 88-day erase, an erase undone, a later position stored, and a new reader of the columns.
+- **Z-06** now allows the position only in `checkins`' three columns.
+- **FM-01 to FM-03** pass, and FM-04 is a todo. They catch five planted faults: no range check, `rel` without noreferrer, a fetch of the paste, the raw paste copied into the form, and an `href` taken from the value.
+- **S-06** (save_day mass assignment) failed on Mondays, because yesterday is a Sunday and save_day rightly answers `off_day`. It now uses the last working day.
