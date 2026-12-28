@@ -39,7 +39,7 @@ test('LH-07 (Low) Edit on a zone clears the paste box, so text left there cannot
   assert.equal(page['#zone-paste'].value, '', 'the paste box is empty');
 });
 
-test('LH-08 (Low) HR\'s Requests rows that show a check-in time (holiday work, a day\'s times on an overtime request) also carry the saved position link (Spec N7: wherever HR sees check-in times)', { todo: 'bug' }, () => {
+test('LH-08 (Low) HR\'s Requests rows that show a check-in time (holiday work, a day\'s times on an overtime request) also carry the saved position link (Spec N7: wherever HR sees check-in times)', () => {
   const src = readFileSync(new URL('../js/requests.js', import.meta.url), 'utf8');
   assert.match(src, /positionBits|mapsLink/);
 });

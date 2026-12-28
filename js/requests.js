@@ -3,7 +3,7 @@
 // The server says who may decide (can_decide) and what each person sees.
 import { rpc, state } from './api.js';
 import { invalidate } from './dashboard.js';
-import { $, el, emptyRow, run, say, fail, fmtDate, today, addDays } from './dom.js';
+import { $, el, emptyRow, run, say, fail, fmtDate, today, addDays, positionBits } from './dom.js';
 import { changeText, statusLabel, askedOn } from './corrections.js';
 import { leaveRange, leaveText, leaveResultText } from './leave-rules.js';
 import { odText, overtimeText, overtimeDayText, permissionText, holidayWorkText, holidayRejectProblem } from './extra-rules.js';
@@ -43,6 +43,7 @@ const KINDS = {
     decide: (r, yes) => rpc('decide_overtime', { p_id: r.id, p_approve: yes }),
     day: (r) => fmtDate(r.att_date),
     change: (r) => `${overtimeText(r)}. ${overtimeDayText(r)}`,
+    position: true, // the row shows the day's check-in time, so HR also gets the saved position
     why: (r) => r.note,
     said: (r) => `${overtimeText(r)} on ${fmtDate(r.att_date)}`,
     aria: (r) => `${overtimeText(r)} on ${fmtDate(r.att_date)}`,
@@ -64,6 +65,7 @@ const KINDS = {
     decide: (r, yes, reason) => rpc('decide_holiday_work', { p_id: r.id, p_approve: yes, p_reason: yes ? null : reason }),
     day: (r) => fmtDate(r.att_date),
     change: (r) => holidayWorkText(r),
+    position: true,
     why: (r) => r.reason ?? '',
     said: (r) => `holiday work on ${fmtDate(r.att_date)}`,
     aria: (r) => `holiday work on ${fmtDate(r.att_date)}`,
@@ -159,7 +161,7 @@ function render() {
         {},
         el('th', { scope: 'row' }, r.full_name),
         el('td', {}, k.day(r)),
-        el('td', {}, k.change(r)),
+        el('td', {}, k.change(r), k.position ? el('span', { class: 'block' }, ...positionBits(r.in_lat, r.in_lng, r.in_accuracy_m, `${r.full_name}, ${fmtDate(r.att_date)}`)) : ''),
         el('td', {}, (k.why ?? ((x) => x.reason))(r)),
         el('td', {}, askedOn(r.created_at)),
         el('td', {}, el('span', { class: 'pill', 'data-on': r.status === 'approved' ? '1' : '0' }, statusLabel(r.status)), r.decided_by_name ? ` by ${r.decided_by_name}` : ''),

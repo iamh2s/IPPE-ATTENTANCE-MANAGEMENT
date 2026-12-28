@@ -424,3 +424,37 @@ test('R-28 rejecting holiday work with an empty, blank or missing reason says "T
   assert.equal(server.calls.some((c) => c[0] === 'decide_holiday_work'), false);
   delete globalThis.prompt;
 });
+
+// Spec N7 on this screen: wherever HR sees a check-in time, the saved position follows it.
+const POS = { in_lat: 12.9716, in_lng: 77.5946, in_accuracy_m: 12.3 };
+const links = () => page['#req-table tbody'].all().filter((x) => x.tag === 'a');
+
+test('RP-01 a holiday-work row and an overtime row that show a check-in time also show "View on Google Maps" and "±N m", named for the person and the day', async () => {
+  server.list = [];
+  server.hws = [hw(POS)];
+  server.ots = [ot({ check_in: '2026-12-15T03:30:00Z', check_out: '2026-12-15T12:30:00Z', ...POS })];
+  STATE.me.role = 'hr';
+  await open();
+  const [a, b] = links();
+  assert.equal(links().length, 2);
+  assert.equal(a.href, 'https://www.google.com/maps/search/?api=1&query=12.9716,77.5946');
+  assert.equal(a.target, '_blank');
+  assert.equal(a.rel, 'noopener noreferrer');
+  const names = links().map((l) => l.attrs['aria-label']).sort();
+  assert.deepEqual(names, ['View on Google Maps: Eli Two, 20 Dec 2026 (opens in a new tab)', 'View on Google Maps: Lia Six, 15 Dec 2026 (opens in a new tab)']);
+  assert.ok(b);
+  assert.equal(a.textContent, 'View on Google Maps');
+  assert.match(page['#req-table tbody'].text(), /Holiday work: in 9:00 AM.* ±13 m/);
+});
+
+test('RP-02 no position fields, no link; and a row that shows no check-in time never gets one', async () => {
+  server.list = [req(POS)];
+  server.leaves = [leave(POS)];
+  server.ods = [od(POS)];
+  server.perms = [];
+  server.hws = [hw()];
+  server.ots = [ot({ check_in: '2026-12-15T03:30:00Z' })];
+  STATE.me.role = 'hr';
+  await open();
+  assert.equal(links().length, 0, 'a time fix, leave and on-duty row show no check-in time, so no position');
+});
