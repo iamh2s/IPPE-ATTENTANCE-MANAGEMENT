@@ -1224,3 +1224,10 @@ Tester's `holidays.test.js` covers the rest.
 - **Z-06** now allows the position only in `checkins`' three columns.
 - **FM-01 to FM-03** pass, and FM-04 is a todo. They catch five planted faults: no range check, `rel` without noreferrer, a fetch of the paste, the raw paste copied into the form, and an `href` taken from the value.
 - **S-06** (save_day mass assignment) failed on Mondays, because yesterday is a Sunday and save_day rightly answers `off_day`. It now uses the last working day.
+
+### Follow-up (2026-12-28): bef9003, 5105226, d969c54, a2f2c28, 77ccd39: clear
+- **bef9003 closes T-150.** The pattern has one separator, so spaces cannot match twice. Text over `MAX_PASTE` (4000) gets a problem before any pattern runs, and `#zone-paste` has `maxlength="4000"`. FM-04 is now a real test, at the cap and beyond it, with a check that the `maxlength` matches.
+- **5105226.** HR's overtime and holiday-work rows show the position through `positionBits`, so only from `mapsUrl`, with no new sink. The server sends the keys only to HR (T-146).
+- **d969c54** clears the paste box on Edit, and **a2f2c28** changes only layout (a `.block` span).
+- **77ccd39** (phone bar) only moves existing menu items between the bar and the More sheet. A hidden section stays hidden, the server still gates every section (RG-02), and there is no HTML sink or new link.
+- **Date sweep:** see the next entry, when it is done.

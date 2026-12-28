@@ -418,11 +418,14 @@ test('FM-03 every new-tab link is the Maps link: href only from mapsUrl, rel "no
   assert.deepEqual([...body.matchAll(/a\.href = (\w+);/g)].map((m) => m[1]), ['href']);
 });
 
-// T-150 (Low, open): the plain-numbers pattern backtracks on long runs of spaces (30,000 spaces: about 1.5 s in HR's own tab),
-// and #zone-paste has no maxlength. Only the person pasting is slowed. Fix: maxlength on #zone-paste, or one \s pattern.
-test('FM-04 a long paste is answered at once (T-150)', { todo: 'T-150: add maxlength to #zone-paste or tighten the PLAIN pattern' }, async () => {
-  const { parseMapsText } = await geo();
-  const started = performance.now();
-  parseMapsText(`1${' '.repeat(30000)}x`);
-  assert.ok(performance.now() - started < 100, 'parseMapsText of a 30,000-character paste took over 100 ms');
+// T-150 (Low, fixed in bef9003): the plain-numbers pattern used to backtrack on long runs of spaces (30,000 spaces: about 1.5 s).
+// Now one separator pattern, a MAX_PASTE cap checked before any pattern, and a matching maxlength on #zone-paste.
+test('FM-04 a long paste is answered at once, at the cap and beyond it (T-150)', async () => {
+  const { parseMapsText, MAX_PASTE } = await geo();
+  for (const text of [`1${' '.repeat(MAX_PASTE - 2)}x`, `1${' '.repeat(30000)}x`, `1${' \t'.repeat(MAX_PASTE / 2 - 2)}, x`, `https://www.google.com/maps/@${'1'.repeat(MAX_PASTE - 40)}x`]) {
+    const started = performance.now();
+    assert.ok(parseMapsText(text).problem, 'no numbers from junk');
+    assert.ok(performance.now() - started < 100, `a ${text.length}-character paste took over 100 ms`);
+  }
+  assert.match(html, new RegExp(`<input id="zone-paste"[^>]*\\bmaxlength="${MAX_PASTE}"`), 'the box stops at the same cap');
 });
