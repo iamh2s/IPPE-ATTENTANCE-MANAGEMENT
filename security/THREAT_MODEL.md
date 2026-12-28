@@ -476,7 +476,11 @@ Pings, a later ON and check-out still compare and drop. The Drive backup carries
 - `net` or `extensions` added to the exposed schemas. If the owner's grants include execute on `http_post`, which runs as its owner, the database becomes an open SSRF proxy.
 - Any function of ours running caller-built SQL, or passing caller input to `net`.
 
-The master runs the CONTRACT §13 check query on live after the owner's paste; its result is recorded here. |
+**Live check (2026-12-28, release 852535e; schema pasted at about 16:55 IST; pg_net 0.20.4):**
+- **Grants.** anon, authenticated and postgres all have `net` usage and execute on `net.http_post(text,jsonb,jsonb,jsonb,integer)`, as expected: the owner's grants that `postgres` cannot revoke.
+- **Exposure.** PostgREST exposes only `public` and `graphql_public`; `Content-Profile: net` and `extensions` both return PGRST106.
+- **Result.** Neither reopen condition is met, so the residual stands as accepted.
+- **Still to check on live:** a real `set_mail_url`, a post, and a code email (the owner's Apps Script step). `mail_hook` has 0 rows at release. |
 
 ## 6. Platform settings checklist (owner and devops)
 

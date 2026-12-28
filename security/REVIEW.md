@@ -1306,3 +1306,29 @@ Tester's `holidays.test.js` covers the rest.
   It catches three faults planted in the real code: a cap of 100, counting the outbox, and an hourly window.
 - **O-04** now has 8 people × 10 codes reach the app's 80, after which a 9th person gets `mail_cap`.
 - **99aadc1 and 899ecd5** change tests only. The made-up web app URL in 899ecd5 passes CI-01.
+
+### Release check (2026-12-28): Spec O live in 852535e (= 3e1b4dd but docs/orders and .claude), pushed 17:11 IST, live 17:15
+Taken from the master's live checks. I did not reach live myself (no live changes).
+- **Schema.** The owner pasted it at about 16:55. The live fingerprint matches expected-O.txt in all 10 sections.
+- **T-168.**
+  - **Grants:** anon and authenticated keep `net` usage and `http_post` execute, as recorded.
+  - **Exposed schemas:** only `public` and `graphql_public`; `net` and `extensions` give PGRST106.
+  - The residual stays accepted. pg_net is 0.20.4, and `mail_hook` is empty.
+- **Advisors.**
+  - **Security** has no ERROR. Its WARNs are all expected:
+    - anon may run `backup_done`, `backup_page` and `mail_take`, all behind the key (A-01);
+    - authenticated may run 56 definer RPCs, each checking role and rate itself;
+    - leaked-password protection is off, which doesn't apply because sign-in is Google only.
+  - **INFO:** `rls_enabled_no_policy` on 22 tables. That is intended: those tables are reached only through definer functions.
+  - **Performance:** INFO only. No security relevance.
+- **Deploy.**
+  - CI, deploy and CodeQL are green.
+  - The 15 changed files are served byte for byte.
+  - The CSP `img-src` is `'self' data: https://tile.openstreetmap.org` (OM-01 as served).
+  - HSTS, nosniff, `Referrer-Policy: no-referrer` and `geolocation=(self)` are all present.
+  - `/vendor/leaflet-1.9.4/leaflet.js` is cached immutable for a year, and `js/map.js` revalidates.
+- **Not yet checked on live:**
+  - the map, which needs an HR sign-in;
+  - a real code email;
+  - a pg_net post to a real web-app URL. That is owner-pending: once `set_mail_url` is run, check one code arrives within seconds, and that `net._http_response` holds only `ok`.
+- **Verdict:** nothing in the live results changes S-17. Spec O stays clear.
