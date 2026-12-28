@@ -39,7 +39,7 @@ const flush = () => new Promise((r) => setImmediate(r));
 const mark = (id, d, o = {}) => ({ employee_id: id, att_date: d, status: 'P', note: null, auto: false, marked_by_name: 'Hana HR', check_in: `${d}T03:30:00Z`, lunch_start: null, lunch_end: null, check_out: `${d}T11:30:00Z`, auto_out: false, perm_from: null, perm_to: null, ...o });
 
 beforeEach(() => {
-  const ids = ['#sec-history', '#hist-form', '#hist-range', '#hist-q', '#hist-dept', '#hist-worker', '#hist-status', '#hist-person', '#hist-from', '#hist-to', '#hist-xlsx', '#hist-csv', '#hist-pdf', '#hist-note', '#hist-limit', '#hist-head', '#hist-name', '#hist-tenure', '#hist-info', '#hist-bal', '#hist-sum caption', '#hist-sum tbody', '#hist-table caption', '#hist-table tbody', '#hist-by', '#alert', '#status'];
+  const ids = ['#sec-history', '#hist-form', '#hist-range', '#hist-q', '#hist-dept', '#hist-worker', '#hist-status', '#hist-person', '#hist-from', '#hist-to', '#hist-xlsx', '#hist-csv', '#hist-pdf', '#hist-note', '#hist-limit', '#hist-map', '#hist-map-note', '#hist-head', '#hist-name', '#hist-tenure', '#hist-info', '#hist-bal', '#hist-sum caption', '#hist-sum tbody', '#hist-table caption', '#hist-table tbody', '#hist-by', '#alert', '#status'];
   page = Object.fromEntries(ids.map((s) => [s, new N()]));
   page['#hist-range'].value = 'month';
   blobs = [];

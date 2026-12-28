@@ -107,7 +107,7 @@ test('ML-07 the check-in screen cannot reach the map code: nothing it imports, d
 test('ML-08 only the map module calls the loader, and only zones.js and history.js use the map module', () => {
   const files = readdirSync(new URL('../js/', import.meta.url)).filter((f) => f.endsWith('.js'));
   assert.deepEqual(files.filter((f) => /loadLeaflet\(/.test(read(`js/${f}`))).sort(), ['map-loader.js', 'map.js']);
-  assert.deepEqual(files.filter((f) => imports(f).includes('map.js')).sort(), ['zones.js']); // history.js joins with the History map
+  assert.deepEqual(files.filter((f) => imports(f).includes('map.js')).sort(), ['history.js', 'zones.js']);
   assert.deepEqual(files.filter((f) => imports(f).includes('map-loader.js')).sort(), ['map.js']);
 });
 

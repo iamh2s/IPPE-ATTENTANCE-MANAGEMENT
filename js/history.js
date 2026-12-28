@@ -3,6 +3,8 @@
 import { rpc, state } from './api.js';
 import { filterNames } from './departments-rules.js';
 import { $, el, fill, run, say, fail, emptyRow, onExport, download, downloadXlsx, stamp, today, addDays, fmtDate, chip, family, monthName, ROLES, positionBits } from './dom.js';
+import { pinsMap } from './map.js';
+import { accuracyText } from './geo.js';
 import { toCsv } from './report.js';
 import { toXlsx } from './xlsx.js';
 import { STYLES } from './grid.js';
@@ -18,6 +20,7 @@ const EVERYONE_DAYS = 31; // everyone on screen: one month
 let view = { person: '', from: '', to: '', people: [], days: [], rows: [], balance: null, note: '' };
 
 const hr = () => state.me.role === 'hr';
+const canMap = () => state.me.role !== 'employee'; // the server sends positions to HR and to a supervisor's own team only; the map is for them
 const yes = (b) => (b ? 'Yes' : 'No');
 const hours = (min) => (min === null ? '' : fmtHours(min));
 const decimal = (min) => (min === null ? '' : Math.round((min / 60) * 100) / 100);
@@ -42,6 +45,48 @@ export async function show() {
   $('#hist-note').textContent = `One person: any range, up to all time. Everyone: one month at a time on screen (${EVERYONE_DAYS} days), up to 12 months in a download.`;
   syncDates();
   await load();
+}
+
+// ---- the map of saved check-in positions (Spec O8): loaded the first time a row in view has one, never for an employee ----
+let mapReady = null;
+let zonesDrawn = false;
+let drawn = 0;
+const ready = () => (mapReady ??= pinsMap($('#hist-map')).catch((e) => ((mapReady = null), Promise.reject(e))));
+const keyOf = (r) => `${r.id}|${r.date}`;
+const hasPlace = (r) => Number.isFinite(r.inLat) && Number.isFinite(r.inLng);
+const pinLabel = (r) => [r.name, fmtDate(r.date), r.checkIn, accuracyText(r.inAcc)].filter(Boolean).join(', ');
+
+async function drawMap(rows) {
+  const host = $('#hist-map');
+  const pins = canMap() ? rows.filter(hasPlace).map((r) => ({ key: keyOf(r), lat: r.inLat, lng: r.inLng, label: pinLabel(r) })) : [];
+  const mine = ++drawn;
+  host.hidden = pins.length === 0;
+  if (!pins.length) return;
+  try {
+    const map = await ready();
+    if (mine !== drawn) return; // a newer list is on its way
+    $('#hist-map-note').textContent = '';
+    map.resize();
+    map.pins(pins);
+    if (!zonesDrawn) {
+      const zones = await rpc('get_zones').catch(() => null); // context only: no zones, still pins
+      if (zones) (map.zones(zones), (zonesDrawn = true));
+    }
+  } catch {
+    host.hidden = true;
+    $('#hist-map-note').textContent = 'The map could not be loaded. The Google Maps links still work.';
+  }
+}
+
+async function showOnMap(r) {
+  try {
+    const map = await ready();
+    $('#hist-map').hidden = false;
+    map.resize();
+    if (map.show(keyOf(r))) say(`Showing ${r.name}, ${fmtDate(r.date)} on the map.`);
+  } catch {
+    fail('The map could not be loaded. Use "View on Google Maps" instead.');
+  }
 }
 
 // A named range fills the dates; "Choose dates" lets the person type them.
@@ -140,6 +185,7 @@ function render() {
 
   $('#hist-table caption').textContent = `Day by day: ${list.length} rows${list.length > SHOW_MAX ? `, the newest ${SHOW_MAX} shown (download for all)` : ''}`;
   $('#hist-by').hidden = !hr();
+  drawMap(list.slice(0, SHOW_MAX));
   $('#hist-table tbody').replaceChildren(
     ...(list.length ? [] : [emptyRow(15, 'No days to show for these filters.')]),
     ...list.slice(0, SHOW_MAX).map((r) =>
@@ -150,7 +196,7 @@ function render() {
         cell(fmtDate(r.date)),
         cell(r.day),
         cell(r.recorded && r.status ? [chip(r.status, state.codeOf.get(r.status)), r.auto ? el('span', { class: 'muted' }, ' Auto') : ''] : el('span', { class: 'muted' }, '-')),
-        cell(r.checkIn, r.lateMin ? el('span', { class: 'muted block' }, `Late ${r.lateMin} min`) : '', el('span', { class: 'block' }, ...positionBits(r.inLat, r.inLng, r.inAcc, `${r.name}, ${fmtDate(r.date)}`))),
+        cell(r.checkIn, r.lateMin ? el('span', { class: 'muted block' }, `Late ${r.lateMin} min`) : '', el('span', { class: 'block' }, ...positionBits(r.inLat, r.inLng, r.inAcc, `${r.name}, ${fmtDate(r.date)}`), ...(canMap() && hasPlace(r) ? [' ', el('button', { type: 'button', class: 'btn small', 'aria-label': `Show ${r.name}, ${fmtDate(r.date)} on the map`, onclick: () => showOnMap(r) }, 'Show on map')] : []))),
         cell(r.checkOut),
         cell(r.awayMin ? hours(r.awayMin) : ''),
         cell(hours(r.net)),
