@@ -83,7 +83,7 @@ The owner added this on 28 Dec: "for deleting make 2 step verification on email 
   - a code belongs to one person and one zone, and works once;
   - it expires after 10 minutes, and 5 wrong tries end it;
   - asking again replaces the earlier code;
-  - each person can ask for at most 5 codes an hour;
+  - each person can ask for at most 5 codes an hour and 10 an India day (T-160: so one person can't use up the app's 80);
   - the whole app sends at most 80 code emails a day (a free Google account may send 100);
   - each refusal has its own plain message.
 - **O14. Sending** (zero cost, no new account, no key in the browser):

@@ -173,23 +173,46 @@ describe('O13: code rules', { skip: SKIP }, () => {
     assert.ok((await start(w, w.hr, z.office, '11:00:30')).email_hint, 'the 10:00 code is over an hour old');
   });
 
+  test('a person gets 10 codes an India day (rate_limited), counted from the asking: taken emails and replaced codes still count', async (t) => {
+    const w = await world(t);
+    const z = await zones(w);
+    const key = await newKey(w.db);
+    for (const m of ['09:00', '09:01', '09:02', '09:03', '09:04']) {
+      await start(w, w.hr, z.office, m);
+      assert.equal((await take(w, key, m)).length, 1);  // the email is taken: the outbox is empty again
+    }
+    for (const m of ['10:00', '10:01', '10:02', '10:03', '10:04']) await start(w, w.hr, m === '10:02' ? z.yard : z.office, m);  // each replaces the last
+    await rejectsWith(start(w, w.hr, z.office, '11:30'), 'rate_limited');  // nothing in the last hour: the day's 10 are used
+    await at(w, '12:00', () => w.db.sql('select private.night_close()'));  // a late or manual run keeps the day's codes
+    await rejectsWith(start(w, w.hr, z.yard, '12:30'), 'rate_limited');
+    await rejectsWith(start(w, w.hr, z.office, '23:59:59'), 'rate_limited');
+    assert.ok((await start(w, w.hr2, z.office, '12:30')).email_hint, 'others are not held back');
+    assert.ok((await start(w, w.sup, z.site, '12:31')).email_hint, 'a supervisor neither');
+    assert.ok((await start(w, w.hr, z.office, '00:00', addDays(D, 1))).email_hint, '00:00 India is a new day (still the same UTC day)');
+  });
+
   test('the app sends 80 code emails an India day (mail_cap), counted apart from the queue; the next India day starts again', async (t) => {
     const w = await world(t);
     const z = await zones(w);
     const key = await newKey(w.db);
-    const who = [[w.hr, z.office], [w.hr2, z.yard], [w.sup, z.site], [w.sup2, z.site2]];
+    const more = [];  // 8 people x their 10 a day = the app's 80, then a 9th person
+    for (let i = 3; i <= 7; i++) more.push(await w.db.addPerson({ role: 'hr', full_name: `Hal HR${i}`, emp_code: `HR${i}`, email: `hal.hr${i}@example.com` }));
+    const ninth = more.pop();
+    const who = [[w.hr, z.office], [w.hr2, z.yard], [w.sup, z.site], [w.sup2, z.site2], ...more.map((p, i) => [p, i % 2 ? z.office : z.yard])];
     const hm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
     const codes = [];
-    for (let round = 0; round < 20; round++) {  // 13 minutes apart: under each person's 5 an hour
+    for (let round = 0; round < 10; round++) {  // 13 minutes apart: under each person's 5 an hour
       const clock = hm(8 * 60 + 13 * round);
       for (const [p, zone] of who) await start(w, p, zone, clock);
       codes.push(...(await take(w, key, clock)).map(codeOf));  // taking the emails does not reset the day's count
     }
     assert.equal(codes.length, 80);
     assert.ok(codes.every((c) => /^\d{6}$/.test(c)) && new Set(codes).size > 1, 'six digits, not one fixed code');
-    await rejectsWith(start(w, w.hr, z.office, '12:20'), 'mail_cap');
-    await rejectsWith(start(w, w.sup, z.site, '23:50'), 'mail_cap');
+    await rejectsWith(start(w, ninth, z.office, '12:20'), 'mail_cap');
+    await rejectsWith(start(w, ninth, z.yard, '23:50'), 'mail_cap');
+    await rejectsWith(start(w, w.hr, z.office, '23:50'), 'rate_limited');  // their own 10 are used first
     assert.ok((await start(w, w.hr, z.office, '00:30', addDays(D, 1))).email_hint, '00:30 India is a new day (still the same UTC day)');
+    assert.ok((await start(w, ninth, z.yard, '00:31', addDays(D, 1))).email_hint);
   });
 
   test('only a salted hash is kept; the code comes from strong random, never random()', async (t) => {

@@ -22,6 +22,7 @@ create or replace function private.position_days() returns int language sql immu
 create or replace function private.code_minutes()   returns int language sql immutable set search_path = '' as 'select 10';   -- spec O13: a zone-delete code, and its email, last this long
 create or replace function private.code_tries()     returns int language sql immutable set search_path = '' as 'select 5';    -- spec O13: the wrong tries that end a code
 create or replace function private.codes_per_hour() returns int language sql immutable set search_path = '' as 'select 5';    -- spec O13: delete codes one person may ask for in an hour
+create or replace function private.codes_per_day()  returns int language sql immutable set search_path = '' as 'select 10';   -- spec O13 (T-160): delete codes one person may ask for in an India day
 create or replace function private.mails_per_day()  returns int language sql immutable set search_path = '' as 'select 80';   -- spec O13: code emails the app sends in an India day (a free Google account sends 100)
 create or replace function private.mail_takes()     returns int language sql immutable set search_path = '' as 'select 120';  -- spec O14: mail_take calls an hour (the script calls once a minute)
 create or replace function private.out_secs()     returns int language sql immutable set search_path = '' as 'select 60';   -- ping_location: outside this long before the automatic check-out
@@ -750,7 +751,7 @@ end $$;
 -- ===========================================================================
 -- One row per code asked for. Only a salted sha256 of the code is kept: the plain code is only in its email, which
 -- mail_take hands to the Apps Script within about a minute. A replaced, used or tried-out code gets expires_at = now();
--- rows stay an hour for the hourly cap, then night_close erases them. No foreign keys: a restore replaces profiles and zones.
+-- rows stay for the caps (the last hour and the India day: they count codes asked for), then night_close erases them. No foreign keys: a restore replaces profiles and zones.
 create table if not exists private.zone_codes (
   id         bigint generated always as identity primary key,
   person_id  uuid not null,
@@ -854,6 +855,12 @@ begin
   v_z := private.deletable_zone(v_me, p_id);
   if (select count(*) from private.zone_codes c where c.person_id = v_me.id and c.created_at > now() - interval '1 hour')
      >= private.codes_per_hour() then
+    raise exception 'rate_limited';
+  end if;
+  -- T-160: 10 an India day, so one person can't spend the app's 80 (5 an hour alone would let them in 16 hours).
+  if (select count(*) from private.zone_codes c
+       where c.person_id = v_me.id and c.created_at >= private.today()::timestamp at time zone private.tz())
+     >= private.codes_per_day() then
     raise exception 'rate_limited';
   end if;
   insert into private.mail_days as d (day, sent) values (private.today(), 1)
@@ -2845,9 +2852,10 @@ begin
   -- Spec N8: a saved check-in position is erased once its day is more than private.position_days() old (India date); the times stay.
   update public.checkins set in_lat = null, in_lng = null, in_accuracy_m = null
    where att_date < private.today() - private.position_days() and in_lat is not null;
-  -- Spec O16: zone-delete codes over an hour old (all expired; the hourly cap counts the last hour), emails nobody took in
-  -- time, and the daily email counts of earlier days.
-  delete from private.zone_codes where created_at <= now() - interval '1 hour';
+  -- Spec O16: zone-delete codes from before the India day and over an hour old (all expired; the caps count the last hour
+  -- and the India day, so a late or manual run keeps them), emails nobody took in time, and earlier days' email counts.
+  delete from private.zone_codes
+   where created_at < least(now() - interval '1 hour', private.today()::timestamp at time zone private.tz());
   delete from private.mail_outbox where expires_at <= now();
   delete from private.mail_days where day < private.today();
   return v_n;
