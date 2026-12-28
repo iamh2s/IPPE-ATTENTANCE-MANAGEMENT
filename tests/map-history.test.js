@@ -183,3 +183,13 @@ test('MH-10 the page has the History map box, labelled, and it is left out of pr
   assert.match(html, /<div id="hist-map" class="map tall" role="region" aria-label="Map of check-in positions[^"]*" hidden><\/div>/);
   assert.match(html, /<p id="hist-map-note" class="note" role="status"><\/p>/);
 });
+
+test('MH-11 no shape on the History map is a Tab stop without a name: zone circles are out of the Tab order and pins have keyboard off (the Show on map buttons in the rows are the keyboard path)', async () => {
+  await open();
+  const shapes = L.maps[0].all().filter((l) => l.kind !== 'tile');
+  assert.ok(shapes.some((l) => l.kind === 'circle') && shapes.some((l) => l.kind === 'marker'));
+  for (const l of shapes) {
+    if (l.kind === 'circle') assert.equal(l.getElement().attrs.tabindex, '-1');
+    else assert.equal(l.opts.keyboard, false);
+  }
+});

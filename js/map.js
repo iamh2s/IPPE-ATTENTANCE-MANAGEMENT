@@ -14,11 +14,14 @@ function base(L, host) {
   return map;
 }
 
+// Shapes are drawn for the eye. The rows' buttons are the keyboard path, so a shape is no Tab stop (it has no name to read either).
+const still = (layer) => layer.on('add', () => layer.getElement()?.setAttribute('tabindex', '-1'));
+
 function drawZones(L, group, zones) {
   group.clearLayers();
   for (const z of zones) {
     const label = el('span', {}, z.name); // a text node, whatever the name holds
-    L.circle([z.lat, z.lng], { radius: z.radius_m, className: z.active ? 'zone-ring' : 'zone-ring off' }).bindTooltip(label).addTo(group);
+    still(L.circle([z.lat, z.lng], { radius: z.radius_m, className: z.active ? 'zone-ring' : 'zone-ring off' })).bindTooltip(label).addTo(group);
   }
 }
 
@@ -61,7 +64,7 @@ export async function zoneMap(host, onPick) {
       } else if (ring) {
         ring.setLatLng([lat, lng]);
         ring.setRadius(radius);
-      } else ring = L.circle([lat, lng], { radius, className: 'zone-edit' }).addTo(map);
+      } else ring = still(L.circle([lat, lng], { radius, className: 'zone-edit' })).addTo(map);
       if (view) map.setView([lat, lng], Math.max(map.getZoom(), CLOSE));
     },
     resize: () => map.invalidateSize(),

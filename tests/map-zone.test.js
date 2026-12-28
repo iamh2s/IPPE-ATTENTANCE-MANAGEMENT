@@ -238,3 +238,14 @@ test('MZ-13 map.js never builds HTML: no innerHTML, no style attribute; labels a
   assert.equal(tags.length, 1, tags.join(' | '));
   assert.match(tags[0], /attribution: '[^']*openstreetmap\.org\/copyright/);
 });
+
+test('MZ-14 no shape on the Zones map is a Tab stop without a name: circles are taken out of the Tab order, and the pin has keyboard off (the number fields and the rows are the keyboard path)', async () => {
+  await zones();
+  map().click(12.97, 77.59);
+  const shapes = map().all().filter((l) => l.kind !== 'tile');
+  assert.ok(shapes.some((l) => l.kind === 'circle' && l.opts.className.includes('zone-edit')) && shapes.some((l) => l.kind === 'circle' && !l.opts.className.includes('zone-edit')), 'both kinds of circle are drawn');
+  for (const l of shapes) {
+    if (l.kind === 'circle') assert.equal(l.getElement().attrs.tabindex, '-1', l.opts.className);
+    else assert.equal(l.opts.keyboard, false, 'the pin');
+  }
+});

@@ -5,7 +5,8 @@ class Layer {
   constructor(kind, ll, opts = {}) { this.kind = kind; this.ll = ll ? points(ll) : null; this.opts = opts; this.h = {}; this.tip = null; this.popup = null; this.opened = false; this.removed = false; }
   on(t, f) { (this.h[t] ??= []).push(f); return this; }
   fire(t, e = {}) { (this.h[t] ?? []).forEach((f) => f({ target: this, ...e })); }
-  addTo(parent) { this.parent = parent; parent.layers.push(this); return this; }
+  addTo(parent) { this.parent = parent; parent.layers.push(this); if (this.kind !== 'tile') { this.el = { attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); } }; this.fire('add'); } return this; }
+  getElement() { return this.el ?? null; }
   remove() { this.removed = true; if (this.parent) this.parent.layers = this.parent.layers.filter((l) => l !== this); return this; }
   getLatLng() { return this.ll; }
   setLatLng(ll) { this.ll = points(ll); this.fire('move'); return this; }
