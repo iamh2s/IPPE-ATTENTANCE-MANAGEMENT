@@ -156,9 +156,10 @@ async function seed(db, w) {
   await db.sql(`insert into public.profiles (id, email, full_name, emp_code, supervisor_id) values ('00000000-0000-4000-8000-000000000001', 'abe.first@example.com', 'Abe First', 'E9', 'ffffffff-ffff-4fff-8fff-ffffffffffff')`);
   const [office] = await db.sql(`insert into public.zones (name, lat, lng, radius_m, scope, created_by) values ('Head office', 12.9716, 77.5946, 150, 'everyone', $1) returning id`, [w.hr.id]);
   await db.sql(`insert into public.zones (name, lat, lng, radius_m, scope, active, created_by) values ('Site B, gate 2', -33.8688, 151.2093, 400, 'team', false, $1)`, [w.sup.id]);
-  await db.sql(`insert into public.checkins (employee_id, att_date, check_in, check_out, in_zone_id, last_inside_at)
-                values ($1, '2026-11-02', '2026-11-02 03:31:00+00', '2026-11-02 12:45:10.123456+00', $3, '2026-11-02 12:40:00+00'),
-                       ($2, '2026-11-03', '2026-11-03 04:02:00+00', null, null, null)`, [w.e1.id, w.e2.id, office.id]);
+  // Spec N9: the first check-in has a saved position (a long double, so a rounding loss would show); the second has none.
+  await db.sql(`insert into public.checkins (employee_id, att_date, check_in, check_out, in_zone_id, last_inside_at, in_lat, in_lng, in_accuracy_m)
+                values ($1, '2026-11-02', '2026-11-02 03:31:00+00', '2026-11-02 12:45:10.123456+00', $3, '2026-11-02 12:40:00+00', 12.97160123456789, -77.5946, 18.5),
+                       ($2, '2026-11-03', '2026-11-03 04:02:00+00', null, null, null, null, null, null)`, [w.e1.id, w.e2.id, office.id]);
   await db.sql(`insert into public.correction_requests (employee_id, att_date, field, new_time, reason, status, decided_by, decided_at, created_at)
                 values ($1, '2026-11-03', 'check_out', '2026-11-03 12:30:00+00', 'Forgot to check out, left at 6 "sharp"', 'pending', null, null, '2026-11-04 03:00:00+00')`, [w.e2.id]);
   await db.sql(`insert into public.holidays (holiday_date, name, created_by) values ('2026-11-14', 'Children''s Day, "half"', $1)`, [w.hr.id]);
@@ -271,6 +272,21 @@ function main() {
       const want = { ...source, profiles: source.profiles.map((p) => ({ ...p, user_id: null })) };
       sameTables(await snapshot(db), want);
       assert.equal((await db.sql(`select tgenabled from pg_trigger where tgname = 'audit_changes'`))[0].tgenabled, 'O', 'the audit trigger is back on');
+    });
+
+    test('a saved check-in position (in_lat, in_lng, in_accuracy_m) is in the Drive part, and is the same double after the restore', async (t) => {
+      const { dir, w } = await built();
+      const got = readPart(dir, 'checkins-1.json.gz').filter((c) => c.employee_id === w.e1.id || c.employee_id === w.e2.id);
+      const [e1, e2] = [w.e1, w.e2].map((who) => got.find((c) => c.employee_id === who.id));
+      assert.deepEqual([e1.in_lat, e1.in_lng, e1.in_accuracy_m], [12.97160123456789, -77.5946, 18.5], 'in the part, as the database holds them');
+      assert.deepEqual([e2.in_lat, e2.in_lng, e2.in_accuracy_m], [null, null, null], 'a check-in without a position stays without one');
+      const db = await createDb();
+      t.after(() => db.close());
+      await restoreFile(readDriveFolder(dir), { ask: async () => 'yes', print: () => {}, open: async () => ({ exec: async (q, params) => (params ? (await db.pg.query(q, params)).rows : (await db.pg.exec(q)).at(-1)?.rows ?? []) }) });
+      const back = await db.sql('select employee_id, in_lat, in_lng, in_accuracy_m from public.checkins where employee_id in ($1, $2)', [w.e1.id, w.e2.id]);
+      const of = (who) => back.find((c) => c.employee_id === who.id);
+      assert.deepEqual([of(w.e1).in_lat, of(w.e1).in_lng, of(w.e1).in_accuracy_m], [12.97160123456789, -77.5946, 18.5]);
+      assert.deepEqual([of(w.e2).in_lat, of(w.e2).in_lng, of(w.e2).in_accuracy_m], [null, null, null]);
     });
 
     test('the backup changed nothing in the tables it saves', async (t) => {
