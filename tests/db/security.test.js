@@ -22,8 +22,9 @@ const RPCS = [
   'set_overtime_minutes',                                                // spec M (Backend)
   'get_job_health',                                                      // job health for HR (Backend)
   'backup_page', 'backup_done',                                          // Drive backup, anon with the key (Backend)
+  'zone_delete_start', 'zone_delete_finish', 'mail_take',                // spec O: delete a zone with an emailed code (Backend)
 ];
-const ANON_ONLY = ['backup_page', 'backup_done']; // the Drive backup's calls: signed-in users cannot run them
+const ANON_ONLY = ['backup_page', 'backup_done', 'mail_take']; // the Apps Script's calls, with the backup key: signed-in users cannot run them
 const TABLES = ['profiles', 'status_codes', 'attendance', 'attendance_audit', 'checkins', 'zones', 'correction_requests', 'holidays'];
 
 describe('privileges and structure', { skip: SKIP }, () => {
@@ -55,12 +56,12 @@ describe('privileges and structure', { skip: SKIP }, () => {
     }
   });
 
-  test('anon can execute ping and the Drive backup\'s two calls (they need the backup key), nothing else; nothing is reachable through PUBLIC', async (t) => {
+  test('anon can execute ping and the Apps Script\'s three calls (they need the backup key), nothing else; nothing is reachable through PUBLIC', async (t) => {
     const { db } = await world(t);
     const rows = await db.sql(`select n.nspname || '.' || p.proname as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                                where n.nspname in ('public', 'private') and p.prokind = 'f' and has_function_privilege('anon', p.oid, 'execute')
                                order by 1`);
-    assert.deepEqual(rows, [{ f: 'public.backup_done' }, { f: 'public.backup_page' }, { f: 'public.ping' }]);
+    assert.deepEqual(rows, [{ f: 'public.backup_done' }, { f: 'public.backup_page' }, { f: 'public.mail_take' }, { f: 'public.ping' }]);
   });
 
   test('anon: ping works, every other RPC (but the Drive backup\'s two, which need the key) is permission denied, tables are unreadable', async (t) => {
@@ -89,6 +90,8 @@ describe('privileges and structure', { skip: SKIP }, () => {
       get_holidays: { p_from: '2026-12-01', p_to: '2026-12-31' },
       upsert_holiday: { p: { holiday_date: '2026-12-25', name: 'X' } },
       delete_holiday: { p_date: '2026-12-25' },
+      zone_delete_start: { p_id: 1 },
+      zone_delete_finish: { p_id: 1, p_code: '123456' },
     };
     for (const [name, args] of Object.entries(calls)) await denied(w.db.rpc('anon', name, args));
     for (const t of TABLES) await denied(w.db.query('anon', `select * from public.${t}`));

@@ -19,6 +19,11 @@ create or replace function private.sup_codes()   returns text[] language sql imm
 create or replace function private.max_page()    returns int language sql immutable set search_path = '' as 'select 1000'; -- largest get_audit p_limit
 create or replace function private.max_accuracy() returns int language sql immutable set search_path = '' as 'select 150';  -- a position worse than this many metres is location_unclear
 create or replace function private.position_days() returns int language sql immutable set search_path = '' as 'select 90';  -- spec N8: a saved check-in position is erased once its day is more than this many days old
+create or replace function private.code_minutes()   returns int language sql immutable set search_path = '' as 'select 10';   -- spec O13: a zone-delete code, and its email, last this long
+create or replace function private.code_tries()     returns int language sql immutable set search_path = '' as 'select 5';    -- spec O13: the wrong tries that end a code
+create or replace function private.codes_per_hour() returns int language sql immutable set search_path = '' as 'select 5';    -- spec O13: delete codes one person may ask for in an hour
+create or replace function private.mails_per_day()  returns int language sql immutable set search_path = '' as 'select 80';   -- spec O13: code emails the app sends in an India day (a free Google account sends 100)
+create or replace function private.mail_takes()     returns int language sql immutable set search_path = '' as 'select 120';  -- spec O14: mail_take calls an hour (the script calls once a minute)
 create or replace function private.out_secs()     returns int language sql immutable set search_path = '' as 'select 60';   -- ping_location: outside this long before the automatic check-out
 create or replace function private.corr_days()    returns int language sql immutable set search_path = '' as 'select 31';   -- request_correction: how many days back a day may be corrected
 -- Go-live dates: the master sets the final ones at release (one constant each; re-run this file after changing one).
@@ -123,6 +128,16 @@ create table if not exists public.zones (
   created_by uuid not null references public.profiles(id),
   created_at timestamptz not null default now()
 );
+-- Spec O5: a zone is deleted softly, only by zone_delete_finish (an emailed code first). A deleted zone never applies, is
+-- never listed and can't be edited; check-ins keep pointing at it, so their zone name still shows.
+alter table public.zones add column if not exists deleted_at timestamptz;
+alter table public.zones add column if not exists deleted_by uuid references public.profiles(id);
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.zones'::regclass and conname = 'zones_deleted_whole') then
+    alter table public.zones add constraint zones_deleted_whole check ((deleted_at is null) = (deleted_by is null));
+  end if;
+end $$;
 
 alter table public.checkins add column if not exists in_zone_id     bigint references public.zones(id);  -- the zone checked in from
 alter table public.checkins add column if not exists auto_out       boolean not null default false;      -- check_out was set by ping_location
@@ -198,7 +213,7 @@ create unique index if not exists correction_requests_one_pending on public.corr
 
 create table if not exists private.rate_log (
   user_id   uuid not null,
-  rpc       text not null,  -- rate class: 'write', 'read' or 'link'; 'backup' under the nil uuid (check_backup_key)
+  rpc       text not null,  -- rate class: 'write', 'read' or 'link'; 'backup' or 'mail' under the nil uuid (check_backup_key)
   called_at timestamptz not null default now()
 );
 create index if not exists rate_log_idx on private.rate_log (user_id, rpc, called_at);
@@ -312,7 +327,7 @@ $$;
 create or replace function private.zones_for(p_person uuid) returns setof public.zones
 language sql stable security definer set search_path = '' as $$
   select z.* from public.zones z
-  where z.active and (z.scope = 'everyone'
+  where z.active and z.deleted_at is null and (z.scope = 'everyone'
      or (z.scope = 'team' and z.created_by = (select p.supervisor_id from public.profiles p where p.id = p_person)
          and exists (select 1 from public.profiles s where s.id = z.created_by and s.role = 'supervisor' and s.active)))
 $$;
@@ -668,7 +683,7 @@ exception
   when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
 end $$;
 
--- HR sees every zone, a supervisor the 'everyone' zones and their own. can_edit: HR any, a supervisor their own.
+-- HR sees every zone, a supervisor the 'everyone' zones and their own; a deleted zone nobody (O5). can_edit: HR any, a supervisor their own.
 create or replace function public.get_zones()
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare v_me public.profiles := private.me();
@@ -677,7 +692,7 @@ begin
   perform private.check_rate('read', private.read_limit());
   return coalesce((
     select jsonb_agg(private.zone_json(z, v_me) order by z.id) from public.zones z
-    where v_me.role = 'hr' or z.scope = 'everyone' or z.created_by = v_me.id
+    where z.deleted_at is null and (v_me.role = 'hr' or z.scope = 'everyone' or z.created_by = v_me.id)
   ), '[]');
 end $$;
 
@@ -704,8 +719,8 @@ begin
     values (btrim(p ->> 'name'), (p ->> 'lat')::double precision, (p ->> 'lng')::double precision, v_scope, v_me.id)
     returning * into v_z;
   else
-    select * into v_z from public.zones where id = (p ->> 'id')::bigint for update;
-    if not found then raise exception 'invalid_input'; end if;
+    select * into v_z from public.zones where id = (p ->> 'id')::bigint and deleted_at is null for update;
+    if not found then raise exception 'invalid_input'; end if;  -- a deleted zone too (O5): never edited or switched on again
     if v_me.role <> 'hr' and (v_z.created_by <> v_me.id or v_z.scope <> 'team') then raise exception 'forbidden'; end if;
     if p ? 'scope' and p ->> 'scope' is distinct from v_z.scope then raise exception 'forbidden'; end if;
     v_old := jsonb_build_object('name', v_z.name, 'lat', v_z.lat, 'lng', v_z.lng, 'radius_m', v_z.radius_m, 'active', v_z.active);
@@ -728,6 +743,121 @@ begin
   return private.zone_json(v_z, v_me);
 exception
   when integrity_constraint_violation or data_exception then raise exception 'invalid_input';
+end $$;
+
+-- ===========================================================================
+-- Spec O12 to O16: deleting a zone takes a 6-digit code emailed to the person first (docs/CONTRACT.md section 6)
+-- ===========================================================================
+-- One row per code asked for. Only a salted sha256 of the code is kept: the plain code is only in its email, which
+-- mail_take hands to the Apps Script within about a minute. A replaced, used or tried-out code gets expires_at = now();
+-- rows stay an hour for the hourly cap, then night_close erases them. No foreign keys: a restore replaces profiles and zones.
+create table if not exists private.zone_codes (
+  id         bigint generated always as identity primary key,
+  person_id  uuid not null,
+  zone_id    bigint not null,
+  salt       bytea not null,
+  hash       bytea not null,  -- sha256(salt || code)
+  tries      int not null default 0,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
+create index if not exists zone_codes_person_idx on private.zone_codes (person_id, created_at);
+-- The emails mail_take hands out. person_id: a new code drops its person's untaken email.
+create table if not exists private.mail_outbox (
+  id         bigint generated always as identity primary key,
+  person_id  uuid not null,
+  to_addr    text not null,
+  subject    text not null,
+  body       text not null,
+  expires_at timestamptz not null
+);
+-- Code emails queued per India day, so the daily cap holds after mail_take deletes the outbox rows.
+create table if not exists private.mail_days (
+  day  date primary key,
+  sent int not null check (sent >= 0)
+);
+alter table private.zone_codes  enable row level security;  -- no policy and no grant: the RPCs below only
+alter table private.mail_outbox enable row level security;
+alter table private.mail_days   enable row level security;
+
+-- The live zone p_me may delete, locked: upsert_zone's edit rule (HR any zone, a supervisor only their own team zones).
+-- invalid_input for an unknown or deleted zone, forbidden for someone else's.
+create or replace function private.deletable_zone(p_me public.profiles, p_id bigint) returns public.zones
+language plpgsql security definer set search_path = '' as $$
+declare v_z public.zones;
+begin
+  select * into v_z from public.zones where id = p_id and deleted_at is null for update;
+  if not found then raise exception 'invalid_input'; end if;
+  if p_me.role <> 'hr' and (v_z.created_by <> p_me.id or v_z.scope <> 'team') then raise exception 'forbidden'; end if;
+  return v_z;
+end $$;
+
+-- Step 1: a new code for this zone, emailed to the caller's own address. The caller's earlier code ends, and its untaken
+-- email goes. check_rate's per-user lock serialises one person's calls, so the hourly count can't be raced.
+-- {email_hint, expires_at}; the code and the address appear in no audit row, log or error.
+create or replace function public.zone_delete_start(p_id bigint)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me   public.profiles := private.me();
+  v_z    public.zones;
+  v_salt bytea := uuid_send(gen_random_uuid());
+  v_exp  timestamptz := now() + make_interval(mins => private.code_minutes());
+  v_sent int;
+  -- 6 digits from the server's strong random: a v4 UUID's first 6 bytes are random (48 bits); mod 10^6 is unbiased to 1e-8
+  v_code text := lpad(((('x' || encode(substring(uuid_send(gen_random_uuid()) from 1 for 6), 'hex'))::bit(48)::bigint) % 1000000)::text, 6, '0');
+begin
+  if v_me.role not in ('hr', 'supervisor') then raise exception 'forbidden'; end if;
+  perform private.check_rate('write', private.write_limit());
+  v_z := private.deletable_zone(v_me, p_id);
+  if (select count(*) from private.zone_codes c where c.person_id = v_me.id and c.created_at > now() - interval '1 hour')
+     >= private.codes_per_hour() then
+    raise exception 'rate_limited';
+  end if;
+  insert into private.mail_days as d (day, sent) values (private.today(), 1)
+    on conflict (day) do update set sent = d.sent + 1 returning d.sent into v_sent;
+  if v_sent > private.mails_per_day() then raise exception 'mail_cap'; end if;
+  update private.zone_codes set expires_at = now() where person_id = v_me.id and expires_at > now();
+  delete from private.mail_outbox where person_id = v_me.id;
+  insert into private.zone_codes (person_id, zone_id, salt, hash, expires_at)
+  values (v_me.id, v_z.id, v_salt, sha256(v_salt || convert_to(v_code, 'UTF8')), v_exp);
+  insert into private.mail_outbox (person_id, to_addr, subject, body, expires_at)
+  values (v_me.id, v_me.email, 'Your code to delete a zone',
+          format(E'Your code to delete the zone "%s" is %s.\n\nIt works for %s minutes.\n\nIf you didn''t ask for this, tell HR straight away.',
+                 v_z.name, v_code, private.code_minutes()),
+          v_exp);
+  return jsonb_build_object('email_hint', left(v_me.email, 1) || repeat(chr(8226), 3) || '@' || split_part(v_me.email, '@', 2),
+                            'expires_at', v_exp);
+end $$;
+
+-- Step 2: the code from the email deletes the zone (softly). The edit rule is checked again. A wrong code is RETURNED,
+-- {error: 'code_wrong' | 'code_tries', tries_left}, not raised: a raised error would roll back the try it must save.
+create or replace function public.zone_delete_finish(p_id bigint, p_code text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_me public.profiles := private.me();
+  v_z  public.zones;
+  v_c  private.zone_codes;
+begin
+  if v_me.role not in ('hr', 'supervisor') then raise exception 'forbidden'; end if;
+  perform private.check_rate('write', private.write_limit());
+  v_z := private.deletable_zone(v_me, p_id);
+  if p_code is null or p_code !~ '^[0-9]{6}$' then raise exception 'invalid_input'; end if;  -- no try used
+  select * into v_c from private.zone_codes c
+   where c.person_id = v_me.id and c.zone_id = v_z.id and c.expires_at > now() for update;
+  if not found then raise exception 'code_expired'; end if;  -- never asked, expired, replaced, used or tried out
+  if v_c.hash <> sha256(v_c.salt || convert_to(p_code, 'UTF8')) then
+    update private.zone_codes c set tries = c.tries + 1,
+           expires_at = case when c.tries + 1 >= private.code_tries() then now() else c.expires_at end
+     where c.id = v_c.id returning * into v_c;
+    return jsonb_build_object('error', case when v_c.tries >= private.code_tries() then 'code_tries' else 'code_wrong' end,
+                              'tries_left', private.code_tries() - v_c.tries);
+  end if;
+  update private.zone_codes set expires_at = now() where id = v_c.id;
+  update public.zones set deleted_at = now(), deleted_by = v_me.id, active = false where id = v_z.id returning * into v_z;
+  insert into public.attendance_audit (changed_by, action, old_value, new_value) values (v_me.id, 'zone_change',
+    jsonb_build_object('deleted', false)::text,
+    jsonb_build_object('id', v_z.id, 'name', v_z.name, 'changed', jsonb_build_object('deleted', true), 'confirmed', 'emailed code')::text);
+  return jsonb_build_object('id', v_z.id, 'deleted_at', v_z.deleted_at);
 end $$;
 
 -- saved = rows inserted or changed (re-sending an unchanged row is a no-op); deleted = rows removed.
@@ -2660,6 +2790,11 @@ begin
   -- Spec N8: a saved check-in position is erased once its day is more than private.position_days() old (India date); the times stay.
   update public.checkins set in_lat = null, in_lng = null, in_accuracy_m = null
    where att_date < private.today() - private.position_days() and in_lat is not null;
+  -- Spec O16: zone-delete codes over an hour old (all expired; the hourly cap counts the last hour), emails nobody took in
+  -- time, and the daily email counts of earlier days.
+  delete from private.zone_codes where created_at <= now() - interval '1 hour';
+  delete from private.mail_outbox where expires_at <= now();
+  delete from private.mail_days where day < private.today();
   return v_n;
 end $$;
 
@@ -2715,9 +2850,11 @@ begin
 end $$;
 
 -- forbidden unless p_key is the current key, writing nothing: a wrong key leaves no row anywhere, so nobody can fill a
--- table or use up the backup's limit. Then 1000 right-key calls an hour, all together (anon has no uid: the nil uuid's
--- 'backup' rows in rate_log); a whole backup is one call per 5000 rows of each table, plus two.
-create or replace function private.check_backup_key(p_key text) returns void
+-- table or use up the backup's limit. Then p_max right-key calls an hour in bucket p_bucket (anon has no uid: the nil
+-- uuid's rows in rate_log): 'backup', 1000, for backup_page and backup_done together (a whole backup is one call per
+-- 5000 rows of each table, plus two); 'mail', private.mail_takes(), for mail_take (spec O14).
+drop function if exists private.check_backup_key(text);  -- before spec O it had one bucket
+create or replace function private.check_backup_key(p_key text, p_bucket text default 'backup', p_max int default 1000) returns void
 language plpgsql security definer set search_path = '' as $$
 declare
   c_nil constant uuid := '00000000-0000-0000-0000-000000000000';
@@ -2727,9 +2864,9 @@ begin
     raise exception 'forbidden';
   end if;
   perform pg_advisory_xact_lock(hashtextextended(c_nil::text, 0));
-  delete from private.rate_log where user_id = c_nil and rpc = 'backup' and called_at < now() - interval '1 hour';
-  if (select count(*) from private.rate_log where user_id = c_nil and rpc = 'backup') >= 1000 then raise exception 'rate_limited'; end if;
-  insert into private.rate_log (user_id, rpc) values (c_nil, 'backup');
+  delete from private.rate_log where user_id = c_nil and rpc = p_bucket and called_at < now() - interval '1 hour';
+  if (select count(*) from private.rate_log where user_id = c_nil and rpc = p_bucket) >= p_max then raise exception 'rate_limited'; end if;
+  insert into private.rate_log (user_id, rpc) values (c_nil, p_bucket);
 end $$;
 
 -- p_table null: the head, {format: 'ippe-backup-1', taken_at, tables: [{table, key, rows}]}, in private.backup_tables() order.
@@ -2777,6 +2914,21 @@ begin
   if p_rows is null or p_rows < 0 then raise exception 'invalid_input'; end if;
   insert into private.backup_runs (total_rows) values (p_rows) returning done_at into v_at;
   return jsonb_build_object('done_at', v_at);
+end $$;
+
+-- Spec O14: the Apps Script's every-minute call (anon, with the backup key; its own budget of private.mail_takes() an hour).
+-- [{to, subject, body}] of the queued code emails not yet expired, oldest first; the same statement deletes every queued
+-- email, so a code's plain text stays about a minute. Nothing else is returned.
+create or replace function public.mail_take(p_key text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_mail jsonb;
+begin
+  perform private.check_backup_key(p_key, 'mail', private.mail_takes());
+  with gone as (delete from private.mail_outbox returning *)
+  select coalesce(jsonb_agg(jsonb_build_object('to', g.to_addr, 'subject', g.subject, 'body', g.body) order by g.id)
+                    filter (where g.expires_at > now()), '[]')
+    into v_mail from gone g;
+  return v_mail;
 end $$;
 
 -- Job health for HR (devops: nobody learned when a pg_cron job failed). One item per job in cron.job, then the Drive backup:
@@ -2865,6 +3017,9 @@ grant execute on function public.ping() to anon;
 -- The Drive backup's two calls: anon only, and each needs the backup key (the Apps Script has nothing else).
 revoke execute on function public.backup_page(text, text, text, int), public.backup_done(text, bigint) from authenticated;
 grant execute on function public.backup_page(text, text, text, int), public.backup_done(text, bigint) to anon;
+-- The delete-code emails (spec O14): the same script and key, anon only.
+revoke execute on function public.mail_take(text) from authenticated;
+grant execute on function public.mail_take(text) to anon;
 
 -- The two read policies call these as the signed-in user. PostgREST does not expose this schema.
 grant usage on schema private to authenticated;
