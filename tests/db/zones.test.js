@@ -577,8 +577,8 @@ describe('get_checkins after zones', { skip: SKIP }, () => {
   });
 });
 
-describe('no coordinates are kept anywhere', { skip: SKIP }, () => {
-  test('after check-ins, pings, refusals and zone edits, no column of any table holds the positions that were sent', async (t) => {
+describe('coordinates are kept only as the day\'s first check-in position (spec N4)', { skip: SKIP }, () => {
+  test('after check-ins, pings, refusals and zone edits, the positions sent are only in checkins.in_lat, in_lng and in_accuracy_m of first check-ins', async (t) => {
     const w = await world(t);
     await office(w);
     // Odd, easy to recognise values that are not a zone centre: ~54 m from the office, and ~1.3 km away.
@@ -598,9 +598,13 @@ describe('no coordinates are kept anywhere', { skip: SKIP }, () => {
                                    where c.relkind = 'r' and n.nspname in ('public', 'private', 'auth')`);
     assert.ok(tables.some((x) => x.t === 'zones') && tables.some((x) => x.t === 'checkins') && tables.some((x) => x.t === 'rate_log'));
     for (const { s, t: tbl } of tables) {
-      const dump = (await w.db.sql(`select x::text as r from ${s}.${tbl} x`)).map((r) => r.r).join('\n');
+      const dump = (await w.db.sql(`select (to_jsonb(x) - 'in_lat' - 'in_lng' - 'in_accuracy_m')::text as r from ${s}.${tbl} x`)).map((r) => r.r).join('\n');
       for (const n of needles) assert.ok(!dump.includes(n), `${n} found in ${s}.${tbl}`);
     }
+    // The first check-ins (e1 nearby, Wes's WFH far away) keep theirs; the pings, the refusals and later rows keep none.
+    assert.deepEqual(await w.db.sql(`select employee_id, in_lat, in_lng, in_accuracy_m from public.checkins where in_lat is not null order by in_lat`),
+      [{ employee_id: w.e1.id, in_lat: nearby.lat, in_lng: nearby.lng, in_accuracy_m: nearby.acc },
+       { employee_id: w.wfh.id, in_lat: faraway.lat, in_lng: faraway.lng, in_accuracy_m: faraway.acc }]);
   });
 });
 

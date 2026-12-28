@@ -233,9 +233,9 @@ describe('restore from the Drive backup (scripts/backup/restore.mjs)', { skip: S
                     values ('Head office', 12.9716, 77.5946, 150, 'everyone', $1) returning id`, [w.hr.id]);
     await w.db.sql(`insert into public.zones (name, lat, lng, radius_m, scope, active, created_by)
                     values ('Site B, gate 2', -33.8688, 151.2093, 400, 'team', false, $1)`, [w.sup.id]);
-    await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, lunch_start, lunch_end, check_out, in_zone_id, last_inside_at)
-                    values ($1, '2026-11-02', '2026-11-02 03:31:00+00', '2026-11-02 07:30:00+00', '2026-11-02 08:01:00+00', '2026-11-02 12:45:10.123456+00', $3, '2026-11-02 12:40:00+00'),
-                           ($2, '2026-11-03', '2026-11-03 04:02:00+00', null, null, null, null, null)`, [w.e1.id, w.e2.id, office.id]);
+    await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, lunch_start, lunch_end, check_out, in_zone_id, last_inside_at, in_lat, in_lng, in_accuracy_m)
+                    values ($1, '2026-11-02', '2026-11-02 03:31:00+00', '2026-11-02 07:30:00+00', '2026-11-02 08:01:00+00', '2026-11-02 12:45:10.123456+00', $3, '2026-11-02 12:40:00+00', 12.97160123456789, 77.5946, 18.5),
+                           ($2, '2026-11-03', '2026-11-03 04:02:00+00', null, null, null, null, null, null, null, null)`, [w.e1.id, w.e2.id, office.id]);  // spec N9: a position goes through
     await w.db.sql(`insert into public.correction_requests (employee_id, att_date, field, new_time, reason, status, decided_by, decided_at, created_at)
                     values ($1, '2026-11-03', 'check_out', '2026-11-03 12:30:00+00', 'Forgot to check out, left at 6 "sharp"', 'pending', null, null, '2026-11-04 03:00:00+00'),
                            ($2, '2026-11-02', 'lunch_end', '2026-11-02 08:00:00+00', 'Phone died,

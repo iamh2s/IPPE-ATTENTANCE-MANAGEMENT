@@ -132,10 +132,11 @@ describe('check-in and check-out', { skip: SKIP }, () => {
     assert.deepEqual([r.att_date, r.check_out], ['2026-12-16', null]);
   });
 
-  test('the time-order checks on checkins have names, and checkins has a date index', async (t) => {
+  test('the time-order and position checks on checkins have names, and checkins has a date index', async (t) => {
     const w = await world(t);
     const names = (await w.db.sql(`select conname from pg_constraint where conrelid = 'public.checkins'::regclass and contype = 'c' order by 1`)).map((r) => r.conname);
-    assert.deepEqual(names, ['checkins_away_secs_check', 'checkins_lunch_end_after_start', 'checkins_lunch_start_after_in', 'checkins_out_after_in_and_lunch']);
+    assert.deepEqual(names, ['checkins_away_secs_check', 'checkins_in_accuracy_m_check', 'checkins_in_lat_check', 'checkins_in_lng_check',
+      'checkins_lunch_end_after_start', 'checkins_lunch_start_after_in', 'checkins_out_after_in_and_lunch', 'checkins_position_whole']);  // spec N: in_*
     const idx = await w.db.sql(`select indexdef from pg_indexes where schemaname = 'public' and indexname = 'checkins_date_idx'`);
     assert.match(idx[0].indexdef, /\(att_date\)/);
   });

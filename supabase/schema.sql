@@ -18,6 +18,7 @@ create or replace function private.sup_days()    returns int language sql immuta
 create or replace function private.sup_codes()   returns text[] language sql immutable set search_path = '' as $$ select '{P,A,OD}'::text[] $$;  -- the only codes a supervisor may set or replace (save_day)
 create or replace function private.max_page()    returns int language sql immutable set search_path = '' as 'select 1000'; -- largest get_audit p_limit
 create or replace function private.max_accuracy() returns int language sql immutable set search_path = '' as 'select 150';  -- a position worse than this many metres is location_unclear
+create or replace function private.position_days() returns int language sql immutable set search_path = '' as 'select 90';  -- spec N8: a saved check-in position is erased once its day is more than this many days old
 create or replace function private.out_secs()     returns int language sql immutable set search_path = '' as 'select 60';   -- ping_location: outside this long before the automatic check-out
 create or replace function private.corr_days()    returns int language sql immutable set search_path = '' as 'select 31';   -- request_correction: how many days back a day may be corrected
 -- Go-live dates: the master sets the final ones at release (one constant each; re-run this file after changing one).
@@ -109,7 +110,8 @@ create table if not exists public.checkins (
 create index if not exists checkins_date_idx on public.checkins (att_date);  -- the reports query by date range
 
 -- Places where check-in is allowed. 'everyone' zones are made by HR, 'team' zones by a supervisor for their own team.
--- RPCs only (no policy). A person's position is never stored anywhere: only the zone they were in and the times.
+-- RPCs only (no policy). Of a person's positions only the one at the day's first check-in is kept (public.checkins in_lat,
+-- in_lng, in_accuracy_m: HR's only, erased after private.position_days()); pings and check-outs are compared, never stored.
 create table if not exists public.zones (
   id         bigint generated always as identity primary key,
   name       text not null check (name = btrim(name) and char_length(name) between 1 and 60),
@@ -128,6 +130,26 @@ alter table public.checkins add column if not exists last_inside_at timestamptz;
 alter table public.checkins add column if not exists first_out_at   timestamptz;                         -- first ping outside, since last inside
 alter table public.checkins add column if not exists away_secs int not null default 0 check (away_secs >= 0);  -- spec M: switched-OFF time between the first ON and the last OFF
 alter table public.checkins add column if not exists on_at     timestamptz;  -- spec M: when the current or last ON started (null on rows before spec M: check_in)
+-- Spec N4: the position the phone sent at the day's first check-in, if usable (private.position_ok), else null. Read by HR
+-- only (private.position_json); private.night_close() erases it once the day is older than private.position_days().
+alter table public.checkins add column if not exists in_lat        double precision check (in_lat between -90 and 90);
+alter table public.checkins add column if not exists in_lng        double precision check (in_lng between -180 and 180);
+alter table public.checkins add column if not exists in_accuracy_m double precision check (in_accuracy_m >= 0);  -- metres
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.checkins'::regclass and conname = 'checkins_position_whole') then
+    alter table public.checkins add constraint checkins_position_whole
+      check ((in_lat is null) = (in_lng is null) and (in_lat is null) = (in_accuracy_m is null));  -- all three or none
+  end if;
+end $$;
+
+-- Spec N6: a saved position is HR's only (the owner too). Every reply that carries check-in rows or times drops
+-- private.position_keys() and adds position_json(), which is '{}' for anyone but HR: for them the keys are absent.
+create or replace function private.position_keys() returns text[] language sql immutable set search_path = '' as $$ select '{in_lat,in_lng,in_accuracy_m}'::text[] $$;
+create or replace function private.position_json(c public.checkins, p_me public.profiles) returns jsonb
+language sql immutable set search_path = '' as $$
+  select case when p_me.role = 'hr' then jsonb_build_object('in_lat', c.in_lat, 'in_lng', c.in_lng, 'in_accuracy_m', c.in_accuracy_m) else '{}'::jsonb end
+$$;
 
 -- Append-only: written only by the trigger and RPCs below; no role but the owner may change it.
 create table if not exists public.attendance_audit (
@@ -389,7 +411,8 @@ end $$;
 -- check_in is the ON switch (spec M): after an OFF it switches ON again, with the same checks; from private.auto_out_min()
 -- only labourers may (checkin_closed). The first ON also marks P, unless that day already has a mark (a supervisor's mark stays) or it is a Sunday or a holiday.
 -- When a zone applies to the caller the position must be inside one, else out_of_zone and nothing is written.
--- Someone allowed to work from home gets WFH instead of a refusal. The position is only compared, never stored.
+-- Someone allowed to work from home gets WFH instead of a refusal. The day's first ON also saves a usable position, any
+-- role, WFH, OD and permission too (spec N4, N5); later ONs only compare it.
 drop function if exists public.check_in();  -- step A's version; the one below has defaults, so a no-argument call still works
 create or replace function public.check_in(p_lat double precision default null, p_lng double precision default null,
                                            p_accuracy double precision default null)
@@ -432,10 +455,11 @@ begin
       auto_out = false, on_at = now(), in_zone_id = v_zone.id, first_out_at = null,
       last_inside_at = case when v_zone.id is not null then now() else last_inside_at end
     where id = v_row.id returning * into v_row;
-    return to_jsonb(v_row) - 'id' || jsonb_build_object('zone_name', v_zone.name);
+    return to_jsonb(v_row) - 'id' - private.position_keys() || private.position_json(v_row, v_me) || jsonb_build_object('zone_name', v_zone.name);
   end if;
-  insert into public.checkins (employee_id, att_date, in_zone_id, last_inside_at, on_at)
-    values (v_me.id, private.today(), v_zone.id, case when v_zone.id is not null then now() end, now())
+  insert into public.checkins (employee_id, att_date, in_zone_id, last_inside_at, on_at, in_lat, in_lng, in_accuracy_m)
+    values (v_me.id, private.today(), v_zone.id, case when v_zone.id is not null then now() end, now(),
+            case when v_ok then p_lat end, case when v_ok then p_lng end, case when v_ok then p_accuracy end)
     on conflict (employee_id, att_date) do nothing returning * into v_row;
   if v_row.id is null then raise exception 'already_checked_in'; end if;
   -- On a Sunday or company holiday only the times are kept and the work waits for HR (private.off_day_work).
@@ -443,7 +467,7 @@ begin
     insert into public.attendance (employee_id, att_date, status, marked_by)
       values (v_me.id, v_row.att_date, v_status, v_me.id) on conflict (employee_id, att_date) do nothing;
   end if;
-  return to_jsonb(v_row) - 'id' || jsonb_build_object('zone_name', v_zone.name);
+  return to_jsonb(v_row) - 'id' - private.position_keys() || private.position_json(v_row, v_me) || jsonb_build_object('zone_name', v_zone.name);
 end $$;
 
 -- The app sends its position now and then while the day is open. Inside: remember when. Outside for private.out_secs()
@@ -475,7 +499,7 @@ begin
       v_row := private.switch_off(v_row, greatest(v_row.last_inside_at, coalesce(v_row.on_at, v_row.check_in)), true);
     end if;
   end if;
-  return to_jsonb(v_row) - 'id' || jsonb_build_object('zone_name', (select z.name from public.zones z where z.id = v_row.in_zone_id), 'inside', case when v_row.in_zone_id is not null then v_in end);
+  return to_jsonb(v_row) - 'id' - private.position_keys() || private.position_json(v_row, v_me) || jsonb_build_object('zone_name', (select z.name from public.zones z where z.id = v_row.in_zone_id), 'inside', case when v_row.in_zone_id is not null then v_in end);
 end $$;
 
 drop function if exists public.start_lunch();  -- spec M, R9: no lunch break; the lunch columns stay, unused
@@ -498,19 +522,20 @@ begin
     update public.checkins set last_inside_at = now() where id = v_row.id returning * into v_row;
   end if;
   v_row := private.switch_off(v_row, now(), false);
-  return to_jsonb(v_row) - 'id';
+  return to_jsonb(v_row) - 'id' - private.position_keys() || private.position_json(v_row, v_me);
 end $$;
 
 create or replace function public.get_checkins(p_from date, p_to date, p_employee uuid default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_me public.profiles := private.me();
 begin
-  perform private.me();
   perform private.check_rate('read', private.read_limit());
   if p_from is null or p_to is null then raise exception 'invalid_input'; end if;
   if p_to < p_from or p_to - p_from > private.max_days() then raise exception 'range_too_large'; end if;
   if p_employee is not null and not private.can_see(p_employee) then raise exception 'forbidden'; end if;
   return coalesce((
-    select jsonb_agg(to_jsonb(c) - 'id' - 'in_zone_id' - 'last_inside_at' - 'first_out_at' - 'on_at' order by c.att_date, c.employee_id)
+    select jsonb_agg(to_jsonb(c) - 'id' - 'in_zone_id' - 'last_inside_at' - 'first_out_at' - 'on_at' - private.position_keys()
+                     || private.position_json(c, v_me) order by c.att_date, c.employee_id)
     from public.checkins c
     where c.att_date between p_from and p_to
       and (p_employee is null or c.employee_id = p_employee)
@@ -1108,7 +1133,7 @@ begin
   if p_date <= private.today() and not private.is_off_day(p_date) then
     update public.holiday_work_requests set status = 'closed', decided_by = v_me.id, decided_at = now()
      where att_date = p_date and status = 'pending';
-    -- shortcut: a WFH check-in comes back as P (where the check-in was made is not stored); store it if HR minds
+    -- shortcut: a WFH check-in comes back as P (the check-in row does not record that it was WFH); store it if HR minds
     update public.attendance a set status = 'P', note = null, marked_by = a.employee_id, updated_at = now()
      where a.att_date = p_date and a.status = 'HOL' and a.marked_by is null and a.note = private.auto_hol_note()
        and exists (select 1 from public.checkins c where c.employee_id = a.employee_id and c.att_date = p_date);
@@ -1629,7 +1654,7 @@ language sql stable security definer set search_path = '' as $$
     'decided_at', r.decided_at, 'created_at', r.created_at,
     'check_in', c.check_in, 'check_out', c.check_out, 'auto_out', c.auto_out,  -- the day's times, read live (T-117)
     'on_at', c.on_at, 'last_inside_at', c.last_inside_at,  -- the last ON and the last sighting (R18)
-    'can_decide', r.status = 'pending' and private.team_can_decide(p_me, r.employee_id, r.att_date))
+    'can_decide', r.status = 'pending' and private.team_can_decide(p_me, r.employee_id, r.att_date)) || private.position_json(c, p_me)
   from public.profiles p left join public.checkins c on c.employee_id = r.employee_id and c.att_date = r.att_date
   where p.id = r.employee_id
 $$;
@@ -2272,7 +2297,7 @@ end $$;
 -- p_person: one person (someone the caller may not see → forbidden), at most private.max_days() days. Left out: everyone the
 -- caller may see (the visibility rule), at most 31 days. Otherwise range_too_large. Returns {people, days}: people = the
 -- profiles in scope (the header, and the "-" days from doj); days = only the days with a mark, a check-in or an approved
--- permission, oldest first. marked_by_name is HR's only. auto = the automatic Absent's mark.
+-- permission, oldest first. marked_by_name and the check-in position (in_lat, in_lng, in_accuracy_m) are HR's only. auto = the automatic Absent's mark.
 create or replace function public.get_history(p_from date, p_to date, p_person uuid default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
@@ -2301,7 +2326,7 @@ begin
           'marked_by_name', case when v_me.role = 'hr' then (select m.full_name from public.profiles m where m.id = a.marked_by) end,
           'check_in', c.check_in, 'lunch_start', c.lunch_start, 'lunch_end', c.lunch_end, 'check_out', c.check_out,
           'auto_out', coalesce(c.auto_out, false), 'perm_from', private.hhmm(r.from_min), 'perm_to', private.hhmm(r.to_min))
-          order by k.att_date, k.employee_id)
+          || private.position_json(c, v_me) order by k.att_date, k.employee_id)
         from k
         left join public.attendance a on a.employee_id = k.employee_id and a.att_date = k.att_date
         left join public.checkins c on c.employee_id = k.employee_id and c.att_date = k.att_date
@@ -2350,7 +2375,7 @@ language sql stable security definer set search_path = '' as $$
     'decided_at', r.decided_at, 'created_at', r.created_at,
     'check_in', c.check_in, 'lunch_start', c.lunch_start, 'lunch_end', c.lunch_end, 'check_out', c.check_out,
     'earns', private.earns_day(r.att_date, p.worker_type),
-    'can_decide', r.status = 'pending' and p_me.role = 'hr' and r.employee_id <> p_me.id)
+    'can_decide', r.status = 'pending' and p_me.role = 'hr' and r.employee_id <> p_me.id) || private.position_json(c, p_me)
   from public.profiles p left join public.checkins c on c.employee_id = r.employee_id and c.att_date = r.att_date
   where p.id = r.employee_id
 $$;
@@ -2628,6 +2653,9 @@ begin
                                            else greatest(coalesce(v_row.on_at, v_row.check_in), v_row.last_inside_at) end, true);
     v_n := v_n + 1;
   end loop;
+  -- Spec N8: a saved check-in position is erased once its day is more than private.position_days() old (India date); the times stay.
+  update public.checkins set in_lat = null, in_lng = null, in_accuracy_m = null
+   where att_date < private.today() - private.position_days() and in_lat is not null;
   return v_n;
 end $$;
 

@@ -191,13 +191,13 @@ describe('who sees holiday work requests', { skip: SKIP }, () => {
     await checkIn(w, w.e2, SUN);
     const [r] = await list(w, w.hr);
     assert.deepEqual(Object.keys(r).sort(), ['att_date', 'can_decide', 'check_in', 'check_out', 'created_at', 'decided_at',
-      'decided_by_name', 'earns', 'employee_id', 'full_name', 'id', 'lunch_end', 'lunch_start', 'reason', 'status']);
+      'decided_by_name', 'earns', 'employee_id', 'full_name', 'id', 'in_accuracy_m', 'in_lat', 'in_lng', 'lunch_end', 'lunch_start', 'reason', 'status']);  // spec N6: the position, HR only
     assert.deepEqual([r.full_name, r.att_date, r.status, r.can_decide, r.earns, r.check_out], ['Eli Two', SUN, 'pending', true, true, null]);
     assert.equal(Date.parse(r.check_in), Date.parse(`${SUN}T04:00:00Z`));
     await w.db.withClock(`${SUN}T12:30:00Z`, () => w.db.rpc(w.e2, 'check_out'));
     assert.equal(Date.parse((await list(w, w.hr))[0].check_out), Date.parse(`${SUN}T12:30:00Z`));
     const own = await list(w, w.e2);
-    assert.deepEqual([own.length, own[0].can_decide], [1, false]);
+    assert.deepEqual([own.length, own[0].can_decide, 'in_lat' in own[0], 'in_lng' in own[0], 'in_accuracy_m' in own[0]], [1, false, false, false, false]);
     for (const who of [w.sup, w.e1]) assert.deepEqual(await list(w, who), []);
   });
 
