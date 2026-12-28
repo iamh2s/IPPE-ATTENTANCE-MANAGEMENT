@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { Worker, isMainThread, workerData, parentPort, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
-import { world, createDb, SKIP, row } from './harness.js';
+import { world, createDb, SKIP, row, rejectsWith } from './harness.js';
 import { TABLES, readDriveFolder, restoreFile } from '../../scripts/backup/lib.mjs';
 
 const GS = fileURLToPath(new URL('../../scripts/backup/drive-backup.gs', import.meta.url));
@@ -176,6 +176,14 @@ async function seed(db, w) {
   await db.sql(`insert into public.holiday_work_requests (employee_id, att_date, status, reason, decided_by, decided_at) values ($1, '2026-11-08', 'rejected', 'Not asked, "site" é', $2, '2026-11-09 06:00:00+00')`, [w.e2.id, w.hr.id]);
   await db.sql(`update public.policies set body = $1, updated_by = $2 where key = 'leave'`, ['Leave year:\n"CL 12", SL 9, ₹ none', w.hr.id]);
   await db.sql(`insert into public.work_rules (effective_from, start_min, grace_min, full_min, lunch_min, updated_by) values ('2026-12-01', 570, 10, 480, 45, $1)`, [w.hr.id]);
+  // Spec O: a zone deleted through the real two steps (so deleted_at and deleted_by are set), and another whose code and email stay queued.
+  const [old] = await db.sql(`insert into public.zones (name, lat, lng, radius_m, scope, created_by) values ('Old yard, "north"', 13.1, 80.3, 150, 'everyone', $1) returning id`, [w.hr.id]);
+  const [pending] = await db.sql(`insert into public.zones (name, lat, lng, radius_m, scope, created_by) values ('Pending yard', 13.2, 80.2, 150, 'everyone', $1) returning id`, [w.hr.id]);
+  const mailKey = await newKey(db);
+  await db.rpc(w.hr, 'zone_delete_start', { p_id: old.id });
+  const [mail] = await db.rpc('anon', 'mail_take', { p_key: mailKey });
+  await db.rpc(w.hr, 'zone_delete_finish', { p_id: old.id, p_code: /\b(\d{6})\b/.exec(mail.body)[1] });
+  await db.rpc(w.hr, 'zone_delete_start', { p_id: pending.id });
 }
 
 /** Attendance over 50,000 rows (two parts), and attendance_audit at exactly 50,000 (one full part, no empty second one).
@@ -273,6 +281,43 @@ function main() {
       const want = { ...source, profiles: source.profiles.map((p) => ({ ...p, user_id: null })) };
       sameTables(await snapshot(db), want);
       assert.equal((await db.sql(`select tgenabled from pg_trigger where tgname = 'audit_changes'`))[0].tgenabled, 'O', 'the audit trigger is back on');
+    });
+
+    test('Spec O: a zone deleted with an emailed code keeps deleted_at and deleted_by (and active false) through the Drive part and the restore', async (t) => {
+      const { dir, w, after: source } = await built();
+      const inPart = readPart(dir, 'zones-1.json.gz').find((z) => z.name === 'Old yard, "north"');
+      const live = readPart(dir, 'zones-1.json.gz').find((z) => z.name === 'Pending yard');
+      assert.ok(inPart.deleted_at, 'deleted_at is in the part');
+      assert.equal(inPart.deleted_by, w.hr.id);
+      assert.equal(inPart.active, false);
+      assert.deepEqual([live.deleted_at, live.deleted_by, live.active], [null, null, true], 'a zone not deleted stays so');
+      assert.deepEqual(inPart, source.zones.find((z) => z.id === inPart.id), 'the part holds the row exactly as the database does');
+      const db = await createDb();
+      t.after(() => db.close());
+      await restoreFile(readDriveFolder(dir), { ask: async () => 'yes', print: () => {}, open: async () => ({ exec: async (q, params) => (params ? (await db.pg.query(q, params)).rows : (await db.pg.exec(q)).at(-1)?.rows ?? []) }) });
+      const back = (await db.sql(`select to_jsonb(z) as r from public.zones z where id = $1`, [inPart.id]))[0].r;
+      assert.deepEqual(back, inPart, 'restored, the same deletion');
+      assert.equal((await w.db.rpc(w.hr2, 'get_zones')).some((z) => z.name === 'Old yard, "north"'), false, 'and not listed by the database it came from');
+    });
+
+    test('Spec O16: the code and mail tables are not in the backup: not in the manifest, not asked for, no code or email text in any part', async (t) => {
+      const { dir, key, w } = await built();
+      const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
+      assert.equal(manifest.tables.some((x) => /mail|zone_code/.test(x.table)), false, 'no such table in the manifest');
+      for (const table of ['zone_codes', 'mail_outbox', 'mail_days']) {
+        await rejectsWith(w.db.rpc('anon', 'backup_page', { p_key: key, p_table: table }), 'invalid_input');
+      }
+      // what is still queued at backup time: one hash row, one email with the plain code. None of it may be in a Drive file.
+      const [queued] = await w.db.sql('select to_addr, subject, body from private.mail_outbox');
+      assert.ok(queued, 'a code email was still queued when the backup ran');
+      const code = /\b(\d{6})\b/.exec(queued.body)[1];
+      const [{ n: codes }] = await w.db.sql('select count(*)::int as n from private.zone_codes');
+      assert.ok(codes >= 1);
+      const everything = readdirSync(dir).map((f) => (f.endsWith('.gz') ? gunzipSync(readFileSync(join(dir, f))).toString('utf8') : readFileSync(join(dir, f), 'utf8'))).join('\n');
+      assert.equal(everything.includes(queued.subject), false, 'no email subject');
+      assert.equal(everything.includes(queued.body), false, 'no email body');
+      assert.equal(new RegExp(`(?<![0-9a-f.])${code}(?![0-9a-f])`).test(everything), false, 'not the plain code');
+      assert.equal(/zone_codes|mail_outbox|mail_days|"salt"|"hash"|"to_addr"/.test(everything), false, 'no column of those tables');
     });
 
     test('a saved check-in position (in_lat, in_lng, in_accuracy_m) is in the Drive part, and is the same double after the restore', async (t) => {
