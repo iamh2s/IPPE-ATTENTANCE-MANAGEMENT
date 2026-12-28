@@ -242,6 +242,13 @@ Do this once, when the release that adds zone deletion goes live. Until it is do
 1. Paste the new `drive-backup.gs` into `Code.gs`, and the new `appsscript.json` into the manifest, as in step 1 above.
 2. Run `setup()` once, as in step 4 above. It keeps the daily backup trigger, and adds one that runs every minute to send the codes.
 3. When Google asks, allow **Send email as you**. The codes come from your Google account.
+4. So codes arrive in seconds, not up to a minute, publish the script as a web app:
+   1. In the script, choose **Deploy → New deployment**, type **Web app**, **Execute as: Me**, **Who has access: Anyone**, then **Deploy**.
+   2. Copy the **Web app URL**.
+   3. In the Supabase SQL Editor, run `select private.set_mail_url('<that URL>');`
+   4. After any later script change, choose **Manage deployments → Edit → Version: New version**. The URL stays the same.
+
+The web app URL is not a password, but it lets anyone who has it ask the script to send the queued codes, so do not share it or paste it anywhere else. The every-minute trigger still runs as the backup if the web app is ever unreachable.
 
 ### How to restore
 
