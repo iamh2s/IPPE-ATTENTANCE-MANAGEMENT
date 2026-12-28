@@ -97,22 +97,17 @@ describe('N6: only HR reads positions', { skip: SKIP }, () => {
     assert.equal(other.in_accuracy_m, 15);
   });
 
-  test('a supervisor and an employee get none of the three keys, not even for their own check-in; anon gets nothing', async (t) => {
+  test('an employee gets none of the three keys, not even for their own check-in; anon gets nothing (a supervisor: O7 below)', async (t) => {
     const { w, mine } = await day(t);
     noKeys(mine, 'e1\'s check_in reply');
     noKeys(await at(w, '10:00', () => w.db.rpc(w.e1, 'ping_location', pos(HQ, 20))), 'e1\'s ping reply');
     noKeys(await at(w, '10:30', () => w.db.rpc(w.e1, 'check_out', pos(HQ, 20))), 'e1\'s check_out reply');
-    for (const who of [w.sup, w.e1]) {
-      const got = await reads(w, who);
-      for (const [rpc, item] of Object.entries(got)) {
-        // holiday work requests: a supervisor sees only their own (the master's rule), so not e1's
-        if (who === w.sup && rpc === 'get_holiday_work_requests') { assert.equal(item, undefined); continue; }
-        assert.ok(item, `${who.email} sees e1's item in ${rpc}`);
-        noKeys(item, `${who.email} ${rpc}`);
-      }
-      noKeys(await at(w, '11:00', () => w.db.rpc(who, 'get_checkins', { p_from: D, p_to: D })), `${who.email} get_checkins`);
-      noKeys(await at(w, '11:00', () => w.db.rpc(who, 'get_corrections', { p_status: 'all' })), `${who.email} get_corrections`);
+    for (const [rpc, item] of Object.entries(await reads(w, w.e1))) {
+      assert.ok(item, `e1 sees their own item in ${rpc}`);
+      noKeys(item, `e1 ${rpc}`);
     }
+    noKeys(await at(w, '11:00', () => w.db.rpc(w.e1, 'get_checkins', { p_from: D, p_to: D })), 'e1 get_checkins');
+    noKeys(await at(w, '11:00', () => w.db.rpc(w.e1, 'get_corrections', { p_status: 'all' })), 'e1 get_corrections');
     await denied(w.db.rpc('anon', 'get_checkins', { p_from: D, p_to: D }));
     await denied(w.db.query('anon', 'select in_lat from public.checkins'));
     await denied(w.db.query(w.e1, 'select in_lat from public.checkins'));
@@ -133,6 +128,57 @@ describe('N6: only HR reads positions', { skip: SKIP }, () => {
     const all = await at(w, '11:00', () => w.db.rpc(w.hr, 'export_all', {}));
     noKeys(all, 'export_all');
     assert.ok(!JSON.stringify(all).includes(lat), 'export_all carries no position');
+  });
+});
+
+describe('O7: a supervisor reads the positions of their own team, never their own or another team\'s', { skip: SKIP }, () => {
+  const P = north(HQ, 30), Q = north(HQ, 40), S = north(HQ, 50);  // e1 (Sam's team), e4 (Sia's team), Sam himself
+  async function day(t) {
+    const w = await world(t);
+    await w.db.addZone({ by: w.hr });
+    await on(w, w.e1, '09:00', pos(P, 20));
+    await on(w, w.e4, '09:02', pos(Q, 21));
+    const own = await on(w, w.sup, '09:04', pos(S, 22));
+    await w.db.sql(`update public.profiles set worker_type = 'labour' where id in ($1, $2)`, [w.e1.id, w.e4.id]);
+    for (const who of [w.e1, w.e4, w.sup]) {
+      await w.db.sql(`insert into public.overtime_requests (employee_id, att_date, from_min, to_min, note) values ($1, $2, 1110, 1200, 'Slab pour')`, [who.id, D]);
+    }
+    return { w, own };
+  }
+  const keys = (item) => Object.fromEntries(KEYS.filter((k) => k in item).map((k) => [k, item[k]]));
+  const items = (w, who, person) => at(w, '11:00', async () => ({
+    get_checkins: (await w.db.rpc(who, 'get_checkins', { p_from: D, p_to: D })).find((c) => c.employee_id === person.id),
+    get_history: (await w.db.rpc(who, 'get_history', { p_from: D, p_to: D, p_person: person.id })).days[0],
+    get_overtime: (await w.db.rpc(who, 'get_overtime', { p_status: 'all' })).find((r) => r.employee_id === person.id),
+  }));
+
+  test('Sam reads e1\'s on every item with check-in times; Sia reads e4\'s; HR reads all three', async (t) => {
+    const { w } = await day(t);
+    for (const [who, person, p, acc] of [[w.sup, w.e1, P, 20], [w.sup2, w.e4, Q, 21], [w.hr, w.e1, P, 20], [w.hr, w.e4, Q, 21], [w.hr, w.sup, S, 22]]) {
+      for (const [rpc, item] of Object.entries(await items(w, who, person))) {
+        assert.ok(item, `${who.email} sees ${person.email} in ${rpc}`);
+        assert.deepEqual(keys(item), at_(p, acc), `${who.email} reads ${person.email} in ${rpc}`);
+      }
+    }
+  });
+
+  test('never a supervisor\'s own, never another team\'s; an employee none', async (t) => {
+    const { w, own } = await day(t);
+    noKeys(own, 'Sam\'s own check_in reply');
+    noKeys(await at(w, '10:00', () => w.db.rpc(w.sup, 'ping_location', pos(S, 22))), 'Sam\'s own ping reply');
+    for (const [rpc, item] of Object.entries(await items(w, w.sup, w.sup))) {
+      assert.ok(item, `Sam sees himself in ${rpc}`);
+      noKeys(item, `Sam's own item in ${rpc}`);
+    }
+    for (const [who, mate] of [[w.sup, w.e4], [w.sup2, w.e1], [w.sup2, w.sup]]) {
+      const all = await at(w, '11:00', async () => [await w.db.rpc(who, 'get_checkins', { p_from: D, p_to: D }), await w.db.rpc(who, 'get_overtime', { p_status: 'all' })]);
+      assert.ok(!JSON.stringify(all).includes(mate.id), `${who.email} sees nothing of ${mate.email}`);
+    }
+    // Moved to Sia's team: Sam no longer reads e1's position, Sia does.
+    await w.db.sql('update public.profiles set supervisor_id = $1 where id = $2', [w.sup2.id, w.e1.id]);
+    assert.ok(!JSON.stringify(await items(w, w.sup, w.e1).catch(() => ({}))).match(/"in_lat"/), 'Sam after the move');
+    assert.deepEqual(keys((await items(w, w.sup2, w.e1)).get_checkins), at_(P, 20), 'Sia after the move');
+    for (const [rpc, item] of Object.entries(await items(w, w.e4, w.e4))) noKeys(item, `e4's own ${rpc}`);
   });
 });
 

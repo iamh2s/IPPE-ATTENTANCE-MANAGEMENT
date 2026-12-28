@@ -111,7 +111,7 @@ create index if not exists checkins_date_idx on public.checkins (att_date);  -- 
 
 -- Places where check-in is allowed. 'everyone' zones are made by HR, 'team' zones by a supervisor for their own team.
 -- RPCs only (no policy). Of a person's positions only the one at the day's first check-in is kept (public.checkins in_lat,
--- in_lng, in_accuracy_m: HR's only, erased after private.position_days()); pings and check-outs are compared, never stored.
+-- in_lng, in_accuracy_m: HR's and the person's supervisor's only, erased after private.position_days()); pings and check-outs are compared, never stored.
 create table if not exists public.zones (
   id         bigint generated always as identity primary key,
   name       text not null check (name = btrim(name) and char_length(name) between 1 and 60),
@@ -131,7 +131,7 @@ alter table public.checkins add column if not exists first_out_at   timestamptz;
 alter table public.checkins add column if not exists away_secs int not null default 0 check (away_secs >= 0);  -- spec M: switched-OFF time between the first ON and the last OFF
 alter table public.checkins add column if not exists on_at     timestamptz;  -- spec M: when the current or last ON started (null on rows before spec M: check_in)
 -- Spec N4: the position the phone sent at the day's first check-in, if usable (private.position_ok), else null. Read by HR
--- only (private.position_json); private.night_close() erases it once the day is older than private.position_days().
+-- and the person's supervisor only (private.position_json, spec O7); private.night_close() erases it once the day is older than private.position_days().
 alter table public.checkins add column if not exists in_lat        double precision check (in_lat between -90 and 90);
 alter table public.checkins add column if not exists in_lng        double precision check (in_lng between -180 and 180);
 alter table public.checkins add column if not exists in_accuracy_m double precision check (in_accuracy_m >= 0);  -- metres
@@ -143,12 +143,16 @@ begin
   end if;
 end $$;
 
--- Spec N6: a saved position is HR's only (the owner too). Every reply that carries check-in rows or times drops
--- private.position_keys() and adds position_json(), which is '{}' for anyone but HR: for them the keys are absent.
+-- Spec N6, O7: a saved position is read by HR (the owner too) and by the supervisor of the person who checked in, never by
+-- that supervisor for their own row or another team's. Every reply that carries check-in rows or times drops
+-- private.position_keys() and adds position_json(), which is '{}' for anyone else: for them the keys are absent.
 create or replace function private.position_keys() returns text[] language sql immutable set search_path = '' as $$ select '{in_lat,in_lng,in_accuracy_m}'::text[] $$;
 create or replace function private.position_json(c public.checkins, p_me public.profiles) returns jsonb
-language sql immutable set search_path = '' as $$
-  select case when p_me.role = 'hr' then jsonb_build_object('in_lat', c.in_lat, 'in_lng', c.in_lng, 'in_accuracy_m', c.in_accuracy_m) else '{}'::jsonb end
+language sql stable set search_path = '' as $$
+  select case when p_me.role = 'hr'
+                or (p_me.role = 'supervisor' and c.employee_id <> p_me.id
+                    and exists (select 1 from public.profiles t where t.id = c.employee_id and t.supervisor_id = p_me.id))
+              then jsonb_build_object('in_lat', c.in_lat, 'in_lng', c.in_lng, 'in_accuracy_m', c.in_accuracy_m) else '{}'::jsonb end
 $$;
 
 -- Append-only: written only by the trigger and RPCs below; no role but the owner may change it.
@@ -2297,7 +2301,7 @@ end $$;
 -- p_person: one person (someone the caller may not see → forbidden), at most private.max_days() days. Left out: everyone the
 -- caller may see (the visibility rule), at most 31 days. Otherwise range_too_large. Returns {people, days}: people = the
 -- profiles in scope (the header, and the "-" days from doj); days = only the days with a mark, a check-in or an approved
--- permission, oldest first. marked_by_name and the check-in position (in_lat, in_lng, in_accuracy_m) are HR's only. auto = the automatic Absent's mark.
+-- permission, oldest first. marked_by_name is HR's only; the check-in position (in_lat, in_lng, in_accuracy_m) HR's and the person's supervisor's (O7). auto = the automatic Absent's mark.
 create or replace function public.get_history(p_from date, p_to date, p_person uuid default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
