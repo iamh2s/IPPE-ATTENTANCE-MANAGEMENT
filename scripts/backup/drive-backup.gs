@@ -55,9 +55,13 @@ function sendCodes() {
   if (failed) throw new Error(`Could not send ${failed} code email(s).`);
 }
 
-// Web app hook: the database POSTs here right after a code is queued, so it goes out in seconds. The request is never read or echoed; mail_take deletes what it returns, so two posts cannot send a code twice.
+// Web app hook: the database POSTs here right after a code is queued, so it goes out in seconds. The request is never read or echoed; mail_take deletes what it returns, so two posts cannot send a code twice. A post within 60 s of the last one does nothing (T-166): the minute trigger still sends, so the budget holds.
 function doPost() {
-  sendCodes();
+  const cache = CacheService.getScriptCache();
+  if (!cache.get('codes-debounce')) {
+    cache.put('codes-debounce', '1', 60);
+    sendCodes();
+  }
   return ContentService.createTextOutput('ok').setMimeType(ContentService.MimeType.TEXT);
 }
 

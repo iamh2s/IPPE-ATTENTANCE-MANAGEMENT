@@ -100,6 +100,8 @@ function mailWorld({ take = () => ({ code: 200, text: '[]' }), quota = 100, fail
   const triggers = [];
   const sent = [];
   const logs = [];
+  const cacheStore = new Map();
+  const cachePuts = [];
   const calls = [];
   const ctx = vm.createContext({
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
@@ -119,9 +121,15 @@ function mailWorld({ take = () => ({ code: 200, text: '[]' }), quota = 100, fail
       MimeType: { TEXT: 'text/plain' },
       createTextOutput: (text) => ({ text, setMimeType() { return this; }, getContent() { return this.text; } }),
     },
+    // Script cache with no clock: a value stays until a test clears it (eviction), so no real time can change a result.
+    CacheService: { getScriptCache: () => ({
+      get: (k) => cacheStore.get(k) ?? null,
+      put: (k, v, secs) => { cachePuts.push({ k, v, secs }); cacheStore.set(k, v); },
+      remove: (k) => { cacheStore.delete(k); },
+    }) },
   });
   vm.runInContext(SRC, ctx);
-  return { ctx, props, triggers, sent, logs, calls };
+  return { ctx, props, triggers, sent, logs, calls, cacheStore, cachePuts };
 }
 const QUEUED = [
   { to: 'recipient-one', subject: 'Your code to delete a zone', body: 'Zone: North gate\nCode: 482913\nIt works for 10 minutes.\nIf you didn\'t ask for this, tell HR straight away.' },
@@ -399,6 +407,43 @@ test('doPost never reads or echoes the request: any access to the request object
   let out;
   assert.doesNotThrow(() => { out = m.ctx.doPost(hostile); });
   assert.equal(out.getContent(), 'ok');
+});
+
+test('doPost debounce: a second post within 60 seconds makes no fetch, and answers ok (T-166)', () => {
+  const m = mailWorld({ take: () => ({ code: 200, text: '[]' }) });
+  m.ctx.doPost({});
+  assert.equal(m.calls.length, 1, 'the first post fetches once');
+  assert.deepEqual(m.cachePuts, [{ k: m.cachePuts[0].k, v: m.cachePuts[0].v, secs: 60 }], 'the guard is set for 60 seconds');
+  const out = m.ctx.doPost({});
+  assert.equal(m.calls.length, 1, 'the second post, inside the window, makes no fetch');
+  assert.equal(out.getContent(), 'ok');
+});
+
+test('doPost debounce: the guard is checked and set before any fetch', () => {
+  // Record inside the fake: an assert here would be swallowed by sendCodes' network-error handling.
+  const seen = [];
+  const m = mailWorld({ take: () => { seen.push(m.cachePuts.length); return { code: 200, text: '[]' }; } });
+  m.ctx.doPost({});
+  assert.equal(m.calls.length, 1);
+  assert.deepEqual(seen, [1], 'the guard was set when the fetch ran');
+});
+
+test('the minute trigger ignores the post guard: it sends even while the guard is set', () => {
+  const m = mailWorld({ take: withRows(QUEUED) });
+  m.ctx.doPost({});                  // sets the guard, and sends
+  const before = m.sent.length;
+  m.ctx.sendCodes();                 // the trigger, inside the same minute
+  assert.equal(m.calls.length, 2, 'the trigger fetched while the guard was set');
+  assert.equal(m.cachePuts.length, 1, 'the trigger never sets the guard');
+  assert.ok(m.sent.length >= before, 'the trigger ran its own send');
+});
+
+test('after the guard is evicted, the next post fetches again: eviction is harmless', () => {
+  const m = mailWorld({ take: () => ({ code: 200, text: '[]' }) });
+  m.ctx.doPost({});
+  m.cacheStore.clear();
+  m.ctx.doPost({});
+  assert.equal(m.calls.length, 2);
 });
 
 test('doGet does not exist: only the POST from the database hook is accepted', () => {
