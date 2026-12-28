@@ -1,0 +1,54 @@
+# Privacy notice: attendance app (draft)
+
+HR pastes the text below into the app's **Privacy** page before staff start using the app.
+
+Before pasting, fill in the two places marked `[ ]`, and check that the rest still matches how the app is used. This draft is written with India's Digital Personal Data Protection Act, 2023 in mind, but it is not legal advice.
+
+---
+
+## How this app uses your information
+
+This app records your working hours. This page explains what it records, why, who can see it, and how long it is kept.
+
+### What the app records
+- **Your details:** your name, employee code, department, phone number and work email, plus your team, your role and your joining date.
+- **Your attendance:** each day's check-in and check-out times, any time you switched off during the day, and your attendance mark (for example Present, Leave or OD).
+- **Your position at your first check-in of the day:** the location your phone gives when you first check in each day, and how accurate that reading is. This is also recorded if you check in from home, on OD, or with a permission.
+- **Work zone checks:** whether you were inside a work zone when you checked in. During the day, the app checks every few minutes that you are still inside a zone. Those positions are compared and then dropped. They are never saved.
+- **Your requests:** leave, permission, OD, overtime and time-correction requests, with the reasons you give and the decisions made on them.
+- **A record of changes:** who changed an attendance mark or a record, and when.
+
+The app does **not** record your position at check-out, your position during the day, or your position at any other time. It records nothing when you are not checked in.
+
+### Why we record it
+- To keep an accurate record of attendance and working hours for payroll, leave and overtime.
+- To check that a check-in is made from a work zone, or from home for staff allowed to work from home.
+- To settle questions about a particular day, for example a disputed check-in.
+
+We use your information only for these purposes. We do not sell it, and we do not use it for advertising.
+
+### Who can see it
+- **You** can see your own attendance, times and requests.
+- **Your supervisor** can see the attendance and times of their own team.
+- **Only HR** can see the saved check-in positions. HR opens a position as a link in Google Maps. Supervisors and other staff cannot see anyone's position, not even their own.
+- **Service providers:** the data is stored with our hosting provider (Supabase) and backed up to the company's Google Drive. Opening a position link sends that point to Google Maps.
+
+### How long it is kept
+- **Check-in positions are erased automatically 90 days after the day they were recorded.** Your check-in and check-out times stay.
+- **Backups:** the company keeps a daily backup in its Google Drive. A backup holds whatever was in the app on the day it was made, positions included. Daily backups are kept for 30 days, and one backup a month is kept for 12 months. So a position can stay in a backup for up to 12 months after it was recorded.
+- **Other attendance records** are kept for as long as the company needs them for payroll, legal and audit purposes.
+
+### Keeping it safe
+- You can sign in only with your own Google account.
+- Each person sees only what their role allows.
+- Every change to attendance is recorded.
+
+### Your choices and rights
+- **Allowing location:** you can refuse location access on your phone. The app then cannot confirm that you are in a work zone, and HR or your supervisor will mark your attendance instead.
+- **Your rights:** you can ask to see the information held about you, ask for a mistake to be corrected, and ask how it is used. You can ask for information to be erased when it is no longer needed. Some records, such as attendance used for payroll, may have to be kept by law.
+- **Complaints:** if you are not satisfied with the answer, you may complain to the Data Protection Board of India.
+
+### Whom to ask
+For any question or request about your information, contact **HR**: `[ HR desk or office location ]`, `[ phone number or the official HR address ]`. We will reply within a reasonable time.
+
+*Last updated: `[ date ]`.*
