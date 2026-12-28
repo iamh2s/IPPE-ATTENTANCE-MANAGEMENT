@@ -161,3 +161,24 @@ test('M-12 "(late)" shows on a normal day and not on a Sunday or company holiday
   assert.doesNotMatch(rows[Number(sunday) - 1], /\(late\)/, 'a Sunday');
   assert.match(rows[Number(workday) - 1], /10:00 AM\s+\(late\)/, 'a normal day');
 });
+
+test('M-13 a saved position shows "View on Google Maps" and "±N m" on its own line under the check-in time, never glued to "(late)"; nothing without one', async () => {
+  const workday = ['03', '04', '05', '06', '07', '08', '09'].find((d) => new Date(`${YM}-${d}T00:00:00Z`).getUTCDay() !== 0);
+  const inAt = (d, o = {}) => ({ employee_id: 'u1', att_date: `${YM}-${d}`, check_in: `${YM}-${d}T04:30:00Z`, check_out: `${YM}-${d}T12:30:00Z`, ...o }); // 10:00 AM, late
+  server.checkins = [inAt(workday, { in_lat: 12.9716, in_lng: 77.5946, in_accuracy_m: 12.3 })];
+  globalThis.__myState.holidays = new Set();
+  await open();
+  const tds = page['#my-table tbody'].kids[Number(workday) - 1].kids;
+  const checkInCell = tds[3];
+  const parentOfLink = (node) => node.kids.flatMap((k) => (typeof k === 'string' ? [] : k.tag === 'a' ? [node] : parentOfLink(k)));
+  const [wrapper] = parentOfLink(checkInCell);
+  assert.equal(wrapper.tag, 'span');
+  assert.equal(wrapper.attrs.class, 'block', 'its own line: the link is not run into "(late)"');
+  assert.equal(wrapper.kids[0].href, 'https://www.google.com/maps/search/?api=1&query=12.9716,77.5946');
+  assert.equal(wrapper.kids[0].attrs['aria-label'].startsWith('View on Google Maps: '), true);
+  assert.equal(wrapper.kids[1], ' ±13 m');
+  assert.match(textOf(checkInCell), /10:00 AM\s+\(late\)/);
+  server.checkins = [inAt(workday)];
+  await open();
+  assert.deepEqual(parentOfLink(page['#my-table tbody'].kids[Number(workday) - 1].kids[3]), [], 'no position, no link');
+});

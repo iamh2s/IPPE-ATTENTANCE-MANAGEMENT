@@ -160,7 +160,7 @@ function render(allTime) {
         el('th', { scope: 'row' }, fmtDate(d)),
         el('td', {}, weekday(d), holidayName(d, state.holidayNames) && el('span', { class: 'muted block' }, `Holiday: ${holidayName(d, state.holidayNames)}`)),
         el('td', {}, r ? [chip(r.status, c), ` ${c?.label ?? ''}`] : el('span', { class: 'muted' }, 'Not marked')),
-        el('td', {}, at(t?.check_in), t && !isOffDay(d, state.holidays) && isLate(t.check_in) ? ' (late)' : '', ...positionBits(t?.in_lat, t?.in_lng, t?.in_accuracy_m, fmtDate(d))),
+        el('td', {}, at(t?.check_in), t && !isOffDay(d, state.holidays) && isLate(t.check_in) ? ' (late)' : '', el('span', { class: 'block' }, ...positionBits(t?.in_lat, t?.in_lng, t?.in_accuracy_m, fmtDate(d)))),
         el('td', {}, at(t?.check_out), t?.auto_out ? el('span', { class: 'muted' }, ' Auto') : ''),
         el('td', {}, awayMinutes(t) ? fmtHours(awayMinutes(t)) : ''),
         el('td', {}, net !== null ? fmtHours(net) : '', dayNotes(t, today()).map((n) => el('span', { class: 'muted block' }, n))),

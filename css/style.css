@@ -129,7 +129,7 @@ p { margin: 0 0 var(--sp-3); }
 tr.total th, tr.total td { font-weight: 700; background: var(--head); }
 .note.warn:empty { margin: 0; }
 .muted { color: var(--muted); }
-.muted.block { display: block; }
+.block { display: block; } /* its own line: the second line of a cell */
 svg.ic { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* Shell: rounded blocks on the muted page. Phones: top bar, panel, floating tab bar. From 1024px: sidebar + top bar + panel. */

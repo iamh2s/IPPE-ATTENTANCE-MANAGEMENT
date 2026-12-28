@@ -264,5 +264,10 @@ test('MP-12 History shows the link and "±N m" in the Check-in cell only when th
   const hist = readFileSync(new URL('../js/history.js', import.meta.url), 'utf8');
   assert.match(hist, /positionBits\(r\.inLat, r\.inLng, r\.inAcc, `\$\{r\.name\}, \$\{fmtDate\(r\.date\)\}`\)/);
   const my = readFileSync(new URL('../js/my.js', import.meta.url), 'utf8');
-  assert.match(my, /positionBits\(t\?\.in_lat, t\?\.in_lng, t\?\.in_accuracy_m, /);
+  assert.match(my, /el\('span', \{ class: 'block' \}, \.\.\.positionBits\(t\?\.in_lat, t\?\.in_lng, t\?\.in_accuracy_m, /);
+});
+
+test('MP-16 the "block" class that puts the position link on its own line really is display: block, for any element, not only muted text', () => {
+  const css = readFileSync(new URL('../css/style.css', import.meta.url), 'utf8');
+  assert.match(css, /(^|\n|\})\s*\.block\s*\{\s*display:\s*block;?\s*\}/, '.block { display: block }');
 });
