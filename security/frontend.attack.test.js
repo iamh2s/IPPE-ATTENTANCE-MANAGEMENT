@@ -429,3 +429,79 @@ test('FM-04 a long paste is answered at once, at the cap and beyond it (T-150)',
   }
   assert.match(html, new RegExp(`<input id="zone-paste"[^>]*\\bmaxlength="${MAX_PASTE}"`), 'the box stops at the same cap');
 });
+
+// ---------- Spec O: the map inside the app (THREAT_MODEL 5.30) ----------
+// One new host (OSM tiles) in img-src and nowhere else, Leaflet only from the repo with pinned hashes, and no name ever reaches
+// Leaflet as HTML (bindTooltip, bindPopup, setContent and divIcon html all take HTML strings).
+const TILE = 'https://tile.openstreetmap.org';
+const cspDirectives = (p) => Object.fromEntries((p ?? '').split(';').map((s) => s.trim()).filter(Boolean).map((d) => { const [k, ...v] = d.split(/\s+/); return [k, v]; }));
+// Both policies as committed before Spec O (at 834574e).
+const CSP_BEFORE_O = {
+  'default-src': ["'none'"],
+  'script-src': ["'self'", 'https://cdn.jsdelivr.net/npm/@supabase/', 'https://cdn.jsdelivr.net/npm/tslib@2.8.1/+esm',
+    'https://cdn.jsdelivr.net/npm/iceberg-js@0.8.1/+esm', 'https://challenges.cloudflare.com/turnstile/v0/api.js'],
+  'connect-src': ["'self'", 'https://vthxvazuzshcetnjihxy.supabase.co'],
+  'frame-src': ['https://challenges.cloudflare.com'],
+  'style-src': ["'self'"],
+  'img-src': ["'self'", 'data:'],
+  'base-uri': ["'none'"], 'form-action': ["'none'"], 'object-src': ["'none'"],
+};
+const LEAFLET_DIR = 'vendor/leaflet-1.9.4';
+const mapJs = () => JS.filter(({ text }) => /\bL\.(?:map|tileLayer|marker|circle|divIcon)\s*\(|\.bind(?:Tooltip|Popup)\s*\(|leaflet/i.test(stripComments(text)));
+const oLanded = () => existsSync(join(ROOT, LEAFLET_DIR)) || mapJs().length > 0;
+
+test('OM-01 CSP: Spec O adds exactly one host, the OSM tiles, in img-src only; the page still sends no referrer', () => {
+  const policies = { 'index.html meta': [html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/)?.[1], {}] };
+  if (existsSync(join(ROOT, '_headers'))) {
+    policies._headers = [read('_headers').match(/Content-Security-Policy:\s*([^\n]+)/)?.[1], { 'frame-ancestors': ["'none'"] }];
+    assert.match(read('_headers'), /^\s*Referrer-Policy: no-referrer\s*$/m, 'the page keeps no-referrer (only the tile layer sends its origin)');
+  }
+  for (const [name, [policy, extra]] of Object.entries(policies)) {
+    const d = cspDirectives(policy);
+    const img = d['img-src'] ?? [];
+    assert.ok(img.filter((x) => x === TILE).length <= 1, `${name}: the tile host once`);
+    assert.deepEqual({ ...d, 'img-src': img.filter((x) => x !== TILE) }, { ...CSP_BEFORE_O, ...extra }, `${name}: nothing else changed`);
+    if (oLanded()) assert.ok(img.includes(TILE), `${name}: the map is in, so img-src names ${TILE}`);
+  }
+  assert.doesNotMatch(policies['index.html meta'][0], /openstreetmap\.org(?!\s|;|$)|\*\.tile|a\.tile|\{s\}/, 'one exact host, no subdomain wildcard');
+});
+
+// The pins are taken at review from the registry tarball, which must match Spec O's published sha512 integrity.
+const LEAFLET_PINS = null; // { 'leaflet.js': 'sha256-…', … } once 1.9.4 is vendored and checked against the tarball
+test('OM-02 Leaflet comes only from vendor/leaflet-1.9.4, file for file as pinned, and never from a CDN or the first page load', async (t) => {
+  for (const f of ['index.html', '_headers', ...JS.map((j) => j.name)].filter((f) => existsSync(join(ROOT, f)))) {
+    assert.doesNotMatch(read(f), /(?:unpkg\.com|cdnjs\.cloudflare\.com|jsdelivr\.net[^\s'"]*leaflet|leafletjs\.com)/i, `${f}: no Leaflet from a CDN`);
+  }
+  assert.doesNotMatch(html, /<script[^>]+leaflet|<link[^>]+leaflet/i, 'Leaflet is loaded only when Zones or History opens, never by index.html');
+  if (!existsSync(join(ROOT, LEAFLET_DIR))) return t.todo(`pending Spec O: ${LEAFLET_DIR} is not in the repo yet`);
+  const { createHash } = await import('node:crypto');
+  const walk = (d) => readdirSync(join(ROOT, d), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${d}/${e.name}`) : [`${d}/${e.name}`]));
+  const files = walk(LEAFLET_DIR).map((f) => f.slice(LEAFLET_DIR.length + 1)).sort();
+  assert.deepEqual(files.filter((f) => !/^images\/[\w-]+\.png$/.test(f)), ['LICENSE', 'leaflet.css', 'leaflet.js'], 'only the library, its CSS, its icons and its licence');
+  assert.match(readFileSync(join(ROOT, LEAFLET_DIR, 'leaflet.js'), 'utf8').slice(0, 300), /Leaflet 1\.9\.4/);
+  if (!LEAFLET_PINS) return t.todo('pin the vendored files\' hashes at review');
+  const got = Object.fromEntries(files.map((f) => [f, `sha256-${createHash('sha256').update(readFileSync(join(ROOT, LEAFLET_DIR, f))).digest('base64')}`]));
+  assert.deepEqual(got, LEAFLET_PINS);
+});
+
+test('OM-03 no name reaches Leaflet as HTML; tiles come only from the OSM host with the origin as referrer', (t) => {
+  const files = mapJs();
+  if (!files.length) return t.todo('pending Spec O: no file uses Leaflet yet');
+  // The first argument of every Leaflet call that takes HTML (or the html / attribution option) must be a DOM node or a fixed string.
+  const sinks = /\.(?:bindTooltip|bindPopup|setContent|setTooltipContent|setPopupContent)\s*\(\s*([^,)]*)|\b(?:html|attribution)\s*:\s*([^,}\n]*)/g;
+  for (const { name, text } of files) {
+    const src = stripComments(text);
+    for (const m of src.matchAll(sinks)) {
+      const arg = (m[1] ?? m[2]).trim();
+      const node = /^(?:el|document\.createElement|document\.createTextNode)\s*\(/.test(arg)
+        || (/^\w+$/.test(arg) && new RegExp(`\\b(?:const|let)\\s+${arg}\\s*=\\s*(?:el|document\\.createElement)\\s*\\(`).test(src));
+      const fixed = /^(['"])[^'"]*\1$/.test(arg) || /^`[^`$]*`$/.test(arg);
+      assert.ok(node || fixed, `${name}: ${m[0].trim()} gives Leaflet a built string (use a DOM node made with el())`);
+    }
+    for (const m of src.matchAll(/L\.tileLayer\s*\(\s*([^,)]+)/g)) {
+      assert.equal(m[1].trim().replace(/^['"`]|['"`]$/g, ''), `${TILE}/{z}/{x}/{y}.png`, `${name}: the one tile address`);
+    }
+    if (/L\.tileLayer/.test(src)) assert.match(src, /referrerPolicy\s*:\s*['"]strict-origin-when-cross-origin['"]/, `${name}: OSM asks for the origin`);
+    assert.doesNotMatch(src, /google[^'"`]*\{[zxy]\}|mt\d?\.google|khms/i, `${name}: no Google tiles in Leaflet`);
+  }
+});
