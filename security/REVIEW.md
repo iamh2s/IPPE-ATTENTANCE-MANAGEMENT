@@ -1330,5 +1330,17 @@ Taken from the master's live checks. I did not reach live myself (no live change
 - **Not yet checked on live:**
   - the map, which needs an HR sign-in;
   - a real code email;
-  - a pg_net post to a real web-app URL. That is owner-pending: once `set_mail_url` is run, check one code arrives within seconds, and that `net._http_response` holds only `ok`.
+  - a pg_net post to a real web-app URL. That is owner-pending: once `set_mail_url` is run, check one code arrives within seconds. `net._http_response` shows a 302 to `script.googleusercontent.com`, not `ok`, because pg_net does not follow the redirect (corrected 2026-12-30, T-169).
 - **Verdict:** nothing in the live results changes S-17. Spec O stays clear.
+
+### Live bug (2026-12-30): `mail_take` refused by pg-safeupdate, and a sweep for other Supabase-only behaviours (T-169)
+- **Finding (Medium, availability; found live).** `mail_take` (schema.sql line 2990) deletes in a CTE without a WHERE. Supabase loads pg-safeupdate for PostgREST sessions, so every pull fails with "DELETE requires a WHERE clause" and no code email goes out. PGlite has no safeupdate, so every local test passed. **Nothing leaked:** the error carries no code or address, and the codes expire unused.
+- **Fix:** the backend's commit, to be reviewed when its id arrives. A WHERE that keeps the "one statement deletes what it returns" property is enough, for example `where true` or `where id is not null`; a regression test must come with it.
+- **Sweep:** all 60 API-callable functions and their callees, in `pg_proc`. The detail is in THREAT_MODEL T-169.
+  - **safeupdate:** no other hit. The ON CONFLICT updates are INSERTs, and `set_mail_url` and `new_backup_key` are SQL Editor only.
+  - **PostgREST:** no writing function is STABLE or IMMUTABLE, and none returns a set.
+  - **Roles:** no FORCE RLS, and no role or config set in API code. The advisory locks are scoped to the transaction.
+  - **Timeouts:** Spec O's calls are small; `backup_page` and `export_all` grow with the data (Low, already there before Spec O).
+  - **pg_net:** queued, sent after commit, errors swallowed.
+- **Correction to the release check:** `net._http_response` will show a 302, not `ok`.
+- **Test gap:** the harness can't emulate safeupdate, statement_timeout, a non-superuser owner or PostgREST's read-only mode. I propose static tests over `pg_proc` for the first, third and fourth checks above. The safeupdate test should follow the whole call graph, not just `mail_take`.
