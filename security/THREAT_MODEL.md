@@ -484,7 +484,19 @@ Pings, a later ON and check-out still compare and drop. The Drive backup carries
 - **Still to check on live:** a real `set_mail_url`, a post, and a code email (the owner's Apps Script step). `mail_hook` has 0 rows at release.
 - **Expected in `net._http_response`:** a 302 to `script.googleusercontent.com`, not `ok` (T-169). |
 
-## 6. Platform settings checklist (owner and devops)
+### 5.31 Employees see their own zones (Spec Q: `my_zones`, `js/my-zones.js`; approved by the owner on 2026-12-30; Spec P dropped and reverted)
+
+**What changes.**
+- `public.my_zones()` gives any signed-in, active person the zones where their check-in counts: exactly `private.zones_for(me)`, as `check_in` uses it. Each zone is a name, centre and radius, and the answer adds `on_od_today`.
+- On the check-in screen, "Show my zones" draws those zones on Spec O's Leaflet and OpenStreetMap map, with the person's current position as a dot, plus a line of words.
+- The CSP does not change.
+
+| ID | Threat | Severity | Status |
+|---|---|---|---|
+| T-170 | **`my_zones` as a new door for every employee.** Could it list other people's or other teams' zones, or carry ids, creators or names, or be aimed at someone else? | Low | **Mitigated** (QZ-01, QZ-02; backend's tests/db/my_zones.test.js covers the per-role lists). It takes no argument, so it answers only for the caller. It runs as definer with an empty search_path. anon and PUBLIC cannot execute it, and a stranger or an inactive person is refused. The answer has only names, centres and radii, with no person's id, email or name and no zone id, creator or scope. It is rate-limited like every read. A team member now sees their supervisor's team zones: by design, these are the places they already work. |
+| T-171 | **What OpenStreetMap learns from the check-in screen.** The tiles fetched around an employee's zones and current position, and their IP address. | Low | **Mitigated and disclosed.** Nothing is fetched before "Show my zones" is pressed: the map code is reached from the check-in screen only by a dynamic import inside the button's handler (QC-01). OSM gets the origin as referrer and no path (OM-03). The privacy notice covers it (Q5). |
+| T-172 | **The live position leaving the device.** | Low | **Mitigated** (QC-01). The position is read on the device, drawn on its screen and kept nowhere: `my_zones` is called with no arguments, and `js/my-zones.js` has no fetch, beacon, socket, postMessage or storage. A tile request still reveals the rough area to OSM (T-171). |
+
 
 | Where | Value | Status |
 |---|---|---|

@@ -38,7 +38,7 @@ We use your information only for these purposes. We do not sell it, and we do no
   HR and supervisors see a position on a map inside the app, or open it as a link in Google Maps. The Google Maps links work as before.
 - **Service providers:**
   - The data is stored with our hosting provider (Supabase) and backed up to the company's Google Drive.
-  - The maps inside the app load from OpenStreetMap. Its servers receive the area shown on the map and the viewer's IP address.
+  - The maps inside the app load from OpenStreetMap. Its servers receive the area shown on the map and the viewer's IP address. This includes the "Show my zones" map on the check-in screen. When you open it, OpenStreetMap receives your IP address and the map area, which lies around your zones and where you are. Your position is drawn only on your own screen: that map never saves it and never sends it to us.
   - Opening a Google Maps link sends that point to Google.
 
 ### How long it is kept

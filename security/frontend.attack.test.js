@@ -512,3 +512,39 @@ test('OM-03 no name reaches Leaflet as HTML; tiles come only from the OSM host w
     assert.doesNotMatch(src, /google[^'"`]*\{[zxy]\}|mt\d?\.google|khms/i, `${name}: no Google tiles in Leaflet`);
   }
 });
+
+// ---------- Spec Q3: "Show my zones" on the check-in screen (THREAT_MODEL 5.31, T-171 and T-172) ----------
+// No request reaches OpenStreetMap before the button is pressed: the map code (which alone loads Leaflet, which alone asks for
+// tiles) is reached from the check-in screen only by a dynamic import inside the button's handler. The position stays on the device.
+const bodyOf = (src, head) => {
+  const i = src.indexOf(head);
+  if (i < 0) return null;
+  let depth = 0;
+  for (let j = src.indexOf('{', i); j < src.length; j++) {
+    if (src[j] === '{') depth++;
+    else if (src[j] === '}' && --depth === 0) return src.slice(i, j + 1);
+  }
+  return null;
+};
+test('QC-01 the check-in screen asks nothing of OpenStreetMap until "Show my zones" is pressed, and never sends the position', (t) => {
+  if (!existsSync(join(ROOT, 'js/my-zones.js'))) return t.todo('pending Spec Q3: js/my-zones.js is not in the repo yet');
+  const src = stripComments(read('js/my-zones.js'));
+  const checkin = stripComments(read('js/checkin.js'));
+  const MAP_CODE = /['"]\.\/(?:map|map-loader)\.js['"]|leaflet|openstreetmap|\bL\./i;
+  assert.doesNotMatch(checkin, MAP_CODE, 'checkin.js names no map code');
+  assert.doesNotMatch(html.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, ''), /openstreetmap|leaflet/i, 'index.html neither loads nor preconnects to the map or its tiles (the CSP only allows them)');
+  // Leaflet is loaded only by map.js's own functions (the Zones, History and my-zones maps all go through them).
+  for (const { name, text } of JS.filter(({ name }) => !['js/map.js', 'js/map-loader.js'].includes(name))) {
+    assert.doesNotMatch(stripComments(text), /\bloadLeaflet\b|tile\.openstreetmap\.org/, `${name}: Leaflet and tiles belong to map.js`);
+  }
+  // In my-zones.js the map code is imported only dynamically, only inside open(), and open() runs only on #zm-open's click.
+  assert.doesNotMatch(src.replace(/await import\(\s*['"]\.\/map\.js['"]\s*\)/g, ''), MAP_CODE, 'my-zones.js reaches the map code one way only');
+  const open = bodyOf(src, 'async function open(');
+  assert.ok(open && /await import\(\s*['"]\.\/map\.js['"]\s*\)/.test(open), 'the dynamic import is inside open()');
+  assert.deepEqual(src.match(/(?<![-.#\w])open\b(?!\s*\()/g)?.length ?? 0, 1, 'open is handed to one place');
+  assert.equal(src.replace(/\bfunction open\(/, '').match(/(?<![-.#\w])open\s*\(/g), null, 'open() is never called directly');
+  assert.match(src, /\$\(\s*['"]#zm-open['"]\s*\)\??\.addEventListener\(\s*['"]click['"]\s*,\s*open\s*\)/, 'and that place is the button\'s click');
+  // The position: read here, drawn here. my_zones takes nothing; nothing else leaves the page or is stored.
+  assert.deepEqual(src.match(/\brpc\([^)]*\)/g), ["rpc('my_zones')"], 'one call, with no arguments');
+  assert.doesNotMatch(src, /\bfetch\(|sendBeacon|XMLHttpRequest|WebSocket|EventSource|postMessage|localStorage|sessionStorage|indexedDB|document\.cookie/, 'the position goes nowhere and is kept nowhere');
+});

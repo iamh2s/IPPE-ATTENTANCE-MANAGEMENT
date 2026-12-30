@@ -1592,3 +1592,37 @@ describe('OH: Spec O fast path (pg_net hook, set_mail_url)', { skip: SKIP }, () 
     }
   });
 });
+
+// ---------- Spec Q2: my_zones, the employee's own zones (THREAT_MODEL 5.31, T-170) ----------
+// Backend's tests/db/my_zones.test.js covers the lists per role. Here: who may call it at all, that it takes nothing a caller could
+// aim at someone else, and that the answer carries nothing about any person (ids, emails, names, the zone's creator or scope).
+describe('QZ: my_zones', { skip: SKIP }, () => {
+  const exists = async (w) => (await w.db.sql(`select to_regprocedure('public.my_zones()') is not null as ok`))[0].ok;
+
+  test('QZ-01 my_zones takes no argument, runs as definer with an empty search_path, and only a signed-in active person may call it', async (t) => {
+    const w = await world(t);
+    if (!(await exists(w))) return t.todo('pending Spec Q2: public.my_zones() is not in schema.sql yet');
+    const [f] = await w.db.sql(`select p.pronargs, p.prosecdef, p.proconfig,
+                                       has_function_privilege('anon', p.oid, 'execute') as anon,
+                                       exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0) as public
+                                  from pg_proc p where p.oid = 'public.my_zones()'::regprocedure`);
+    assert.deepEqual(f, { pronargs: 0, prosecdef: true, proconfig: ['search_path=""'], anon: false, public: false });
+    await denied(w.db.rpc('anon', 'my_zones'));
+    await rejectsWith(w.db.rpc(w.stranger, 'my_zones'), 'not_registered');  // signed in with Google, no profile
+    await rejectsWith(w.db.rpc(w.off, 'my_zones'), 'inactive');
+  });
+
+  test('QZ-02 the answer holds only zone names, centres and radii, and no person\'s id, email or name, nor any zone id, creator or scope', async (t) => {
+    const w = await world(t);
+    if (!(await exists(w))) return t.todo('pending Spec Q2');
+    await w.db.addZone({ by: w.sup, name: 'Team yard', scope: 'team', lat: 13.2, lng: 80.2, radius_m: 300 });
+    await w.db.addZone({ by: w.hr, name: 'Head office', ...HQ });
+    const r = await w.db.rpc(w.e1, 'my_zones');
+    const keys = (v, out = new Set()) => (v && typeof v === 'object' ? (Object.entries(v).forEach(([k, x]) => (Array.isArray(v) || out.add(k), keys(x, out))), out) : out);
+    assert.deepEqual([...keys(r)].sort(), ['lat', 'lng', 'name', 'on_od_today', 'radius_m', 'zones']);
+    assert.deepEqual(r.zones.map((z) => z.name).sort(), ['Head office', 'Team yard']);
+    const text = JSON.stringify(r);
+    const people = await w.db.sql('select id::text, coalesce(user_id::text, \'\') as uid, email, full_name from public.profiles');
+    for (const p of people) for (const v of [p.id, p.uid, p.email, p.full_name].filter(Boolean)) assert.ok(!text.includes(v), `a person's ${v} leaked`);
+  });
+});
