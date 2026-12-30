@@ -2987,7 +2987,8 @@ returns jsonb language plpgsql security definer set search_path = '' as $$
 declare v_mail jsonb;
 begin
   perform private.check_backup_key(p_key, 'mail', private.mail_takes());
-  with gone as (delete from private.mail_outbox returning *)
+  -- where true: live PostgREST sessions load pg-safeupdate, which refuses a DELETE without WHERE (in a CTE too).
+  with gone as (delete from private.mail_outbox where true returning *)
   select coalesce(jsonb_agg(jsonb_build_object('to', g.to_addr, 'subject', g.subject, 'body', g.body) order by g.id)
                     filter (where g.expires_at > now()), '[]')
     into v_mail from gone g;
