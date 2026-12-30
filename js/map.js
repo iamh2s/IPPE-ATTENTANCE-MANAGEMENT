@@ -21,7 +21,7 @@ function drawZones(L, group, zones, named) {
   group.clearLayers();
   for (const z of zones) {
     const label = el('span', {}, z.name); // a text node, whatever the name holds
-    still(L.circle([z.lat, z.lng], { radius: z.radius_m, className: z.active ? 'zone-ring' : 'zone-ring off' })).bindTooltip(label, named ? { permanent: true, direction: 'center' } : undefined).addTo(group); // named: always on, for a phone where nothing hovers
+    still(L.circle([z.lat, z.lng], { radius: z.radius_m, className: z.active ? 'zone-ring' : 'zone-ring off' })).bindTooltip(label, named ? { permanent: true, direction: 'top' } : undefined).addTo(group); // named: always on, for a phone where nothing hovers
   }
 }
 

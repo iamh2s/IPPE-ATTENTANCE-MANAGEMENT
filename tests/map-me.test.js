@@ -106,6 +106,16 @@ test('MM-08 the dot sits in its own pane, made before it is drawn, so it is alwa
   map.pins([{ key: 'me', lat: 12.97, lng: 77.59, label: 'x', dot: true }], false);
   assert.equal(L.maps[0].all().find((l) => l.kind === 'dot').opts.pane, 'me');
   const css = fs.readFileSync(new URL('../css/style.css', import.meta.url), 'utf8');
-  const z = Number(css.match(/\.leaflet-me-pane\s*\{[^}]*z-index:\s*(\d+)/)?.[1]);
+  // leaflet.css loads later (with the first map) and has `.leaflet-pane { z-index: 400 }`: at equal specificity it would win, so our rule needs two classes.
+  const rule = css.match(/([^{}]*\.leaflet-me-pane)\s*\{[^}]*z-index:\s*(\d+)/);
+  assert.ok(rule, 'a rule for the me pane');
+  assert.ok((rule[1].match(/\.[\w-]+/g) ?? []).length >= 2, `selector "${rule[1].trim()}" must have two classes to beat .leaflet-pane`);
+  const z = Number(rule[2]);
   assert.ok(z > 650, `z-index ${z} must be above the tooltip pane (650)`);
+});
+
+test('MM-09 the always-on names sit above the circle\'s centre, so the dot does not cover them (the check-in map only)', async () => {
+  const map = await pinsMap({});
+  map.zones(ZONES, true);
+  assert.deepEqual(L.maps[0].all().filter((l) => l.kind === 'circle').map((l) => l.tip.opts.direction), ['top', 'top']);
 });
