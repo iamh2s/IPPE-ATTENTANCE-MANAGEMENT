@@ -85,14 +85,24 @@ test('QZ-04 location off: only the zones are shown, with what to do; no position
   assert.match(zoneLine({ zones: [HQ], pos: { error: 'denied' }, onOd: false }), /Allow location for this site/);
 });
 
+test('QZ-04b a fix too rough for check-in (over 150 m, the server\'s limit) never claims inside or outside: it says to move and check again', () => {
+  const rough = (accuracy, lat = HQ.lat) => zoneLine({ zones: [HQ], pos: { lat, lng: HQ.lng, accuracy }, onOd: false });
+  assert.equal(rough(151), 'Your location is too rough for check-in (±151 m). Move to an open spot and press Check again.');
+  assert.doesNotMatch(rough(300), /inside|outside/);
+  assert.doesNotMatch(rough(151, north(900).lat), /inside|outside/, 'far from the zone too');
+  assert.match(rough(150), /^You are inside Head office \(±150 m\)/, 'exactly 150 m is still usable, as accuracyOk says');
+  assert.match(zoneLine({ zones: [HQ], pos: { lat: HQ.lat, lng: HQ.lng }, onOd: false }), /^Your location is too rough for check-in\. /, 'no accuracy at all is not usable either');
+  assert.match(zoneLine({ zones: [HQ], pos: { lat: HQ.lat, lng: HQ.lng, accuracy: 300 }, onOd: true }), /^You are on OD today/, 'on OD the zone rule does not apply, so the OD line wins');
+  assert.match(zoneLine({ zones: [], pos: { lat: HQ.lat, lng: HQ.lng, accuracy: 300 }, onOd: false }), /^No work zones/);
+});
+
 test('QZ-05 no zones: said in words; and OD: you can check in anywhere, even with zones or no position', () => {
   assert.match(zoneLine({ zones: [], pos: north(0), onOd: false }), /^No work zones are set for you yet\./);
   assert.match(zoneLine({ zones: [HQ], pos: north(900), onOd: true }), /^You are on OD today, so you can check in anywhere\./);
   assert.match(zoneLine({ zones: [], pos: { error: 'denied' }, onOd: true }), /^You are on OD today/);
 });
 
-test('QZ-06 no accuracy, no brackets; a name with markup is only words', () => {
-  assert.equal(zoneLine({ zones: [HQ], pos: { lat: HQ.lat, lng: HQ.lng }, onOd: false }), 'You are inside Head office. The map is a guide; check-in decides.');
+test('QZ-06 a name with markup is only words', () => {
   assert.match(zoneLine({ zones: [{ ...HQ, name: '<img src=x onerror=alert(1)>' }], pos: north(0), onOd: false }), /^You are inside <img src=x onerror=alert\(1\)> /);
 });
 
@@ -215,4 +225,13 @@ test('QZ-16 the map code is reached only by a dynamic import in js/my-zones.js, 
   assert.deepEqual([...closure('checkin.js')].filter((f) => /^map/.test(f)), []);
   assert.ok(closure('checkin.js').has('my-zones.js'), 'the card starts the button');
   assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|\.style\b/);
+});
+
+test('QZ-17 with a rough fix the dot still shows, and the line says so', async () => {
+  geo = { latitude: HQ.lat, longitude: HQ.lng, accuracy: 300 };
+  init();
+  await page['#zm-open'].click();
+  await flush();
+  assert.match(page['#zm-line'].textContent, /^Your location is too rough for check-in \(±300 m\)\. Move to an open spot and press Check again\.$/);
+  assert.deepEqual(maps[0].pins.at(-1).map((p) => [p.lat, p.lng]), [[HQ.lat, HQ.lng]]);
 });
