@@ -75,3 +75,25 @@ test('MM-05 fitAll opens the view on the zones and the dot together, and does no
   assert.equal(fits.at(-1)[1].count, 3, 'two zones and the dot');
   assert.equal(fits.at(-1)[2].maxZoom, 16, 'never closer than street level');
 });
+
+test('MM-06 History keeps its way: pins() fits the view to the pins unless told not to; fitAll fits once, without animation, over every zone and the dot', async () => {
+  const map = await pinsMap({});
+  const fits = () => L.maps[0].calls.filter((c) => c[0] === 'fitBounds');
+  map.zones(ZONES);
+  map.pins([{ key: 'a', lat: 1, lng: 2, label: 'Eve' }]);
+  assert.equal(fits().length, 1, 'History: pins() still fits to the pins');
+  map.pins([{ key: 'me', lat: 12.97, lng: 77.59, label: 'x', dot: true }], false);
+  assert.equal(fits().length, 1, 'pins(list, false) leaves the view alone');
+  map.fitAll();
+  assert.equal(fits().length, 2);
+  assert.equal(fits().at(-1)[1].count, 3, 'both zones and the dot');
+  assert.equal(fits().at(-1)[2].animate, false, 'a fit that is not swallowed by a zoom still running');
+});
+
+test('MM-07 zone names can be always on (a permanent tooltip) on the check-in map, and stay hover-only for HR\'s maps', async () => {
+  const map = await pinsMap({});
+  map.zones(ZONES, true);
+  assert.deepEqual(L.maps[0].all().filter((l) => l.kind === 'circle').map((l) => l.tip.opts?.permanent), [true, true]);
+  map.zones(ZONES);
+  assert.deepEqual(L.maps[0].all().filter((l) => l.kind === 'circle').map((l) => l.tip.opts?.permanent), [undefined, undefined]);
+});

@@ -37,7 +37,7 @@ async function check() {
     const pos = await here();
     $('#zm-line').textContent = zoneLine({ zones, pos, onOd });
     const acc = pos.error ? '' : accuracyText(pos.accuracy);
-    map?.pins(pos.error ? [] : [{ key: 'me', lat: pos.lat, lng: pos.lng, label: acc ? `You are here (${acc})` : 'You are here', dot: true }]);
+    map?.pins(pos.error ? [] : [{ key: 'me', lat: pos.lat, lng: pos.lng, label: acc ? `You are here (${acc})` : 'You are here', dot: true }], false);
     map?.fitAll();
   } finally {
     checking = false;
@@ -51,11 +51,12 @@ async function open() {
   onOd = res.on_od_today === true;
   $('#zm-open').hidden = true;
   $('#zm-again').hidden = false;
+  $('#zm-again').focus(); // the pressed button is gone: keep focus on the page's next button
   $('#zm-map').hidden = false; // a hidden box has no size to draw a map in
   try {
     const { pinsMap } = await import('./map.js'); // the first and only place the map code is asked for
     map = await pinsMap($('#zm-map'));
-    map.zones(zones.map((z) => ({ ...z, active: true })));
+    map.zones(zones.map((z) => ({ ...z, active: true })), true);
   } catch {
     map = null;
     $('#zm-map').hidden = true;

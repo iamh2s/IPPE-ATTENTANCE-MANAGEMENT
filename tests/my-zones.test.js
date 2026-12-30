@@ -22,7 +22,8 @@ const north = (m) => ({ lat: HQ.lat + m / M, lng: HQ.lng, accuracy: 13 });
 const GUIDE = / The map is a guide; check-in decides\.$/;
 
 class N {
-  constructor() { this.attrs = {}; this.fns = {}; this.textContent = ''; this.hidden = false; this.dataset = {}; }
+  constructor() { this.attrs = {}; this.fns = {}; this.textContent = ''; this.hidden = false; this.dataset = {}; this.focused = 0; }
+  focus() { this.focused++; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return this.attrs[k] ?? null; }
   removeAttribute(k) { delete this.attrs[k]; }
@@ -48,7 +49,7 @@ beforeEach(() => {
     rpc: async (name, args) => { rpcs.push([name, args]); if (answer instanceof Error) throw answer; return structuredClone(answer); },
     pinsMap: async (host) => {
       const m = { host, zones: null, pins: [], fits: 0, resized: 0 };
-      m.api = { zones: (l) => (m.zones = l), pins: (l) => m.pins.push(l), fitAll: () => m.fits++, show: () => true, resize: () => m.resized++ };
+      m.api = { zones: (l, named) => { m.zones = l; m.named = named; }, pins: (l, fit) => { m.pins.push(l); m.pinFits = (m.pinFits ?? 0) + (fit === false ? 0 : 1); }, fitAll: () => m.fits++, show: () => true, resize: () => m.resized++ };
       maps.push(m);
       return m.api;
     },
@@ -234,4 +235,42 @@ test('QZ-17 with a rough fix the dot still shows, and the line says so', async (
   await flush();
   assert.match(page['#zm-line'].textContent, /^Your location is too rough for check-in \(±300 m\)\. Move somewhere with a clear view of the sky and press Check again\.$/);
   assert.deepEqual(maps[0].pins.at(-1).map((p) => [p.lat, p.lng]), [[HQ.lat, HQ.lng]]);
+});
+
+test('QZ-18 one press of Show my zones or Check again is one fit of the view (over every zone and the dot), never a second one on the dot alone', async () => {
+  init();
+  await page['#zm-open'].click();
+  await flush();
+  assert.equal(maps[0].pinFits, 0, 'the dot never fits the view by itself');
+  assert.equal(maps[0].fits, 1);
+  await page['#zm-again'].click();
+  await flush();
+  assert.equal(maps[0].pinFits, 0);
+  assert.equal(maps[0].fits, 2);
+});
+
+test('QZ-19 zone names are always on in this map', async () => {
+  init();
+  await page['#zm-open'].click();
+  await flush();
+  assert.equal(maps[0].named, true);
+});
+
+test('QZ-20 when "Show my zones" hides itself, focus moves to "Check again" (it does not fall to the page); and only then', async () => {
+  init();
+  await page['#zm-open'].click();
+  await flush();
+  assert.equal(page['#zm-again'].focused, 1);
+  assert.equal(page['#zm-again'].hidden, false, 'shown before it is focused');
+  await page['#zm-again'].click();
+  await flush();
+  assert.equal(page['#zm-again'].focused, 1, 'Check again keeps focus by itself');
+});
+
+test('QZ-21 if my_zones is refused the button stays and keeps focus: nothing is moved', async () => {
+  answer = Object.assign(new Error('rate_limited'), { code: 'rate_limited' });
+  init();
+  await page['#zm-open'].click();
+  await flush();
+  assert.equal(page['#zm-again'].focused, 0);
 });

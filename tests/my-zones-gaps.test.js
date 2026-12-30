@@ -20,6 +20,7 @@ const HQ = { name: 'Head office', lat: 12.9716, lng: 77.5946, radius_m: 150 };
 
 class N {
   constructor() { this.attrs = {}; this.fns = {}; this.textContent = ''; this.hidden = false; this.dataset = {}; }
+  focus() {}
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return this.attrs[k] ?? null; }
   removeAttribute(k) { delete this.attrs[k]; }

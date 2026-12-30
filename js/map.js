@@ -17,11 +17,11 @@ function base(L, host) {
 // Shapes are drawn for the eye. The rows' buttons are the keyboard path, so a shape is no Tab stop (it has no name to read either).
 const still = (layer) => layer.on('add', () => layer.getElement()?.setAttribute('tabindex', '-1'));
 
-function drawZones(L, group, zones) {
+function drawZones(L, group, zones, named) {
   group.clearLayers();
   for (const z of zones) {
     const label = el('span', {}, z.name); // a text node, whatever the name holds
-    still(L.circle([z.lat, z.lng], { radius: z.radius_m, className: z.active ? 'zone-ring' : 'zone-ring off' })).bindTooltip(label).addTo(group);
+    still(L.circle([z.lat, z.lng], { radius: z.radius_m, className: z.active ? 'zone-ring' : 'zone-ring off' })).bindTooltip(label, named ? { permanent: true, direction: 'center' } : undefined).addTo(group); // named: always on, for a phone where nothing hovers
   }
 }
 
@@ -79,8 +79,8 @@ export async function pinsMap(host) {
   const pinsGroup = L.featureGroup().addTo(map);
   const byKey = new Map();
   return {
-    zones: (list) => drawZones(L, zonesGroup, list),
-    pins(list) {
+    zones: (list, named) => drawZones(L, zonesGroup, list, named),
+    pins(list, fitToPins = true) {
       pinsGroup.clearLayers();
       byKey.clear();
       for (const p of list) {
@@ -89,12 +89,12 @@ export async function pinsMap(host) {
         const mark = p.dot ? still(L.circleMarker([p.lat, p.lng], { radius: 9, className: 'me-dot' })) : L.marker([p.lat, p.lng], { keyboard: false, title: p.label }); // a dot: "you are here"
         byKey.set(p.key, mark.bindTooltip(hover).bindPopup(popup).addTo(pinsGroup)); // the rows' buttons are the keyboard path
       }
-      fit(map, pinsGroup);
+      if (fitToPins) fit(map, pinsGroup);
     },
     /** Open the view on the zones and the pins together (the check-in screen's map). */
     fitAll() {
       const all = L.featureGroup([...zonesGroup.getLayers(), ...pinsGroup.getLayers()]);
-      if (all.getBounds().isValid()) map.fitBounds(all.getBounds(), { maxZoom: CLOSE, padding: [20, 20] });
+      if (all.getBounds().isValid()) map.fitBounds(all.getBounds(), { maxZoom: CLOSE, padding: [20, 20], animate: false }); // one fit per read: a second one while a zoom runs is dropped
     },
     /** Move to one pin and open its label; false if that check-in has no pin. */
     show(key) {

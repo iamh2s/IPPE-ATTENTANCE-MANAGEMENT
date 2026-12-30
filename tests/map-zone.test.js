@@ -233,7 +233,7 @@ test('MZ-12 the page has the map box, labelled for assistive technology, and a n
 test('MZ-13 map.js never builds HTML: no innerHTML, no style attribute; labels are nodes (the one string is the fixed OpenStreetMap credit)', () => {
   const src = readFileSync(new URL('../js/map.js', import.meta.url), 'utf8').replace(/(^|\s)\/\/[^\n]*/gm, '$1'); // comments only (a URL's // follows a colon)
   assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|\.style\b|setAttribute\(\s*['"]style/);
-  assert.match(src, /const label = el\('span', \{\}, z\.name\)[\s\S]*bindTooltip\(label\)/);
+  assert.match(src, /const label = el\('span', \{\}, z\.name\)[\s\S]*bindTooltip\(label[,)]/);
   const tags = src.split('\n').filter((line) => /<[a-z]/i.test(line));
   assert.equal(tags.length, 1, tags.join(' | '));
   assert.match(tags[0], /attribution: '[^']*openstreetmap\.org\/copyright/);
