@@ -46,7 +46,8 @@ export const here = () =>
 // ---- Google Maps links (Spec N). Links only: no API key, no script, and pasted text is read as text, never fetched or opened. ----
 export const MAX_PASTE = 4000; // Google Maps place links run to about 2,000 characters; anything longer is not one
 const NUM = '-?\\d+(?:\\.\\d+)?';
-const HOW = 'In Google Maps, right-click the place, click the numbers at the top of the menu to copy them, then paste them here.';
+// Worded from Google Maps Help, "Search by latitude & longitude": right-click on a computer; touch and hold on a phone, then the numbers show in the search box (Android) or the card (iPhone).
+const HOW = 'On a computer, right-click the place in Google Maps and click the numbers at the top of the menu to copy them. On a phone, touch and hold the exact spot in Google Maps until a red pin drops, then copy the numbers shown (Android: in the search box; iPhone: in the card that opens). Paste them here.';
 const PLAIN = new RegExp(`^(${NUM})(?:\\s*,\\s*|\\s+)(${NUM})$`); // one separator pattern: spaces never match twice, so there is no backtracking // "12.97160, 77.59460", as Google Maps copies it
 const PIN = new RegExp(`!3d(${NUM})!4d(${NUM})`); // the place's own pin
 const QUERY = new RegExp(`[?&](?:q|query|ll)=(${NUM}),\\s*(${NUM})(?![\\d.])`);
@@ -69,7 +70,7 @@ export function parseMapsText(text) {
   const raw = String(text ?? '');
   if (raw.length > MAX_PASTE) return { problem: `That text is too long to be a Google Maps link. ${HOW}` }; // checked before any pattern runs
   const t = raw.trim();
-  if (/maps\.app\.goo\.gl|goo\.gl\/maps/i.test(t)) return { problem: `Short Google Maps links cannot be read. ${HOW}` };
+  if (/maps\.app\.goo\.gl|goo\.gl\/maps/i.test(t)) return { problem: `Share links from Google Maps (maps.app.goo.gl) cannot be read. ${HOW}` };
   let found = t.match(PLAIN);
   if (!found) {
     const u = mapsPage(t);
@@ -94,3 +95,10 @@ export const mapsUrl = (lat, lng) => (onGlobe(lat, lng) ? `https://www.google.co
 
 /** "±13 m" for a saved accuracy in metres; '' when there is none. */
 export const accuracyText = (m) => (Number.isFinite(m) && m >= 0 ? `±${Math.ceil(m)} m` : '');
+
+/** Metres between two points: the server's private.dist_m (haversine, R = 6371008.8) in JavaScript, so the words agree with the zone check. */
+export const distanceM = (lat1, lng1, lat2, lng2) => {
+  const rad = Math.PI / 180;
+  const h = Math.sin(((lat2 - lat1) * rad) / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(((lng2 - lng1) * rad) / 2) ** 2;
+  return 2 * 6371008.8 * Math.asin(Math.min(1, Math.sqrt(h)));
+};

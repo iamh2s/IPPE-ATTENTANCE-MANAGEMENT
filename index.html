@@ -128,6 +128,15 @@
         <p id="ci-tip" class="note">Switch ON when you start work and OFF when you finish. Switched OFF by mistake? Switch ON again. Forgot to switch OFF? The app does it at 6:30 PM. After 6:30 PM only labourers can switch ON, and that time is overtime. No check-in on a working day = Absent (A).</p>
       </div>
     </section>
+    <section id="zm-card" class="card" aria-labelledby="h-zm">
+      <h3 id="h-zm">My work zones</h3>
+      <p class="note">Check that you are inside your zone before you check in. Your position is shown on this screen only; it is not saved or sent.</p>
+      <button id="zm-open" type="button" class="btn">Show my zones</button>
+      <div id="zm-map" class="map" role="region" aria-label="Map of your work zones and where you are. The same answer is in words below the map." hidden></div>
+      <p id="zm-note" class="note"></p>
+      <p id="zm-line" class="note" role="status"></p>
+      <button id="zm-again" type="button" class="btn" hidden>Check again</button>
+    </section>
     <section id="bal-card" class="card" aria-labelledby="h-bal" hidden>
       <h3 id="h-bal">My leave balance, <span id="bal-year"></span></h3>
       <dl id="bal-list" class="bal"></dl>
@@ -532,7 +541,7 @@
       <p id="zone-map-note" class="note" role="status"></p>
       <p id="zone-map-help" class="note">On the map, click to place the centre and drag the pin to move it. The circle follows the radius. You can always type the numbers instead.</p>
       <label class="field"><span>Paste from Google Maps</span><input id="zone-paste" type="text" maxlength="4000" autocomplete="off" aria-describedby="zone-paste-help"></label>
-      <p id="zone-paste-help" class="note">In Google Maps, right-click the place and click the numbers at the top of the menu to copy them. Paste them here, or paste a full Google Maps link.</p>
+      <p id="zone-paste-help" class="note">On a computer, right-click the place in Google Maps and click the numbers at the top of the menu to copy them. On a phone, touch and hold the exact spot in Google Maps until a red pin drops, then copy the numbers shown (Android: in the search box; iPhone: in the card that opens). Paste them here, or paste a full Google Maps link. Share links (maps.app.goo.gl) cannot be read.</p>
       <p><button id="zone-paste-go" type="button" class="btn">Fill latitude and longitude</button></p>
       <p><button id="zone-here" type="button" class="btn">Use my current location</button></p>
       <p id="zone-acc" class="note" role="status"></p>

@@ -18,7 +18,8 @@ class Layer {
 }
 
 class Group {
-  constructor() { this.layers = []; }
+  constructor(layers = []) { this.layers = [...layers]; }
+  getLayers() { return this.layers; }
   addTo(map) { this.parent = map; map.groups.push(this); return this; }
   clearLayers() { this.layers.forEach((l) => (l.removed = true)); this.layers = []; return this; }
   getBounds() { return { isValid: () => this.layers.length > 0, count: this.layers.length }; }
@@ -44,7 +45,8 @@ export function makeL() {
     tileLayer(url, opts) { return Object.assign(new Layer('tile', null, opts), { url }); },
     marker: (ll, opts) => new Layer('marker', ll, opts),
     circle: (ll, opts) => new Layer('circle', ll, opts),
-    featureGroup: () => new Group(),
+    circleMarker: (ll, opts) => new Layer('dot', ll, opts),
+    featureGroup: (layers) => new Group(layers),
     layerGroup: () => new Group(),
   };
   return L;

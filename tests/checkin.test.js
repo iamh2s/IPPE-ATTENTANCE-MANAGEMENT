@@ -12,7 +12,7 @@ const PIN = Date.parse('2026-12-16T05:00:00Z');
 register(
   'data:text/javascript,' +
     encodeURIComponent(`export async function resolve(s, c, next) {
-      if (s === './api.js' && c.parentURL.includes('/js/checkin.js')) {
+      if (s === './api.js' && (c.parentURL.includes('/js/checkin.js') || c.parentURL.includes('/js/my-zones.js'))) {
         return { url: 'data:text/javascript,' + encodeURIComponent('export const state = globalThis.__ci.state; export const rpc = (...a) => globalThis.__ci.rpc(...a);'), shortCircuit: true };
       }
       return next(s, c);

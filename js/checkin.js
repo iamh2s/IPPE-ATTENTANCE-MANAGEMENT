@@ -4,6 +4,7 @@
 import { rpc, state } from './api.js';
 import { $, run, say, on, off, today, addDays, stamp, errorText } from './dom.js';
 import { here, shouldPing, whereError } from './geo.js';
+import { init as initZones } from './my-zones.js';
 import { holidayCard } from './checkin-rules.js';
 import { isOffDay } from './holidays-rules.js';
 import { showTime, fmtHours, isLate, netMinutes, awayMinutes, isMissed, dayNotes, dayRuleText, actionText, stage, nowMin, EVENING_MIN } from './hours.js';
@@ -31,6 +32,7 @@ const ON = new Set(['working']); // the switch is ON from check-in until check-o
 // cb runs after every successful action, so the dashboard can re-read its numbers.
 export function init(cb) {
   if (cb) onChange = cb;
+  initZones(); // "Show my zones": it loads nothing until the button is pressed
   on($('#ci-sw'), () => {
     if (acting) return; // a tap while a request runs: don't ask again
     const out = $('#ci-sw').getAttribute('aria-checked') === 'true';

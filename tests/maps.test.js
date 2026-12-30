@@ -271,3 +271,31 @@ test('MP-16 the "block" class that puts the position link on its own line really
   const css = readFileSync(new URL('../css/style.css', import.meta.url), 'utf8');
   assert.match(css, /(^|\n|\})\s*\.block\s*\{\s*display:\s*block;?\s*\}/, '.block { display: block }');
 });
+
+// ---------- Spec Q4: the help covers a phone too (worded from Google's own help page, "Search by latitude & longitude in Google Maps") ----------
+test('MP-Q4a every message that cannot read the paste gives both ways: right-click on a computer, touch and hold until a red pin drops on a phone', () => {
+  for (const text of ['https://maps.app.goo.gl/AbC123xyz', 'Near the main gate', '', 'x'.repeat(4001)]) {
+    const { problem } = parseMapsText(text);
+    assert.match(problem, /right-click/i, text.slice(0, 30));
+    assert.match(problem, /On a phone, touch and hold the exact spot in Google Maps until a red pin drops/, text.slice(0, 30));
+    assert.match(problem, /copy the numbers/, text.slice(0, 30));
+  }
+});
+
+test('MP-Q4b a share link is said to be unreadable, by name, and the parsing is unchanged (it still fills in nothing)', () => {
+  const r = parseMapsText('https://maps.app.goo.gl/AbC123xyz');
+  assert.match(r.problem, /^Share links from Google Maps \(maps\.app\.goo\.gl\) cannot be read\. /);
+  assert.equal(r.lat, undefined);
+  assert.deepEqual(parseMapsText('12.9716, 77.5946'), { lat: 12.9716, lng: 77.5946 });
+});
+
+test('MP-Q4c the help under the paste box says both ways, and says where the numbers show on each phone (the search box on Android, the card on iPhone)', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const help = html.match(/<p id="zone-paste-help" class="note">([^<]*)<\/p>/)[1];
+  assert.match(help, /right-click/i);
+  assert.match(help, /On a phone, touch and hold the exact spot in Google Maps until a red pin drops/);
+  assert.match(help, /Android[^.]*search box/);
+  assert.match(help, /iPhone[^.]*card/);
+  assert.match(help, /paste them here/i);
+  assert.match(help, /full Google Maps link/);
+});

@@ -86,9 +86,15 @@ export async function pinsMap(host) {
       for (const p of list) {
         const hover = el('span', {}, p.label); // two nodes: one node cannot sit in two overlays
         const popup = el('span', {}, p.label);
-        byKey.set(p.key, L.marker([p.lat, p.lng], { keyboard: false, title: p.label }).bindTooltip(hover).bindPopup(popup).addTo(pinsGroup)); // the rows' buttons are the keyboard path
+        const mark = p.dot ? still(L.circleMarker([p.lat, p.lng], { radius: 9, className: 'me-dot' })) : L.marker([p.lat, p.lng], { keyboard: false, title: p.label }); // a dot: "you are here"
+        byKey.set(p.key, mark.bindTooltip(hover).bindPopup(popup).addTo(pinsGroup)); // the rows' buttons are the keyboard path
       }
       fit(map, pinsGroup);
+    },
+    /** Open the view on the zones and the pins together (the check-in screen's map). */
+    fitAll() {
+      const all = L.featureGroup([...zonesGroup.getLayers(), ...pinsGroup.getLayers()]);
+      if (all.getBounds().isValid()) map.fitBounds(all.getBounds(), { maxZoom: CLOSE, padding: [20, 20] });
     },
     /** Move to one pin and open its label; false if that check-in has no pin. */
     show(key) {
