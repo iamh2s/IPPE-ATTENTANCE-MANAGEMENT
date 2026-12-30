@@ -1416,3 +1416,18 @@ Tiles around the position reveal the rough area to OpenStreetMap, as Q5 disclose
 **Info (not blocking):**
 1. **Permission windows and WFH.** The line can say "outside" when check-in would still succeed: inside an approved permission window, where the zone check is skipped, and for `wfh_eligible` people, who are marked WFH instead of refused. That understates; it never overstates. Adding these is Spec Q's scope call, not a security one.
 2. **A fresh reading at check-in.** The line judges one reading, and check-in takes a fresh one. A person near the edge may see "inside" and then get `out_of_zone`. The guide sentence covers this, and nothing is written on a refusal.
+
+## S-20 Spec Q follow-up, d1f40ec..dde5009 (2026-12-30): clear
+**Commits:**
+- 7051ffc, a wording change, which the master checked;
+- d44be22, the tester's tests;
+- dde5009, which changes js/map.js and js/my-zones.js.
+
+At dde5009 the security folder passes 144 of 144.
+
+**dde5009:**
+- **Zone names on the employee map:** they use a permanent tooltip, always shown. The label is still the same `el('span', {}, z.name)` text node, so no HTML reaches Leaflet (OM-03). History and Zones keep the hover tooltip.
+- **The zoom flip:** `pins(list, false)` and `fitAll` with `animate: false` make one fit per reading. This changes only the view, and asks for no extra tiles beyond the new view.
+- **Focus:** it moves to `#zm-again` once the pressed button hides.
+
+There is no new request, storage, message or call: `rpc('my_zones')` is still the only one, and `open()` still runs only on `#zm-open`'s click (QC-01). Nothing in S-19 changes.
