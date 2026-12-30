@@ -1368,3 +1368,51 @@ Taken from the master's live checks. I did not reach live myself (no live change
   - Advisory locks are scoped to the transaction.
   - Spec O's calls are small against statement_timeout.
   - pg_net is queued and sent after commit; its `net._http_response` row is a 302.
+
+## S-19 Spec Q: employees see their own zones (2026-12-30): clear, with two Info notes
+**Commits reviewed:** backend e5e5175 (`my_zones`); frontend 6e1384e (Show my zones, the phone paste wording) and d1f40ec (a rough fix says so). Spec P is reverted (03b3e86), so S-18 no longer applies.
+**Tests at d1f40ec:**
+- the security folder passes 144 of 144, with no todo; QZ-01, QZ-02 and QC-01 now run against the real code (d27b716);
+- `tests/db/safeupdate.test.js` passes 2 of 2.
+
+THREAT_MODEL 5.31 has T-170 to T-172.
+
+**`my_zones` (grants, and what it reveals).**
+- **Access:**
+  - it takes no argument, so it answers only for the caller;
+  - it is SECURITY DEFINER with `search_path = ''`, and VOLATILE (the default), which matters because `check_rate` writes;
+  - the file-wide grants make it executable by authenticated only, not by anon or PUBLIC (QZ-01, A-01);
+  - a stranger is refused `not_registered`, and an inactive person `inactive`;
+  - it is rate-limited with the reads.
+- **The answer:**
+  - it is exactly `private.zones_for(me)`, the list `check_in` and `ping_location` judge against (dist_m ≤ radius_m);
+  - each zone is a name, centre and radius: no id, creator, scope or person (QZ-02);
+  - `on_od_today` reveals only the caller's own OD.
+
+  An employee now sees their supervisor's team zones and HR's zones: by design, the places they already work.
+- **Repeat paste:** `create or replace`, no new table, and the grants section re-runs. Pasting schema.sql again is still safe.
+
+**No OpenStreetMap request before the press.**
+- checkin.js imports only `my-zones.js`'s `init`, which binds two click handlers and loads nothing.
+- The map code is reached only by `await import('./map.js')` inside `open()`, on `#zm-open`'s click.
+- index.html neither loads nor preconnects to Leaflet or OpenStreetMap (QC-01, 9/9 planted faults caught).
+- Leaflet, and so the tiles, load only through map.js.
+
+**The position stays on the device.**
+- `here()` is read on the device and drawn as a Leaflet circle marker.
+- The only server call is `rpc('my_zones')`, with no arguments.
+- There is no fetch, beacon, socket, postMessage or storage in `js/my-zones.js`.
+
+Tiles around the position reveal the rough area to OpenStreetMap, as Q5 discloses (T-171, T-172). The card says "shown on this screen only; it is not saved or sent", which is true.
+
+**The text line does not overstate.**
+- **"Inside":** the same rule as `check_in`, `distanceM` (the JavaScript `dist_m`, checked against the database in tests/geo-distance.test.js) ≤ the radius, nearest centre first.
+- **"About N m outside":** measured to the nearest circle's edge.
+- **A rough fix (d1f40ec):** missing, negative or over 150 m accuracy (`accuracyOk`, the same bound as `position_ok`, inclusive) says "too rough for check-in" and claims neither inside nor outside.
+- **OD:** comes from the server's `on_od_today`.
+- **Every claim** ends with "The map is a guide; check-in decides".
+- **Text only:** the line is set through `textContent`, and zone names reach Leaflet as text (OM-03).
+
+**Info (not blocking):**
+1. **Permission windows and WFH.** The line can say "outside" when check-in would still succeed: inside an approved permission window, where the zone check is skipped, and for `wfh_eligible` people, who are marked WFH instead of refused. That understates; it never overstates. Adding these is Spec Q's scope call, not a security one.
+2. **A fresh reading at check-in.** The line judges one reading, and check-in takes a fresh one. A person near the edge may see "inside" and then get `out_of_zone`. The guide sentence covers this, and nothing is written on a refusal.
