@@ -15,7 +15,7 @@ export function zoneLine({ zones, pos, onOd }) {
   if (!zones.length) return `No work zones are set for you yet.${GUIDE}`;
   if (!pos || pos.error) return `Your location is off, so only the zones are shown. ${whereError(pos?.error)}${GUIDE}`;
   const acc = accuracyText(pos.accuracy);
-  if (!accuracyOk(pos.accuracy)) return `Your location is too rough for check-in${acc ? ` (${acc})` : ''}. Move to an open spot and press Check again.`; // check_in would say location_unclear, so no inside or outside
+  if (!accuracyOk(pos.accuracy)) return `Your location is too rough for check-in${acc ? ` (${acc})` : ''}. Move somewhere with a clear view of the sky and press Check again.`; // check_in would say location_unclear, so no inside or outside
   const tail = acc ? ` (${acc})` : '';
   const far = zones.map((z) => ({ z, d: distanceM(pos.lat, pos.lng, z.lat, z.lng) })).map((x) => ({ ...x, edge: x.d - x.z.radius_m }));
   const inside = far.filter((x) => x.edge <= 0).sort((a, b) => a.d - b.d)[0]; // as check_in: the nearest centre of the zones that hold the person

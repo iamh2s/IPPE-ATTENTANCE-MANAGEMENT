@@ -87,7 +87,7 @@ test('QZ-04 location off: only the zones are shown, with what to do; no position
 
 test('QZ-04b a fix too rough for check-in (over 150 m, the server\'s limit) never claims inside or outside: it says to move and check again', () => {
   const rough = (accuracy, lat = HQ.lat) => zoneLine({ zones: [HQ], pos: { lat, lng: HQ.lng, accuracy }, onOd: false });
-  assert.equal(rough(151), 'Your location is too rough for check-in (±151 m). Move to an open spot and press Check again.');
+  assert.equal(rough(151), 'Your location is too rough for check-in (±151 m). Move somewhere with a clear view of the sky and press Check again.');
   assert.doesNotMatch(rough(300), /inside|outside/);
   assert.doesNotMatch(rough(151, north(900).lat), /inside|outside/, 'far from the zone too');
   assert.match(rough(150), /^You are inside Head office \(±150 m\)/, 'exactly 150 m is still usable, as accuracyOk says');
@@ -232,6 +232,6 @@ test('QZ-17 with a rough fix the dot still shows, and the line says so', async (
   init();
   await page['#zm-open'].click();
   await flush();
-  assert.match(page['#zm-line'].textContent, /^Your location is too rough for check-in \(±300 m\)\. Move to an open spot and press Check again\.$/);
+  assert.match(page['#zm-line'].textContent, /^Your location is too rough for check-in \(±300 m\)\. Move somewhere with a clear view of the sky and press Check again\.$/);
   assert.deepEqual(maps[0].pins.at(-1).map((p) => [p.lat, p.lng]), [[HQ.lat, HQ.lng]]);
 });
