@@ -33,6 +33,7 @@ class FakeMap {
   getZoom() { return this.zoom; }
   getBounds() { return { contains: () => this.contains }; }
   fitBounds(b, o) { this.calls.push(['fitBounds', b, o]); return this; }
+  createPane(name) { (this.panes ??= []).push(name); return {}; }
   invalidateSize() { this.calls.push(['invalidateSize']); return this; }
   remove() { this.removed = true; }
   all() { return [...this.layers, ...this.groups.flatMap((g) => g.layers)]; }

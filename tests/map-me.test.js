@@ -2,6 +2,7 @@
 // Leaflet is a stand-in (tests/map-fake.js). The map takes no clicks: nobody can place or move anything on it.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { register } from 'node:module';
 import { makeL } from './map-fake.js';
 
@@ -96,4 +97,15 @@ test('MM-07 zone names can be always on (a permanent tooltip) on the check-in ma
   assert.deepEqual(L.maps[0].all().filter((l) => l.kind === 'circle').map((l) => l.tip.opts?.permanent), [true, true]);
   map.zones(ZONES);
   assert.deepEqual(L.maps[0].all().filter((l) => l.kind === 'circle').map((l) => l.tip.opts?.permanent), [undefined, undefined]);
+});
+
+test('MM-08 the dot sits in its own pane, made before it is drawn, so it is always above the names (the pane\'s z-index is in the css, above Leaflet\'s tooltip pane at 650)', async () => {
+  const map = await pinsMap({});
+  assert.deepEqual(L.maps[0].panes, ['me']);
+  map.zones(ZONES, true);
+  map.pins([{ key: 'me', lat: 12.97, lng: 77.59, label: 'x', dot: true }], false);
+  assert.equal(L.maps[0].all().find((l) => l.kind === 'dot').opts.pane, 'me');
+  const css = fs.readFileSync(new URL('../css/style.css', import.meta.url), 'utf8');
+  const z = Number(css.match(/\.leaflet-me-pane\s*\{[^}]*z-index:\s*(\d+)/)?.[1]);
+  assert.ok(z > 650, `z-index ${z} must be above the tooltip pane (650)`);
 });

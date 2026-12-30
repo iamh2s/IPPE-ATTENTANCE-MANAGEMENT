@@ -133,6 +133,7 @@ tr.total th, tr.total td { font-weight: 700; background: var(--head); }
 /* Maps (Spec O). Leaflet's own panes use z-index up to 1000, so the box makes its own stacking context under the sticky bars. */
 .map { position: relative; z-index: 0; height: 18rem; margin-bottom: var(--sp-3); border: 1px solid var(--edge); border-radius: var(--r-l); overflow: hidden; }
 .map.tall { height: 22rem; }
+.leaflet-me-pane { z-index: 660; } /* above Leaflet's tooltip pane (650), so the dot is never under a zone name */
 .me-dot { stroke: #fff; stroke-width: 3px; fill: var(--ink-accent); fill-opacity: 1; }
 #zm-card > * + * { margin-top: var(--sp-2); }
 #zm-card .map { margin-bottom: 0; }

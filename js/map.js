@@ -78,6 +78,7 @@ export async function pinsMap(host) {
   const zonesGroup = L.featureGroup().addTo(map);
   const pinsGroup = L.featureGroup().addTo(map);
   const byKey = new Map();
+  map.createPane('me'); // "you are here" draws above the zone names (z-index in the css)
   return {
     zones: (list, named) => drawZones(L, zonesGroup, list, named),
     pins(list, fitToPins = true) {
@@ -86,7 +87,7 @@ export async function pinsMap(host) {
       for (const p of list) {
         const hover = el('span', {}, p.label); // two nodes: one node cannot sit in two overlays
         const popup = el('span', {}, p.label);
-        const mark = p.dot ? still(L.circleMarker([p.lat, p.lng], { radius: 9, className: 'me-dot' })) : L.marker([p.lat, p.lng], { keyboard: false, title: p.label }); // a dot: "you are here"
+        const mark = p.dot ? still(L.circleMarker([p.lat, p.lng], { radius: 9, className: 'me-dot', pane: 'me' })) : L.marker([p.lat, p.lng], { keyboard: false, title: p.label }); // a dot: "you are here"
         byKey.set(p.key, mark.bindTooltip(hover).bindPopup(popup).addTo(pinsGroup)); // the rows' buttons are the keyboard path
       }
       if (fitToPins) fit(map, pinsGroup);
