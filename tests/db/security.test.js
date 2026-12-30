@@ -7,7 +7,7 @@ const RPCS = [
   'ping', 'link_profile', 'get_attendance', 'get_comp_off', 'save_day', 'upsert_employee',
   'set_active', 'set_role', 'set_supervisor', 'upsert_status_code', 'get_audit',
   'check_in', 'check_out', 'get_checkins',  // spec M: no lunch RPCs
-  'get_zones', 'upsert_zone', 'ping_location',
+  'get_zones', 'upsert_zone', 'ping_location', 'my_zones',               // my_zones: spec Q2
   'request_correction', 'get_corrections', 'decide_correction',
   'get_holidays', 'upsert_holiday', 'delete_holiday',
   'request_leave', 'get_leave_requests', 'decide_leave', 'cancel_leave', // slice G (Backend)
@@ -79,6 +79,7 @@ describe('privileges and structure', { skip: SKIP }, () => {
       upsert_status_code: { p: { code: 'ZZ', label: 'Zed' } },
       get_audit: { p_from: '2026-12-01', p_to: '2026-12-31' },
       get_zones: {},
+      my_zones: {},
       upsert_zone: { p: { name: 'X', lat: 1, lng: 1 } },
       ping_location: { p_lat: 1, p_lng: 1, p_accuracy: 1 },
       check_in: { p_lat: 1, p_lng: 1, p_accuracy: 1 },

@@ -697,6 +697,20 @@ begin
   ), '[]');
 end $$;
 
+-- Spec Q2: the zones where the caller's check-in counts (exactly what check_in uses), for anyone signed in, by name.
+-- Only name, position and radius: no id, creator or scope. on_od_today: an approved OD today skips the zone check.
+create or replace function public.my_zones()
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_me public.profiles := private.me();
+begin
+  perform private.check_rate('read', private.read_limit());
+  return jsonb_build_object(
+    'zones', coalesce((select jsonb_agg(jsonb_build_object('name', z.name, 'lat', z.lat, 'lng', z.lng, 'radius_m', z.radius_m)
+                                        order by z.name, z.id)
+                       from private.zones_for(v_me.id) z), '[]'),
+    'on_od_today', private.on_od(v_me.id, private.today()));
+end $$;
+
 -- Create (no id) or edit (id). The scope comes from the role: HR makes 'everyone' zones, a supervisor 'team' zones, and
 -- it never changes. Keys left out keep their value. A supervisor may only edit their own zones.
 create or replace function public.upsert_zone(p jsonb)
