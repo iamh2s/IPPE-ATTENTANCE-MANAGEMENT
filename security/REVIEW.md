@@ -1344,3 +1344,27 @@ Taken from the master's live checks. I did not reach live myself (no live change
   - **pg_net:** queued, sent after commit, errors swallowed.
 - **Correction to the release check:** `net._http_response` will show a 302, not `ok`.
 - **Test gap:** the harness can't emulate safeupdate, statement_timeout, a non-superuser owner or PostgREST's read-only mode. I propose static tests over `pg_proc` for the first, third and fourth checks above. The safeupdate test should follow the whole call graph, not just `mail_take`.
+
+### Review of 026158e (backend, the mail_take safeupdate fix): clear
+- **Same rows as before.** `delete from private.mail_outbox where true returning *` deletes exactly what the bare DELETE did: every queued row. The aggregate's `filter (where g.expires_at > now())` still returns only the unexpired ones, in id order, and expired ones are still dropped. pg-safeupdate only checks that a WHERE exists, and `where true` is its documented way through. Constant folding happens later, in the planner, after safeupdate's check. To confirm on live: `mail_take` stops answering HTTP 400.
+- **The checker (`tests/db/safeupdate.test.js`).** On HEAD it finds only `set_mail_url`'s `delete from private.mail_hook`, which is exempt. That matches my sweep (4c54b19).
+  - **Planted cases it catches:**
+    - a trigger function;
+    - a helper an RPC would call;
+    - a `language sql` function;
+    - an UPDATE in a CTE;
+    - a `$fn$`-quoted body;
+    - a WHERE only in a subquery (`delete … using (select … where …)`);
+    - a plain `create function`.
+
+    It reads the whole file, not a call graph, so every helper and trigger is covered whether or not an RPC reaches it today. That is stronger than reachability.
+- **Info (not blocking):**
+  - **Dynamic SQL.** The checker blanks strings, so `execute 'delete from …'` or `execute format('update …')` with no WHERE would pass. Today schema.sql has no dynamic DELETE or UPDATE: every `execute` is an `alter table … add constraint` or a `select` in `backup_page`. A one-line check that no `execute` string names `delete` or `update` would close this.
+  - **Exemptions by name.** `NOT_API` is safe only while nothing calls `night_close` or `set_mail_url` and neither has a grant. Both hold today: no other function calls either, and OH-01 and A-01 check the grants.
+- **Parity list from the sweep (4c54b19), all unchanged by 026158e:**
+  - PostgREST's read-only mode: no writing function is STABLE or IMMUTABLE.
+  - No set-returning API function.
+  - No FORCE RLS, and no role or config set in API code.
+  - Advisory locks are scoped to the transaction.
+  - Spec O's calls are small against statement_timeout.
+  - pg_net is queued and sent after commit; its `net._http_response` row is a 302.
