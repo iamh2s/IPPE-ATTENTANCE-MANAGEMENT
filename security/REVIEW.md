@@ -1431,3 +1431,37 @@ At dde5009 the security folder passes 144 of 144.
 - **Focus:** it moves to `#zm-again` once the pressed button hides.
 
 There is no new request, storage, message or call: `rpc('my_zones')` is still the only one, and `open()` still runs only on `#zm-open`'s click (QC-01). Nothing in S-19 changes.
+
+## S-21 Spec R1: zones for chosen people, f053d7a (2026-12-31): clear, with three Info notes
+
+I reviewed f053d7a's schema diff in full:
+- `zones.kind` and its trigger and backfill;
+- `zones_kind_scope`;
+- `public.zone_people`;
+- `upsert_zone`, `zone_json`, `zones_for`, `deletable_zone`;
+- `export_all`.
+
+I wrote the RZ block in `security/db.attack.test.js` from THREAT_MODEL T-173 to T-177:
+
+| Test | Threat | What it checks |
+|---|---|---|
+| RZ-01 | T-173 | 19 calls that must give `forbidden` and 16 that must give `invalid_input` (counting the four non-uuid lists), and that none of them writes a zone, a chosen person or an audit row. A `kind` key in the call is ignored. |
+| RZ-02 | T-174 | `zone_people` has RLS on, no policy and no grant. anon, employees, supervisors and HR cannot select, insert, update or delete it directly. `zone_people_of` cannot be called. |
+| RZ-03 | T-175 | The `people` list goes only to who may edit the zone. A supervisor gets no list of HR's or another team's people, and doesn't see those zones at all. |
+| RZ-04 | T-176 | `my_zones` and `zones_for` agree, and `check_in` follows them. A chosen zone stops counting when the person changes team, or their supervisor is made inactive or demoted. |
+| RZ-05 | T-177 | A list change writes one audit row, by id. Neither a reordered list nor a no-op writes one. No name or email goes in. |
+
+**Fault probe.** I planted 12 schema faults, one at a time, and RZ caught 10. The other two are covered elsewhere:
+- **Duplicate ids** (with the distinct check removed): `unique (zone_id, person_id)` still refuses the list. upsert_zone's handler turns any constraint violation or data exception into `invalid_input`.
+- **`people` on every zone** (with the `can_edit` guard removed from `zone_json`): this can't be reached today. `get_zones` shows a supervisor only Everyone zones and their own, and `upsert_zone` returns only the caller's own zone, so every 'people' zone a supervisor can see is one they may edit. The guard is defence in depth. Keep it.
+
+**Notes (Info, no change needed):**
+1. **Decision on T-175.** A supervisor no longer sees HR's chosen-people zones at all. They still see HR's Everyone zones, as before. This means a supervisor can't tell that one of their team is on an HR zone. I think that's the right trade-off: it shows less.
+2. **Backup lag.** Until `scripts/backup` carries `zone_people` (devops has it in progress in `lib.mjs`, not yet committed), a restore brings back 'people' zones with no one on them. They then count for nobody. But if those were a person's only zones, that person has no zones, and so may check in anywhere. Devops' TABLES and restore change must land before R goes live (RB-01).
+3. **No cap on the list's length.** A supervisor's 2000 random ids are refused at the first one, and HR's at the active check. The write budget (30 a minute) bounds the cost, so no cap is needed for about 120 staff.
+
+**Other checks:**
+- Non-uuid strings in `people` give `invalid_input`, not Postgres text. RZ-01 covers this.
+- No profile or zone is ever hard-deleted, so `zone_people`'s two foreign keys can't block anything.
+- `export_all` is HR only (`require_hr`).
+- The backfill (`where kind is null`) passes pg-safeupdate.

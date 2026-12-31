@@ -1626,3 +1626,158 @@ describe('QZ: my_zones', { skip: SKIP }, () => {
     for (const p of people) for (const v of [p.id, p.uid, p.email, p.full_name].filter(Boolean)) assert.ok(!text.includes(v), `a person's ${v} leaked`);
   });
 });
+
+// ---------- RZ: Spec R1, zones for chosen people (THREAT_MODEL T-173..T-177) ----------
+describe('RZ: zones for chosen people (Spec R1)', { skip: SKIP }, () => {
+  // check_in is closed on Sundays and after 18:30, so the clock starts on a Wednesday at 10:00 India time (as in Z).
+  let realNow;
+  beforeEach(() => {
+    realNow = Date.now;
+    const offset = Date.parse('2026-12-16T04:30:00Z') - realNow();
+    Date.now = () => realNow() + offset;
+  });
+  afterEach(() => { Date.now = realNow; });
+  const at = (p) => ({ p_lat: p.lat, p_lng: p.lng, p_accuracy: 10 });
+  const site = north(HQ, 5000);
+  const zone = (w, who, p) => w.db.rpc(who, 'upsert_zone', { p: { lat: site.lat, lng: site.lng, ...p } });
+  const state = async (db) => ({
+    zones: await db.sql('select id, name, scope, kind, active, created_by from public.zones order by id'),
+    people: await db.sql('select zone_id, person_id from public.zone_people order by zone_id, person_id'),
+    audit: await db.sql(`select count(*)::int as n from public.attendance_audit where action = 'zone_change'`),
+  });
+  const zonesFor = async (db, who) => (await db.sql('select name from private.zones_for($1) order by name', [who.id])).map((r) => r.name);
+
+  test("RZ-01 upsert_zone: a supervisor never reaches past their team, nobody changes a zone's kind, bad lists are refused, and nothing is written", async (t) => {
+    const w = await world(t);
+    const hrZone = await zone(w, w.hr, { name: 'HR chosen', scope: 'people', people: [w.e1.id] });
+    const supTeam = await zone(w, w.sup, { name: 'Sam yard' });
+    const sup2Zone = await zone(w, w.sup2, { name: 'Sia chosen', scope: 'people', people: [w.e4.id] });
+    const inactiveMember = await w.db.addProfile({ supervisor_id: w.sup.id, active: false });
+    const before = await state(w.db);
+    const forbidden = [
+      [w.sup, { name: 'x', scope: 'people', people: [w.e4.id] }],              // another team's person
+      [w.sup, { name: 'x', scope: 'people', people: [w.e1.id, w.e4.id] }],     // one of them is
+      [w.sup, { name: 'x', scope: 'people', people: [w.hr.id] }],
+      [w.sup, { name: 'x', scope: 'people', people: [w.sup.id] }],             // a supervisor is not on their own team
+      [w.sup, { name: 'x', scope: 'people', people: [randomUUID()] }],         // unknown id: forbidden before invalid, so ids cannot be probed
+      [w.sup, { name: 'x', scope: 'people', people: Array.from({ length: 2000 }, () => randomUUID()) }],
+      [w.sup, { name: 'x', scope: 'everyone' }],
+      [w.sup, { id: supTeam.id, scope: 'everyone' }],                          // switching kind
+      [w.sup, { id: supTeam.id, scope: 'people', people: [w.e4.id] }],
+      [w.sup, { id: hrZone.id, people: [w.e2.id] }],                           // HR's zone
+      [w.sup, { id: hrZone.id, name: 'Mine' }],
+      [w.sup, { id: sup2Zone.id, people: [w.e1.id] }],                         // another supervisor's zone
+      [w.sup2, { id: supTeam.id, scope: 'people', people: [w.e4.id] }],
+      [w.hr, { id: supTeam.id, scope: 'people', people: [w.e4.id] }],          // HR too: a team zone's people are its maker's team
+      [w.hr, { id: hrZone.id, scope: 'team' }],
+      [w.hr, { name: 'x', scope: 'team' }],
+      [w.hr, { id: hrZone.id, scope: null }],
+      [w.e1, { name: 'x', scope: 'people', people: [w.e1.id] }],
+      [w.free, { name: 'x', scope: 'people', people: [w.free.id] }],
+    ];
+    for (const [who, p] of forbidden) await rejectsWith(zone(w, who, p), 'forbidden');
+    const invalid = [
+      [w.sup, { name: 'x', scope: 'people' }],                                 // a new 'people' zone names its people
+      [w.sup, { id: supTeam.id, scope: 'people' }],                            // so does a switch to one
+      [w.sup, { name: 'x', scope: 'people', people: [] }],
+      [w.sup, { name: 'x', scope: 'people', people: [w.e1.id, w.e1.id] }],
+      [w.sup, { name: 'x', scope: 'people', people: [inactiveMember.id] }],
+      [w.sup, { name: 'x', scope: 'people', people: [w.off.id] }],
+      [w.sup, { name: 'x', scope: 'people', people: w.e1.id }],                // not an array
+      [w.sup, { name: 'x', scope: 'people', people: { 0: w.e1.id } }],
+      [w.sup, { name: 'x', people: [w.e1.id] }],                               // people with the team scope
+      [w.hr, { id: hrZone.id, scope: 'everyone', people: [w.e1.id] }],
+      [w.hr, { name: 'x', scope: 'people', people: [w.e1.id, null] }],
+      [w.hr, { name: 'x', scope: 'people', people: Array.from({ length: 2000 }, () => randomUUID()) }],
+    ];
+    for (const [who, p] of invalid) await rejectsWith(zone(w, who, p), 'invalid_input');
+    // Not a uuid: the cast's data exception becomes invalid_input in upsert_zone's handler, so no Postgres text goes back.
+    for (const people of [['not-a-uuid'], [5], [w.e1.id.slice(0, 35)], [w.e1.id + "'; drop table x; --"]]) {
+      await rejectsWith(zone(w, w.sup, { name: 'x', scope: 'people', people }), 'invalid_input');
+    }
+    assert.deepEqual(await state(w.db), before, 'no refused call wrote a zone, a chosen person or an audit row');
+    // A key the function does not know is ignored: the kind stays.
+    await zone(w, w.hr, { id: supTeam.id, kind: 'hr', name: 'Sam yard' });
+    assert.equal((await w.db.sql('select kind from public.zones where id = $1', [supTeam.id]))[0].kind, 'team');
+  });
+
+  test('RZ-02 zone_people: RLS on, no policy, no grant; no role reads or writes it directly, and its helper is not callable', async (t) => {
+    const w = await world(t);
+    const z = await zone(w, w.hr, { name: 'HR chosen', scope: 'people', people: [w.e1.id] });
+    const [c] = await w.db.sql(`select c.relrowsecurity as rls,
+        (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = 'zone_people') as policies,
+        has_table_privilege('anon', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') as anon,
+        has_table_privilege('authenticated', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') as authed
+      from pg_class c where c.oid = 'public.zone_people'::regclass`);
+    assert.deepEqual(c, { rls: true, policies: 0, anon: false, authed: false });
+    const qs = ['select * from public.zone_people', `insert into public.zone_people (zone_id, person_id) values (${z.id}, '${w.e2.id}')`,
+      `update public.zone_people set person_id = '${w.e2.id}' where zone_id = ${z.id}`, ['delete', `from public.zone_people where zone_id = ${z.id}`].join(' '),
+      `select private.zone_people_of(${z.id})`];
+    for (const who of ['anon', w.e1, w.sup, w.hr]) for (const q of qs) await denied(w.db.query(who, q));
+    assert.deepEqual((await w.db.sql('select person_id from public.zone_people')).map((r) => r.person_id), [w.e1.id]);
+  });
+
+  test("RZ-03 get_zones: the chosen people go only to who may edit the zone; a supervisor never sees HR's or another team's lists", async (t) => {
+    const w = await world(t);
+    const hz = await zone(w, w.hr, { name: 'HR chosen', scope: 'people', people: [w.e4.id, w.e1.id] });
+    const sz = await zone(w, w.sup, { name: 'Sam chosen', scope: 'people', people: [w.e1.id] });
+    const s2z = await zone(w, w.sup2, { name: 'Sia chosen', scope: 'people', people: [w.e4.id] });
+    await zone(w, w.hr, { name: 'Everyone site' });
+    const byId = (list) => Object.fromEntries(list.map((z) => [z.id, z]));
+    const hr = byId(await w.db.rpc(w.hr, 'get_zones'));
+    assert.deepEqual(hr[hz.id].people.sort(), [w.e1.id, w.e4.id].sort());
+    assert.deepEqual(hr[sz.id].people, [w.e1.id]);
+    assert.deepEqual(hr[s2z.id].people, [w.e4.id]);
+    const supList = await w.db.rpc(w.sup, 'get_zones');
+    const sup = byId(supList);
+    assert.deepEqual(sup[sz.id].people, [w.e1.id]);
+    assert.equal(sup[hz.id], undefined, "HR's chosen-people zone is not listed for a supervisor");
+    assert.equal(sup[s2z.id], undefined);
+    for (const z of supList) if ('people' in z) assert.equal(z.created_by, w.sup.id, `${z.name}: people shown to someone who cannot edit it`);
+    assert.ok(!JSON.stringify(supList).includes(w.e4.id), "another team's person is named in a supervisor's answer");
+    for (const who of [w.e1, w.e4, w.wfh]) await rejectsWith(w.db.rpc(who, 'get_zones'), 'forbidden');
+  });
+
+  test('RZ-04 check-in and Show my zones use one list: a chosen zone counts only for its people, and a team one only while the team and its supervisor last', async (t) => {
+    const w = await world(t);
+    await zone(w, w.sup, { name: 'Sam chosen', scope: 'people', people: [w.e1.id] });
+    await w.db.rpc(w.hr, 'upsert_zone', { p: { name: 'HR chosen', lat: north(HQ, 9000).lat, lng: HQ.lng, scope: 'people', people: [w.e4.id] } });
+    await w.db.addZone({ by: w.hr, name: 'Head office', ...HQ });  // with no zone at all, check-in is allowed anywhere
+    const names = async (who) => (await w.db.rpc(who, 'my_zones')).zones.map((z) => z.name).sort();
+    assert.deepEqual(await names(w.e1), ['Head office', 'Sam chosen']);
+    assert.deepEqual(await names(w.e2), ['Head office'], 'same team, not chosen');
+    assert.deepEqual(await names(w.e4), ['HR chosen', 'Head office']);
+    assert.deepEqual(await names(w.sup), ['Head office'], "a supervisor's own zone never applies to them");
+    await rejectsWith(w.db.rpc(w.e2, 'check_in', at(site)), 'out_of_zone');
+    assert.equal((await w.db.rpc(w.e1, 'check_in', at(site))).zone_name, 'Sam chosen');
+    for (const who of [w.e1, w.e2, w.e4]) assert.deepEqual(await zonesFor(w.db, who), await names(who), 'my_zones and zones_for agree');
+    await w.db.sql('update public.profiles set supervisor_id = $1 where id = $2', [w.sup2.id, w.e1.id]);
+    assert.deepEqual(await zonesFor(w.db, w.e1), ['Head office'], 'moved to another team: the old supervisor\'s chosen zone stops');
+    await w.db.sql('update public.profiles set supervisor_id = $1 where id = $2', [w.sup.id, w.e1.id]);
+    assert.deepEqual(await zonesFor(w.db, w.e1), ['Head office', 'Sam chosen']);
+    await w.db.sql('update public.profiles set active = false where id = $1', [w.sup.id]);
+    assert.deepEqual(await zonesFor(w.db, w.e1), ['Head office'], 'an inactive supervisor\'s zones stop');
+    await w.db.sql('update public.profiles set active = true, role = \'employee\' where id = $1', [w.sup.id]);
+    assert.deepEqual(await zonesFor(w.db, w.e1), ['Head office'], 'so do a demoted one\'s');
+    assert.ok(!JSON.stringify(await w.db.rpc(w.e4, 'my_zones')).includes(w.e4.id), 'my_zones names no person');
+  });
+
+  test('RZ-05 a change of who a zone is for is audited by id, once; a no-op writes nothing; no name or email goes in', async (t) => {
+    const w = await world(t);
+    const z = await zone(w, w.sup, { name: 'Sam chosen', scope: 'people', people: [w.e1.id] });
+    const rows = () => w.db.sql(`select old_value, new_value from public.attendance_audit where action = 'zone_change' and changed_by = $1 order by id`, [w.sup.id]);
+    const n0 = (await rows()).length;
+    await zone(w, w.sup, { id: z.id, people: [w.e1.id, w.e2.id] });
+    const after = await rows();
+    assert.equal(after.length, n0 + 1);
+    const last = after.at(-1);
+    assert.deepEqual(JSON.parse(last.old_value).people, [w.e1.id]);
+    assert.deepEqual(JSON.parse(last.new_value).changed.people.sort(), [w.e1.id, w.e2.id].sort());
+    for (const v of [w.e1.profile.full_name, w.e2.profile.full_name, w.e1.profile.email, w.e2.profile.email]) {
+      assert.ok(!(last.old_value + last.new_value).includes(v), `${v} in the audit`);
+    }
+    await zone(w, w.sup, { id: z.id, people: [w.e2.id, w.e1.id] });  // the same list in another order
+    await zone(w, w.sup, { id: z.id, scope: 'people' });
+    assert.equal((await rows()).length, n0 + 1, 'a no-op writes no audit row');
+  });
+});
