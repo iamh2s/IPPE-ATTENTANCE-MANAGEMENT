@@ -1853,6 +1853,9 @@ describe('RO: OD with a time window (Spec R2)', { skip: SKIP }, () => {
     await od(w, w.e2, { status: 'pending' });
     await od(w, w.e4, { status: 'rejected' });
     await od(w, w.free, { day: '2026-12-17' });         // tomorrow's
+    // A supervisor may mark a day OD on the sheet (owner rule), but that is a mark, not an approved window: it opens no zone.
+    await call(w, w.sup, 'save_day', { p_date: D, p_rows: [{ employee_id: w.e2.id, status: 'OD' }] });
+    assert.equal((await w.db.sql('select status from public.attendance where employee_id = $1 and att_date = $2', [w.e2.id, D]))[0]?.status, 'OD');
     for (const who of [w.e2, w.e4, w.free, w.sup]) await rejectsWith(call(w, who, 'check_in', pos(SITE), '12:00'), 'out_of_zone');
     await rejectsWith(call(w, w.e1, 'check_in', pos(SITE), '10:59'), 'out_of_zone');
     await rejectsWith(call(w, w.e1, 'check_in', pos(SITE), '15:01'), 'out_of_zone');

@@ -548,3 +548,141 @@ test('QC-01 the check-in screen asks nothing of OpenStreetMap until "Show my zon
   assert.deepEqual(src.match(/\brpc\([^)]*\)/g), ["rpc('my_zones')"], 'one call, with no arguments');
   assert.doesNotMatch(src, /\bfetch\(|sendBeacon|XMLHttpRequest|WebSocket|EventSource|postMessage|localStorage|sessionStorage|indexedDB|document\.cookie/, 'the position goes nowhere and is kept nowhere');
 });
+
+// ---------- SA: Spec S, the website's app side (THREAT_MODEL T-183, T-185, T-186, T-188; REVIEW S-23) ----------
+// The native shell is faked: globalThis.Capacitor with the three plugins the page may use.
+const appMode = () => import(pathToFileURL(join(ROOT, 'js/app-mode.js')).href);
+const fakeShell = () => {
+  const calls = [];
+  const plugins = {
+    BackgroundGeolocation: { addWatcher: async (o, cb) => (calls.push(['addWatcher']), (fakeShell.push = cb), 'w1'), removeWatcher: async () => calls.push(['removeWatcher']) },
+    Browser: { open: async (a) => calls.push(['open', a.url]), close: async () => calls.push(['close']) },
+    App: { addListener: () => ({}) },
+  };
+  globalThis.Capacitor = { isNativePlatform: () => true, registerPlugin: (n) => plugins[n] ?? (calls.push(['unknown plugin', n]), {}) };
+  return calls;
+};
+
+test('SA-04 the return address: only the exact app address with a Supabase-shaped code is used, and only a matching PKCE verifier can finish it (T-185)', async () => {
+  const { APP_RETURN, returnCode, signInApp, finishSignIn } = await appMode();
+  assert.equal(APP_RETURN, 'com.ippe.attendance://login-callback');
+  const code = '0b7c4c8e-3f1a-4d2b-9a6e-5c1f2e3d4a5b';
+  assert.equal(returnCode(`${APP_RETURN}?code=${code}`), code);
+  for (const url of [`${APP_RETURN}x?code=${code}`, `${APP_RETURN}/?code=${code}`, `${APP_RETURN}.evil.example?code=${code}`,
+    `COM.IPPE.ATTENDANCE://login-callback?code=${code}`, `com.ippe.attendance.evil://login-callback?code=${code}`, `https://ippe-attendance.pages.dev/?code=${code}`,
+    `intent://login-callback?code=${code}#Intent;scheme=com.ippe.attendance;end`, `${APP_RETURN}?code=`, `${APP_RETURN}?code=abc`, `${APP_RETURN}?code=${'a'.repeat(129)}`,
+    `${APP_RETURN}?code=%3Cscript%3E1234567890`, `${APP_RETURN}?code=${code}%00`, `${APP_RETURN}?error=access_denied`, `${APP_RETURN}`, null, 42, { toString: () => `${APP_RETURN}?code=${code}` }]) {
+    assert.equal(returnCode(url), null, String(url));
+  }
+  const calls = fakeShell();
+  try {
+    let asked = null;
+    const sb = (url) => ({ auth: { signInWithOAuth: async (a) => ((asked = a), { data: { url }, error: null }), exchangeCodeForSession: async (c) => (calls.push(['exchange', c]), { error: null }) } });
+    for (const bad of ['javascript:alert(1)', 'http://accounts.google.com/x', 'intent://x', '', undefined]) {
+      await assert.rejects(signInApp(sb(bad)), /bad_sign_in_address/, String(bad));
+    }
+    assert.deepEqual(calls, [], 'a non-https sign-in address is never opened');
+    await signInApp(sb('https://example.supabase.co/auth/v1/authorize?x=1'));
+    assert.equal(asked.options.redirectTo, APP_RETURN);
+    assert.equal(asked.options.skipBrowserRedirect, true, 'the web view never navigates to Google itself');
+    assert.deepEqual(calls, [['open', 'https://example.supabase.co/auth/v1/authorize?x=1']]);
+    calls.length = 0;
+    assert.equal(await finishSignIn(sb(''), `${APP_RETURN}.evil?code=${code}`), false);
+    assert.deepEqual(calls, [], 'a wrong address is never exchanged');
+    assert.equal(await finishSignIn(sb(''), `${APP_RETURN}?code=${code}`), true);
+    assert.deepEqual(calls.filter(([k]) => k === 'exchange'), [['exchange', code]]);
+  } finally {
+    delete globalThis.Capacitor;
+  }
+  // PKCE in both storages: a code without this browser's verifier is useless, so a scheme hijacker or a planted code gets nothing.
+  const api = stripComments(read('js/api.js'));
+  assert.equal(api.match(/flowType: 'pkce'/g)?.length, 2);
+  assert.doesNotMatch(api, /implicit/);
+});
+
+test('SA-05 the session: localStorage only when Capacitor says native, sessionStorage otherwise; no idle sign-out only in the app (T-186)', async () => {
+  const api = stripComments(read('js/api.js'));
+  assert.match(api, /inApp\(\)\s*\?\s*createClient\(SUPABASE_URL, SUPABASE_ANON_KEY, \{ auth: \{ flowType: 'pkce', storage: window\.localStorage \} \}\)\s*:\s*createClient\(SUPABASE_URL, SUPABASE_ANON_KEY, \{ auth: \{ flowType: 'pkce', storage: window\.sessionStorage \} \}\)/);
+  for (const { name, text } of JS) if (name !== 'js/api.js') assert.doesNotMatch(stripComments(text), /localStorage/, `${name} uses localStorage`);
+  const { inApp } = await appMode();
+  try {
+    for (const [shell, want] of [[undefined, false], [{}, false], [{ isNativePlatform: () => 'true' }, false], [{ isNativePlatform: () => 1 }, false],
+      [{ isNativePlatform: () => { throw new Error('x'); } }, false], [{ isNativePlatform: true }, false], [{ isNativePlatform: () => true }, true]]) {
+      if (shell === undefined) delete globalThis.Capacitor; else globalThis.Capacitor = shell;
+      assert.equal(inApp(), want, JSON.stringify(shell));
+    }
+  } finally {
+    delete globalThis.Capacitor;
+  }
+  const app = stripComments(read('js/app.js'));
+  assert.deepEqual(app.match(/[^\n]*session\.start\([^\n]*/g)?.map((l) => l.trim().startsWith('if (!inApp()) session.start(')), [true], 'the idle and 8-hour sign-out is skipped only in the app');
+  assert.match(app, /\$\('#btn-logout'\)\.addEventListener\('click', stopTracking\)/, 'signing out stops the location service');
+  assert.match(app, /sb\.auth\.signOut\(\{ scope: 'local' \}\)/);
+});
+
+test('SA-12 Turnstile is passed before either sign-in starts, in the browser and in the app', () => {
+  const app = stripComments(read('js/app.js'));
+  const h = bodyOf(app, "on($('#btn-login'),");
+  assert.ok(h, 'the sign-in handler');
+  const gate = h.indexOf('await gate.verify()');
+  assert.ok(gate >= 0 && gate < h.indexOf('signInApp(sb)') && gate < h.indexOf('signInWithOAuth('));
+  assert.equal(stripComments(read('js/app-mode.js')).match(/signInWithOAuth\(/g)?.length, 1, 'signInApp is the only other sign-in, and the handler calls it after the gate');
+  for (const { name, text } of JS) if (name !== 'js/app.js') assert.doesNotMatch(stripComments(text), /(?<!function )\bsignInApp\(/, `${name} starts a sign-in`);
+});
+
+test('SA-13 p_app is sent only from the app, and only by check_in (the server still decides, T-182)', () => {
+  const uses = JS.flatMap(({ name, text }) => [...stripComments(text).matchAll(/[^\n]*\bp_app\b[^\n]*/g)].map((m) => `${name}: ${m[0].trim()}`));
+  assert.equal(uses.length, 1, uses.join('\n'));
+  assert.match(uses[0], /^js\/checkin\.js: return await rpc\('check_in', \{[^}]*\.\.\.\(inApp\(\) && \{ p_app: true \}\) \}\)/);
+});
+
+test("SA-14 in the app HR keeps only their own screens; the page's hiding is not the control (roles are enforced by the server)", async () => {
+  const { appSections } = await appMode();
+  const all = ['dashboard', 'my', 'checkin', 'requests', 'people', 'zones', 'reports', 'audit', 'history', 'holidays', 'policies', 'balances', 'app'];
+  assert.deepEqual(appSections('hr', all, true), ['dashboard', 'my', 'history', 'holidays', 'policies', 'app']);
+  assert.deepEqual(appSections('hr', all, false), all, 'the website keeps the HR panel');
+  for (const role of ['employee', 'supervisor']) assert.deepEqual(appSections(role, all, true), all, 'other roles are not changed');
+});
+
+test('SA-02 the location service drops fake, broken and too-frequent readings before ping_location (T-183)', async () => {
+  const { startTracking, stopTracking, PING_MS } = await appMode();
+  const calls = fakeShell();
+  const real = Date.now;
+  let now = Date.parse('2026-12-16T05:00:00Z');
+  Date.now = () => now;
+  const sent = [];
+  try {
+    await startTracking((r) => sent.push(r));
+    const ok = { latitude: 12.97, longitude: 77.59, accuracy: 20, simulated: false };
+    for (const bad of [{ simulated: true }, { latitude: NaN }, { longitude: Infinity }, { latitude: 91 }, { longitude: -181 }, { accuracy: -Infinity },
+      { latitude: '12.97' }, { accuracy: undefined }]) fakeShell.push({ ...ok, ...bad });
+    fakeShell.push(null);
+    assert.deepEqual(sent, [], 'no fake or broken reading is passed on');
+    fakeShell.push(ok);
+    now += PING_MS - 1;
+    fakeShell.push(ok);
+    assert.equal(sent.length, 1, 'at most one reading per 2 minutes');
+    now += 1;
+    fakeShell.push(ok);
+    assert.deepEqual(sent, [{ lat: 12.97, lng: 77.59, accuracy: 20 }, { lat: 12.97, lng: 77.59, accuracy: 20 }]);
+    await stopTracking();
+    now += PING_MS;
+    fakeShell.push(ok);
+    assert.equal(sent.length, 2, 'nothing is sent after the service is stopped');
+    assert.deepEqual(calls.filter(([k]) => k === 'unknown plugin'), []);
+  } finally {
+    Date.now = real;
+    delete globalThis.Capacitor;
+  }
+});
+
+test('SA-15 the app side adds no network path and no plugin beyond the three it needs; the download link is our own release page', () => {
+  for (const f of ['js/app-mode.js', 'js/app-page.js']) {
+    const src = stripComments(read(f));
+    assert.doesNotMatch(src, /\bfetch\(|sendBeacon|XMLHttpRequest|WebSocket|EventSource|postMessage|indexedDB|document\.cookie|\bimport\(/, f);
+    assert.deepEqual([...new Set([...src.matchAll(/plugin\('(\w+)'\)/g)].map((m) => m[1]))].sort(), f === 'js/app-mode.js' ? ['App', 'BackgroundGeolocation', 'Browser'] : [], f);
+  }
+  const links = [...html.matchAll(/<a\b[^>]*\shref="(https?:[^"]+)"/g)].map((m) => m[1]);  // <link> preconnects are the CSP's business (F-07)
+  assert.ok(links.includes('https://github.com/iamh2s/IPPE-ATTENTANCE-MANAGEMENT/releases/latest'));
+  for (const l of links) assert.match(l, /^https:\/\/(github\.com\/iamh2s\/IPPE-ATTENTANCE-MANAGEMENT\/releases\/latest|www\.openstreetmap\.org\/copyright)$/, l);
+});

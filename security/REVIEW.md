@@ -1498,3 +1498,31 @@ This is wrong attendance, not a breach, but T-180 asks that the evening jobs nev
 **Notes (Info):**
 1. `in_od` counts minutes and includes both ends, while `od_end` is the exact end time. So during the end minute (15:00:00 to 15:00:59) a ping is still not judged. That's one minute of grace and harmless.
 2. HR may approve an OD for any day, as before. Only a supervisor had a date limit (`sup_days`), and supervisors no longer decide.
+
+## S-23 Spec S, the website's app side, 2bcc04c and 0dfb91a (2026-12-31): clear, with four Info notes
+
+I reviewed these files: `js/app-mode.js` and `js/app-page.js` (new); the changes to `js/api.js`, `js/app.js` and `js/checkin.js`; and the new "Android app" section in `index.html`. 0dfb91a switches the return address to the custom scheme `com.ippe.attendance://login-callback`, and makes the download a plain link to our GitHub `releases/latest`, with no version check and no CSP change.
+
+The master's seven points, each held by a test in `security/frontend.attack.test.js`:
+
+| Point | Verdict | Test |
+|---|---|---|
+| Turnstile before both sign-ins | `await gate.verify()` comes first in the one sign-in handler, before `signInApp` and before `signInWithOAuth`. Nothing else starts a sign-in. | SA-12 |
+| Return address and code check | `returnCode` takes only `com.ippe.attendance://login-callback?` with a code of 10 to 128 `[\w-]` characters. These are all refused: another case, a suffix, a lookalike scheme, `intent:`, https, an error return, a bad or overlong code, a non-string. `finishSignIn` never exchanges a refused address. `signInApp` opens only an https sign-in address, with `skipBrowserRedirect`. | SA-04 |
+| PKCE verifier stays in the app | `flowType: 'pkce'` in both clients, and the verifier sits in the client's own storage. Another app that takes the scheme, or a planted `appUrlOpen` link, gets a code that's useless without this web view's verifier. | SA-04 |
+| localStorage only when native | It is used in one place in `js/`, the `inApp()` branch of `api.js`. `inApp()` is true only when `isNativePlatform()` returns exactly `true`; a missing value, a truthy string, a property, or an exception all give false. | SA-05 |
+| No idle sign-out in the app | `session.start` is skipped only under `if (!inApp())`. Signing out stops the location service and signs out locally. | SA-05 |
+| HR screens hidden in the app | `appSections` leaves HR their own six screens in the app, and changes nothing on the website or for other roles. This is only what the page shows: roles are enforced by the server (RLS and `private.me()`), as T-186 says. | SA-14 |
+| p_app only from the app | There is one use in `js/`: `check_in`'s `...(inApp() && { p_app: true })`. Faking it from a browser is the accepted T-182; the server's S5 job and the `app_only` switch you've ordered are what hold it. I'll attack those when they land. | SA-13 |
+
+Two more tests:
+- **SA-02 (T-183):** the location service drops readings flagged `simulated`, broken ones (NaN, out of range, not numbers), and any second reading within 2 minutes. It sends nothing once stopped.
+- **SA-15:** `app-mode.js` and `app-page.js` have no network call, message or storage of their own, and use only the three plugins they need (App, BackgroundGeolocation, Browser). The page's only outside links are our release page and the OpenStreetMap copyright page.
+
+**Fault probe.** I planted 15 frontend faults, one at a time, and the frontend attack tests caught all 15.
+
+**Notes (Info):**
+1. **The custom scheme, not an App Link.** T-185 preferred an App Link. With PKCE, a hijacked code is useless, so the scheme is acceptable. The manifest's single intent filter for it (SA-04's manifest half) and SA-06 and SA-07 wait for `android/` and `capacitor.config`.
+2. **A lost phone stays signed in.** With no idle sign-out, it stays signed in until HR makes the person inactive, which stops every call at once, or until the person signs out. That's the accepted T-186 trade-off. The phone's own screen lock is the first defence.
+3. **`inApp()` is read once, when `api.js` loads.** If the native bridge arrived late, the app would fall back to sessionStorage. That fails safe: the person just signs in again.
+4. **External links in the shell.** The release link has no `target`, so in the app it relies on the shell opening other origins in the phone's browser, with no `allowNavigation` entries. SA-07 checks that once `capacitor.config` is in the repo.
