@@ -3,16 +3,22 @@
 import { rpc, state } from './api.js';
 import { $, el, emptyRow, run, say, fail, errorText, mapsLink } from './dom.js';
 import { zoneMap } from './map.js';
-import { RADIUS, MAX_ACCURACY_M, accuracyOk, zoneProblem, scopeLabel, here, whereError, parseMapsText } from './geo.js';
+import { eligible, matches, whoText } from './zone-people.js';
+import { RADIUS, MAX_ACCURACY_M, accuracyOk, zoneProblem, here, whereError, parseMapsText } from './geo.js';
 
 let zones = [];
 let editing = null; // id of the zone in the form, or null for a new one
 let deleting = null; // the zone whose delete panel is open
+const chosen = new Set(); // ids ticked in the form; a search hides boxes but keeps their ticks
+let who = { kind: 'hr', owner: null }; // what the form being filled is for: an HR zone, or a supervisor's ('team') whose team the people come from
+let ready = false; // the form has been set up
 let map = null; // the map on this screen, once Leaflet has loaded; the number fields work without it
 
 export function init() {
   $('#zone-form').addEventListener('submit', submit);
   $('#zone-clear').addEventListener('click', reset);
+  for (const id of ['#zone-for-all', '#zone-for-people']) $(id).addEventListener('change', drawWho);
+  $('#zone-people-q').addEventListener('input', drawPeople);
   $('#zone-here').addEventListener('click', useHere);
   $('#zone-paste-go').addEventListener('click', fillFromPaste);
   $('#zone-del-send').addEventListener('click', sendCode);
@@ -33,6 +39,10 @@ export async function show() {
   const list = await run(() => rpc('get_zones'), $('#sec-zones'));
   if (!list) return;
   zones = list;
+  if (!ready) {
+    ready = true; // the first time: the form starts as a new zone for everyone (or the whole team); later visits keep a half-filled form
+    setWho(state.me.role === 'hr' ? 'hr' : 'team', state.me.id, 'all', []);
+  }
   render();
   await ensureMap();
 }
@@ -73,6 +83,7 @@ function pick(lat, lng) {
 
 function reset() {
   editing = null;
+  setWho(state.me.role === 'hr' ? 'hr' : 'team', state.me.id, 'all', []);
   $('#zone-form').reset();
   $('#zone-radius').value = String(RADIUS.def);
   $('#zone-acc').textContent = '';
@@ -85,6 +96,7 @@ function reset() {
 function edit(z) {
   editing = z.id;
   $('#zone-form-h').textContent = `Edit ${z.name}`;
+  setWho(z.kind ?? (z.scope === 'everyone' ? 'hr' : 'team'), z.created_by, z.scope === 'people' ? 'people' : 'all', z.people ?? []);
   $('#zone-name').value = z.name;
   $('#zone-lat').value = String(z.lat);
   $('#zone-lng').value = String(z.lng);
@@ -129,6 +141,45 @@ async function useHere() {
   }, $('#zone-form'));
 }
 
+// "Who is this zone for?": the two choices, the tick list and the search. kind 'hr' = any active person; 'team' = the team of owner.
+function setWho(kind, owner, choice, ids) {
+  who = { kind, owner };
+  const people = eligible(state.profiles, who);
+  chosen.clear();
+  for (const id of ids) if (people.some((p) => p.id === id)) chosen.add(id); // a person no longer on the list cannot be kept
+  $('#zone-for-all').checked = choice === 'all';
+  $('#zone-for-people').checked = choice === 'people';
+  $('#zone-for-all-t').textContent = kind === 'hr' ? 'Everyone' : owner === state.me.id ? 'My whole team' : 'Whole team';
+  $('#zone-people-q').value = '';
+  drawWho();
+}
+
+function drawWho() {
+  $('#zone-people').hidden = !$('#zone-for-people').checked;
+  drawPeople();
+}
+
+function drawPeople() {
+  const people = eligible(state.profiles, who);
+  const shown = people.filter((p) => matches(p, $('#zone-people-q').value));
+  $('#zone-people-list').replaceChildren(
+    ...shown.map((p) => {
+      const box = el('input', { type: 'checkbox', value: p.id, checked: chosen.has(p.id) });
+      box.addEventListener('change', () => {
+        if (box.checked) chosen.add(p.id);
+        else chosen.delete(p.id);
+        drawCount(people.length, shown.length);
+      });
+      return el('label', { class: 'check' }, box, el('span', {}, p.full_name, el('span', { class: 'muted' }, ` ${[p.emp_code, p.department].filter(Boolean).join(', ')}`)));
+    }),
+  );
+  drawCount(people.length, shown.length);
+}
+
+const drawCount = (all, shown) => {
+  $('#zone-people-count').textContent = `${chosen.size} chosen. ${all === 0 ? (who.kind === 'hr' ? 'No one to choose from.' : 'No one is on this team yet.') : shown === 0 ? 'No one matches.' : `${shown} shown.`}`;
+};
+
 const payload = (z) => ({ id: z.id, name: z.name, lat: z.lat, lng: z.lng, radius_m: z.radius_m, active: z.active });
 
 async function submit(ev) {
@@ -136,10 +187,16 @@ async function submit(ev) {
   const f = { name: $('#zone-name').value, lat: $('#zone-lat').value, lng: $('#zone-lng').value, radius: $('#zone-radius').value };
   const problem = zoneProblem(f);
   if (problem) return fail(problem);
+  if ($('#zone-for-people').checked && !chosen.size) {
+    fail('Choose at least one person, or pick the whole group.');
+    return $('#zone-people-q').focus();
+  }
   await run(async () => {
     // upsert_zone takes ONE argument named p (a jsonb object), so the payload is wrapped
     const p = { name: f.name.trim(), lat: Number(f.lat), lng: Number(f.lng), radius_m: Number(f.radius), active: $('#zone-active').checked };
     if (editing) p.id = editing;
+    p.scope = $('#zone-for-people').checked ? 'people' : who.kind === 'hr' ? 'everyone' : 'team';
+    if (p.scope === 'people') p.people = [...chosen];
     await rpc('upsert_zone', { p });
     zones = await rpc('get_zones');
     reset();
@@ -254,7 +311,6 @@ function backToStepOne() {
 
 function render() {
   drawMap();
-  const role = state.me.role;
   $('#zone-table tbody').replaceChildren(
     ...(zones.length ? [] : [emptyRow(6, 'No zones yet. Add the first one above.')]),
     ...zones.map((z) =>
@@ -263,7 +319,7 @@ function render() {
         { 'data-zone': z.id, class: z.active ? '' : 'off' },
         el('th', { scope: 'row' }, z.name),
         el('td', { class: 'num' }, `${z.radius_m} m`),
-        el('td', {}, scopeLabel(z.scope, role)),
+        el('td', {}, whoText(z, state.byId)),
         el('td', {}, el('span', { class: 'pill', 'data-on': z.active ? '1' : '0' }, z.active ? 'Active' : 'Inactive')),
         el('td', {}, z.created_by_name ?? ''),
         el(

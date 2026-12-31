@@ -545,6 +545,16 @@
       <p><button id="zone-paste-go" type="button" class="btn">Fill latitude and longitude</button></p>
       <p><button id="zone-here" type="button" class="btn">Use my current location</button></p>
       <p id="zone-acc" class="note" role="status"></p>
+      <fieldset id="zone-who" class="who">
+        <legend>Who is this zone for?</legend>
+        <label class="check"><input id="zone-for-all" type="radio" name="zone-for" value="all" checked> <span id="zone-for-all-t">Everyone</span></label>
+        <label class="check"><input id="zone-for-people" type="radio" name="zone-for" value="people"> <span>Chosen people</span></label>
+        <div id="zone-people" hidden>
+          <label class="field"><span>Search people (name, code or department)</span><input id="zone-people-q" type="search" autocomplete="off" aria-describedby="zone-people-count"></label>
+          <p id="zone-people-count" class="note" role="status"></p>
+          <div id="zone-people-list" class="who-list" role="group" aria-label="People this zone is for"></div>
+        </div>
+      </fieldset>
       <label class="check"><input id="zone-active" type="checkbox" checked> Active (people can check in here)</label>
       <div class="actions">
         <button id="zone-clear" type="button" class="btn">Clear</button>

@@ -134,6 +134,9 @@ tr.total th, tr.total td { font-weight: 700; background: var(--head); }
 .map { position: relative; z-index: 0; height: 18rem; margin-bottom: var(--sp-3); border: 1px solid var(--edge); border-radius: var(--r-l); overflow: hidden; }
 .map.tall { height: 22rem; }
 .map .leaflet-me-pane { z-index: 660; } /* above the tooltip pane (650); two classes so it beats .leaflet-pane from leaflet.css, which loads later */
+.who { border: 1px solid var(--line); border-radius: var(--r-m, 8px); margin: 0 0 var(--sp-3); padding: var(--sp-2) var(--sp-3); }
+.who legend { padding-inline: var(--sp-1); font-weight: 600; }
+.who-list { max-height: 14rem; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-s, 6px); padding: var(--sp-1) var(--sp-2); }
 .me-dot { stroke: #fff; stroke-width: 3px; fill: var(--ink-accent); fill-opacity: 1; }
 #zm-card > * + * { margin-top: var(--sp-2); }
 #zm-card .map { margin-bottom: 0; }

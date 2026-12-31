@@ -1,7 +1,7 @@
 // Zones and location pings: the pure rules (js/geo.js, js/hours.js). No browser, no network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PING_MS, MAX_ACCURACY_M, shouldPing, accuracyOk, zoneProblem, scopeLabel, whereError } from '../js/geo.js';
+import { PING_MS, MAX_ACCURACY_M, shouldPing, accuracyOk, zoneProblem, whereError } from '../js/geo.js';
 import { overtimeMinutes, netMinutes } from '../js/hours.js';
 
 const T = (hm) => `2026-12-16T${hm}:00Z`;
@@ -52,12 +52,7 @@ test('Z-06 zone form checks: name, latitude, longitude, radius 100 to 2000', () 
   assert.match(zoneProblem({ ...ok, radius: '150.5' }), /radius/i);
 });
 
-test('Z-07 "Applies to" wording', () => {
-  assert.equal(scopeLabel('everyone', 'hr'), 'Everyone');
-  assert.equal(scopeLabel('everyone', 'supervisor'), 'Everyone');
-  assert.equal(scopeLabel('team', 'supervisor'), 'Your team');
-  assert.equal(scopeLabel('team', 'hr'), 'One team');
-});
+// Z-07 (scopeLabel) moved to tests/zone-people.test.js ZP-04 when the list began saying who each zone is for (Spec R1).
 
 test('Z-09 location error wording tells the person what to do', () => {
   assert.match(whereError('denied'), /allow/i);

@@ -22,8 +22,6 @@ export function zoneProblem({ name, lat, lng, radius }) {
   return '';
 }
 
-export const scopeLabel = (scope, role) => (scope === 'everyone' ? 'Everyone' : role === 'supervisor' ? 'Your team' : 'One team');
-
 export const whereError = (kind) =>
   ({
     denied: 'Location is blocked. Allow location for this site in your browser settings, and turn on precise location.',
