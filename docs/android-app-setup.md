@@ -8,16 +8,16 @@ The signing key proves that a new app update comes from us. Make it once, and ne
 
 1. Install Java 17 or newer on your computer (it includes the `keytool` program).
 2. Open PowerShell in a folder you choose, for example `C:\ippe-keys`.
-3. Run this command. It asks you to choose a password twice. Write that password down.
+3. Run this command. It asks you to choose one password, twice. Write that password down.
 
 ```powershell
-keytool -genkeypair -v -keystore ippe-release.jks -alias ippe-attendance -keyalg RSA -keysize 2048 -validity 10000
+keytool -genkeypair -v -keystore ippe-release.jks -storetype PKCS12 -alias ippe-attendance -keyalg RSA -keysize 2048 -validity 10000
 ```
 
 4. Answer the questions (name and organisation can be "IPPE"). Keep the answers.
-5. You now have one file, `ippe-release.jks`, and you chose two passwords: the store password and the key password.
+5. You now have one file, `ippe-release.jks`, and one password. That single password is used for both the store and the key (see step 2).
 
-**Keep a copy of the file and both passwords in two safe places**, for example your password manager and an encrypted USB drive. Do not put them in the project folder, in email or in chat.
+**Keep a copy of the file and the password in two safe places**, for example your password manager and an encrypted USB drive. Do not put them in the project folder, in email or in chat. Never send the key file or its password to anyone, Claude included. Nobody will ask for them.
 
 **If the key is lost,** no phone can take the next update. Every staff phone must uninstall the app and install it again. Keep the copy safe.
 
@@ -32,9 +32,9 @@ The secrets are stored in GitHub. They are never written in the project files.
 | Name | Value |
 |---|---|
 | `ANDROID_KEYSTORE_BASE64` | The key file, turned into text (see below) |
-| `ANDROID_KEYSTORE_PASSWORD` | The store password you chose in step 1 |
+| `ANDROID_KEYSTORE_PASSWORD` | The one password you chose in step 1 |
 | `ANDROID_KEY_ALIAS` | `ippe-attendance` |
-| `ANDROID_KEY_PASSWORD` | The key password you chose in step 1 |
+| `ANDROID_KEY_PASSWORD` | The same password as `ANDROID_KEYSTORE_PASSWORD` (keytool uses one password) |
 
 To get the text for `ANDROID_KEYSTORE_BASE64`, run this in PowerShell in the folder that holds the key file. Copy the output as one line:
 
