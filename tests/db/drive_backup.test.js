@@ -232,8 +232,9 @@ describe('restore from the Drive backup (scripts/backup/restore.mjs)', { skip: S
                     values ('00000000-0000-4000-8000-000000000001', 'abe.first@example.com', 'Abe First', 'E9', 'ffffffff-ffff-4fff-8fff-ffffffffffff')`);
     const [office] = await w.db.sql(`insert into public.zones (name, lat, lng, radius_m, scope, created_by)
                     values ('Head office', 12.9716, 77.5946, 150, 'everyone', $1) returning id`, [w.hr.id]);
-    await w.db.sql(`insert into public.zones (name, lat, lng, radius_m, scope, active, created_by)
-                    values ('Site B, gate 2', -33.8688, 151.2093, 400, 'team', false, $1)`, [w.sup.id]);
+    const [site] = await w.db.sql(`insert into public.zones (name, lat, lng, radius_m, kind, scope, active, created_by)
+                    values ('Site B, gate 2', -33.8688, 151.2093, 400, 'team', 'people', false, $1) returning id`, [w.sup.id]);
+    await w.db.sql(`insert into public.zone_people (zone_id, person_id) values ($1, $2)`, [site.id, w.e1.id]);  // spec R1
     await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, lunch_start, lunch_end, check_out, in_zone_id, last_inside_at, in_lat, in_lng, in_accuracy_m)
                     values ($1, '2026-11-02', '2026-11-02 03:31:00+00', '2026-11-02 07:30:00+00', '2026-11-02 08:01:00+00', '2026-11-02 12:45:10.123456+00', $3, '2026-11-02 12:40:00+00', 12.97160123456789, 77.5946, 18.5),
                            ($2, '2026-11-03', '2026-11-03 04:02:00+00', null, null, null, null, null, null, null, null)`, [w.e1.id, w.e2.id, office.id]);  // spec N9: a position goes through
@@ -247,8 +248,8 @@ back by 1:30', 'approved', $3, '2026-11-02 10:15:00+00', '2026-11-02 09:00:00+00
                            ($2, '2026-11-05', '2026-11-05', 'HL', 'Doctor, ₹ é', 'cancelled', $2, '2026-11-04 05:00:00+00')`, [w.e1.id, w.e2.id]);
     await w.db.sql(`insert into public.overtime_requests (employee_id, att_date, from_min, to_min, note, status, decided_by, decided_at)
                     values ($1, '2026-11-03', 1110, 1290, 'Slab "pour", ₹ 0', 'approved', $2, '2026-11-04 05:00:00+00')`, [w.e1.id, w.sup.id]);
-    await w.db.sql(`insert into public.od_requests (employee_id, att_date, place, reason, status, requested_by)
-                    values ($1, '2026-11-06', 'Site B, "Hosur"', 'Client''s visit', 'pending', $2)`, [w.e2.id, w.sup.id]);
+    await w.db.sql(`insert into public.od_requests (employee_id, att_date, place, reason, status, requested_by, from_min, to_min)
+                    values ($1, '2026-11-06', 'Site B, "Hosur"', 'Client''s visit', 'pending', $2, 600, 930)`, [w.e2.id, w.sup.id]);  // spec R2 window
     await w.db.sql(`insert into public.leave_adjustments (employee_id, leave_year, code, days, reason, created_by)
                     values ($1, 2026, 'CL', -0.5, 'Joined on the 4th, "half" ₹', $2)`, [w.e1.id, w.hr.id]);
     await w.db.sql(`insert into public.permission_requests (employee_id, att_date, from_min, to_min, reason, status, decided_by, decided_at)
