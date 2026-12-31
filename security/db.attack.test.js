@@ -1619,9 +1619,18 @@ describe('QZ: my_zones', { skip: SKIP }, () => {
     await w.db.addZone({ by: w.hr, name: 'Head office', ...HQ });
     const r = await w.db.rpc(w.e1, 'my_zones');
     const keys = (v, out = new Set()) => (v && typeof v === 'object' ? (Object.entries(v).forEach(([k, x]) => (Array.isArray(v) || out.add(k), keys(x, out))), out) : out);
-    assert.deepEqual([...keys(r)].sort(), ['lat', 'lng', 'name', 'on_od_today', 'radius_m', 'zones']);
+    assert.deepEqual([...keys(r)].sort(), ['lat', 'lng', 'name', 'od', 'radius_m', 'zones']);
+    assert.equal(r.od, null);
     assert.deepEqual(r.zones.map((z) => z.name).sort(), ['Head office', 'Team yard']);
-    const text = JSON.stringify(r);
+    // Spec R2: with an approved OD today, od is only its window: no id, place, reason or decider.
+    await w.db.sql(`insert into public.od_requests (employee_id, att_date, place, reason, status, requested_by, decided_by, decided_at, from_min, to_min)
+      values ($1, private.today(), 'Secret site', 'Secret reason', 'approved', $1, $2, now(), 660, 900)`, [w.e1.id, w.hr.id]);
+    const withOd = await w.db.rpc(w.e1, 'my_zones');
+    assert.deepEqual([...keys(withOd)].sort(), ['from', 'lat', 'lng', 'name', 'od', 'radius_m', 'to', 'zones']);
+    assert.deepEqual(withOd.od, { from: '11:00', to: '15:00' });
+    assert.ok(!/Secret/.test(JSON.stringify(withOd)), "the OD's place or reason leaked");
+    assert.equal((await w.db.rpc(w.e2, 'my_zones')).od, null, "another person's OD");
+    const text = JSON.stringify(r) + JSON.stringify(withOd);
     const people = await w.db.sql('select id::text, coalesce(user_id::text, \'\') as uid, email, full_name from public.profiles');
     for (const p of people) for (const v of [p.id, p.uid, p.email, p.full_name].filter(Boolean)) assert.ok(!text.includes(v), `a person's ${v} leaked`);
   });
@@ -1779,5 +1788,106 @@ describe('RZ: zones for chosen people (Spec R1)', { skip: SKIP }, () => {
     await zone(w, w.sup, { id: z.id, people: [w.e2.id, w.e1.id] });  // the same list in another order
     await zone(w, w.sup, { id: z.id, scope: 'people' });
     assert.equal((await rows()).length, n0 + 1, 'a no-op writes no audit row');
+  });
+});
+
+// ---------- RO: Spec R2, OD with a time window (THREAT_MODEL T-178..T-180) ----------
+describe('RO: OD with a time window (Spec R2)', { skip: SKIP }, () => {
+  const D = '2026-12-16';  // a Wednesday; every call runs on a pinned India clock
+  const T = (hm, day = D) => new Date(`${day}T${hm.length === 5 ? hm + ':00' : hm}+05:30`).toISOString();
+  const call = (w, who, name, args, hm = '09:00', day = D) => w.db.withClock(T(hm, day), () => w.db.rpc(who, name, args));
+  const ask = (w, who, p, hm = '09:00') => call(w, who, 'request_od', { p: { att_date: D, place: 'Site B', reason: 'Pour', from: '11:00', to: '15:00', ...p } }, hm);
+  const od = (w, who, { status = 'approved', from = 660, to = 900, day = D } = {}) => w.db.sql(`insert into public.od_requests
+      (employee_id, att_date, place, reason, status, requested_by, decided_by, decided_at, from_min, to_min)
+    values ($1, $2, 'Site B', 'Pour', $3, $1, $4, case when $4::uuid is null then null else now() end, $5, $6)`,
+    [who.id, day, status, status === 'pending' ? null : who.id === w.hr.id ? w.hr2.id : w.hr.id, from, to]);
+  const SITE = north(HQ, 5000);
+  const pos = (p) => ({ p_lat: p.lat, p_lng: p.lng, p_accuracy: 20 });
+  const ods = (w) => w.db.sql('select employee_id, att_date::text, from_min, to_min, status from public.od_requests order by id');
+  const iso = (x) => (x == null ? null : new Date(x).toISOString());
+  const checkOut = async (w, who) => iso((await w.db.sql('select check_out from public.checkins where employee_id = $1', [who.id]))[0]?.check_out);
+
+  test('RO-01 request_od: hostile times, types and sizes are invalid_input; nobody asks for another team or a stranger; nothing is written', async (t) => {
+    const w = await world(t);
+    const big = '1'.repeat(10000);
+    for (const bad of [{ from: '11:00\n' }, { from: ' 11:00' }, { to: '15:00 ' }, { from: '11:00;' }, { from: "11:00' or '1'='1" },
+      { from: '１１:00' }, { from: '-1:00' }, { from: '11:-1' }, { from: '23:59', to: '00:00' }, { to: '18:30:01' }, { to: '18:31' },
+      { to: '23:59' }, { from: big }, { to: big }, { from: { h: 11 } }, { to: ['15:00'] }, { from: true }, { from: '' }]) {
+      await rejectsWith(ask(w, w.e1, bad), 'invalid_input');
+    }
+    await rejectsWith(ask(w, w.e1, { employee_id: w.e2.id }), 'forbidden');    // an employee for a colleague
+    await rejectsWith(ask(w, w.sup, { employee_id: w.e4.id }), 'forbidden');   // a supervisor for another team
+    await rejectsWith(ask(w, w.sup2, { employee_id: w.e1.id }), 'forbidden');
+    await denied(call(w, 'anon', 'request_od', { p: { att_date: D, place: 'x', reason: 'y', from: '11:00', to: '15:00' } }));
+    assert.deepEqual(await ods(w), []);
+    assert.equal((await ask(w, w.e1, { to: '18:30' })).to, '18:30', 'the last allowed end');
+  });
+
+  test('RO-02 decide_od is HR only and never their own; an approved window is frozen; the table is reached only through the RPCs', async (t) => {
+    const w = await world(t);
+    const mine = await ask(w, w.e1, {});
+    const hrs = await ask(w, w.hr, {});
+    const hr2s = await ask(w, w.hr2, {});
+    for (const who of [w.sup, w.sup2, w.e1, w.e2, w.free]) await rejectsWith(call(w, who, 'decide_od', { p_id: mine.id, p_approve: true }), 'forbidden');
+    await rejectsWith(call(w, w.hr, 'decide_od', { p_id: hrs.id, p_approve: true }), 'forbidden');
+    await rejectsWith(call(w, w.hr2, 'decide_od', { p_id: hr2s.id, p_approve: false }), 'forbidden');
+    await denied(call(w, 'anon', 'decide_od', { p_id: mine.id, p_approve: true }));
+    assert.deepEqual((await ods(w)).map((r) => r.status), ['pending', 'pending', 'pending']);
+    assert.equal((await call(w, w.hr2, 'decide_od', { p_id: hrs.id, p_approve: true })).status, 'approved', "HR decides another HR's");
+    assert.equal((await call(w, w.hr, 'decide_od', { p_id: mine.id, p_approve: true })).status, 'approved');
+    const frozen = await ods(w);
+    await rejectsWith(ask(w, w.e1, { from: '08:00', to: '18:30' }), 'overlap');  // no second, wider window for the day
+    await rejectsWith(call(w, w.hr2, 'decide_od', { p_id: mine.id, p_approve: false }), 'already_decided');
+    for (const who of ['anon', w.e1, w.sup, w.hr]) {
+      for (const q of ['select * from public.od_requests', `update public.od_requests set to_min = 1110 where id = ${mine.id}`,
+        `insert into public.od_requests (employee_id, att_date, place, reason, requested_by, from_min, to_min) values ('${w.e1.id}', '${D}', 'x', 'y', '${w.e1.id}', 0, 1110)`,
+        ['delete', `from public.od_requests where id = ${mine.id}`].join(' ')]) await denied(w.db.query(who, q));
+    }
+    assert.deepEqual(await ods(w), frozen);
+  });
+
+  test("RO-03 only one's own approved OD, today, inside its window, lifts the zone rule; after it the day ends at the OD end at the earliest and 18:30 at the latest", async (t) => {
+    const w = await world(t);
+    await w.db.addZone({ by: w.hr, name: 'Head office', ...HQ });
+    await od(w, w.e1);                                  // approved 11:00-15:00 today
+    await od(w, w.e2, { status: 'pending' });
+    await od(w, w.e4, { status: 'rejected' });
+    await od(w, w.free, { day: '2026-12-17' });         // tomorrow's
+    for (const who of [w.e2, w.e4, w.free, w.sup]) await rejectsWith(call(w, who, 'check_in', pos(SITE), '12:00'), 'out_of_zone');
+    await rejectsWith(call(w, w.e1, 'check_in', pos(SITE), '10:59'), 'out_of_zone');
+    await rejectsWith(call(w, w.e1, 'check_in', pos(SITE), '15:01'), 'out_of_zone');
+    await call(w, w.e1, 'check_in', pos(SITE), '12:00');
+    for (const hm of ['12:30', '13:00', '14:00', '15:00:30']) await call(w, w.e1, 'ping_location', pos(SITE), hm);  // inside the window: never judged
+    assert.equal(await checkOut(w, w.e1), null);
+    await call(w, w.e1, 'ping_location', pos(SITE), '15:05');
+    assert.equal(await checkOut(w, w.e1), null, 'one outside reading after the window is not enough');
+    await call(w, w.e1, 'ping_location', pos(SITE), '15:30');
+    assert.equal(await checkOut(w, w.e1), T('15:00'), 'stamped at the OD end, not at the readings');
+    // An outside reading from before the window never counts after it: the first reading after the OD end starts afresh.
+    await od(w, w.sup);
+    await call(w, w.sup, 'check_in', pos(HQ), '10:00');
+    await call(w, w.sup, 'ping_location', pos(SITE), '10:59');
+    await call(w, w.sup, 'ping_location', pos(SITE), '15:05');
+    assert.equal(await checkOut(w, w.sup), null, 'checked out on the first reading after the window, counting one from 10:59');
+    // The evening jobs never stamp before the last ON, nor after 18:30.
+    await od(w, w.hr2, { from: 600, to: 1110 });
+    await od(w, w.hr, { from: 600, to: 720 });
+    await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, on_at) values ($1, $3, $4, $4), ($2, $3, $5, $5)`,
+      [w.hr2.id, w.hr.id, D, T('10:30'), T('16:00')]);
+    await w.db.withClock(T('18:30:05'), () => w.db.sql('select private.auto_checkout()'));
+    assert.equal(await checkOut(w, w.hr2), T('18:30'), 'a window to 18:30 closes at 18:30');
+    assert.equal(await checkOut(w, w.hr), T('16:00'), 'ON again after the window: never before that ON');
+  });
+
+  test('RO-04 the evening jobs cut a day at the OD end only for people ping_location would check out (not WFH, with zones)', async (t) => {
+    t.todo('S-22 finding 1: close_at cuts WFH people and people with no zones at the OD end; waiting for the master');
+    const w = await world(t);
+    await w.db.addZone({ by: w.sup2, name: 'Sia yard', scope: 'team', ...HQ });  // e4's only zone; wfh and e1 have none
+    for (const who of [w.wfh, w.e1]) await od(w, who);
+    await w.db.sql(`insert into public.checkins (employee_id, att_date, check_in, on_at) values ($1, $3, $4, $4), ($2, $3, $4, $4)`,
+      [w.wfh.id, w.e1.id, D, T('11:30')]);
+    await w.db.withClock(T('18:30:05'), () => w.db.sql('select private.auto_checkout()'));
+    assert.equal(await checkOut(w, w.wfh), T('18:30'), 'WFH: ping_location never judges them, so nothing can show they stopped');
+    assert.equal(await checkOut(w, w.e1), T('18:30'), 'no zone applies to them: check-in counts anywhere');
   });
 });

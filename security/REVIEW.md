@@ -1465,3 +1465,36 @@ I wrote the RZ block in `security/db.attack.test.js` from THREAT_MODEL T-173 to 
 - No profile or zone is ever hard-deleted, so `zone_people`'s two foreign keys can't block anything.
 - `export_all` is HR only (`require_hr`).
 - The backfill (`where kind is null`) passes pg-safeupdate.
+
+## S-22 Spec R2: OD with a time window, 59ffdd4 (2026-12-31): one Medium finding for the master, otherwise clear
+
+I reviewed 59ffdd4's schema diff in full:
+- `od_requests.from_min` and `to_min`, and `od_requests_window`;
+- `request_od`, `decide_od`, `od_json`;
+- `private.in_od`, `od_end`, `close_at` (which replace `on_od`);
+- `check_in`, `ping_location`, `auto_checkout`, `night_close`, `my_zones`.
+
+`check_team_decider` did only one thing for HR, refuse their own request, and decide_od keeps that rule, so dropping the call loses nothing. The three new private functions can't be called by anyone signed in (Z-03's list of callable functions is unchanged).
+
+QZ-02 is updated for `od` in place of `on_od_today`. With an approved OD, `od` is exactly `{from, to}`: no id, place, reason or decider, and never another person's.
+
+I wrote the RO block in `security/db.attack.test.js` from THREAT_MODEL T-178 to T-180. It adds to backend's `tests/db/od_window.test.js` rather than repeating it:
+
+| Test | Threat | What it checks |
+|---|---|---|
+| RO-01 | T-178 | `request_od` refuses each of these as `invalid_input`: 18 hostile `from`/`to` values (a trailing newline, spaces, `;`, a quote injection, fullwidth digits, negatives, 23:59 to 00:00, 18:30:01, 18:31, 23:59, 10 kB strings, objects, arrays, booleans, empty). Nobody may ask for a colleague or another team. anon is denied. Nothing is written. 18:30 is accepted. |
+| RO-02 | T-179 | `decide_od` refuses supervisors, employees, and HR deciding their own; HR deciding another HR's works. An approved window can't be widened (`overlap`) or decided again. No role reads or writes `od_requests` directly. |
+| RO-03 | T-180 | Only one's own approved OD, today, inside its window, lifts the zone rule (not a pending, rejected or tomorrow's one, and not at 10:59 or 15:01). Pings inside the window are never judged. After it, two outside readings stamp the OD end. A reading from before the window doesn't count. The 18:30 job never stamps before the last ON, nor after 18:30. |
+| RO-04 | T-180 | Marked to-do: finding 1 below. |
+
+**Fault probe.** I planted 12 schema faults, one at a time, and RO and QZ caught 11. The one left, removing request_od's 18:30 cap, is still refused by the table's `od_requests_window` check, which request_od's handler turns into `invalid_input`.
+
+**Finding 1 (Medium; for the master).** `private.close_at` cuts the day at the OD end for everyone. That includes the two groups ping_location exempts:
+- **WFH people.** Their pings are never judged, so `last_inside_at` never moves. Example: a WFH person on OD from 11:00 to 15:00 who works from home until 18:30 is closed at 15:00, so their hours are understated.
+- **People with no zones.** They may check in anywhere, so they are never "seen inside" either. Backend's own test expects this person (e1, no zone) to be closed at 15:00.
+
+This is wrong attendance, not a breach, but T-180 asks that the evening jobs never close a day wrongly. **Fix (backend):** `close_at` should apply the OD-end cut only when ping_location would have judged the person, that is, not `wfh_eligible` and with zones (`exists (select 1 from private.zones_for(...))`). RO-04 holds this and is marked to-do until the master decides; if the master keeps today's rule, I'll delete RO-04.
+
+**Notes (Info):**
+1. `in_od` counts minutes and includes both ends, while `od_end` is the exact end time. So during the end minute (15:00:00 to 15:00:59) a ping is still not judged. That's one minute of grace and harmless.
+2. HR may approve an OD for any day, as before. Only a supervisor had a date limit (`sup_days`), and supervisors no longer decide.
