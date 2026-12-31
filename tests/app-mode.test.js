@@ -2,7 +2,7 @@
 // phone's browser and back, which screens HR sees, and the new-version note. The native shell is faked: window.Capacitor with plugins.
 import { test, mock, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { inApp, startTracking, stopTracking, APP_RETURN, returnCode, signInApp, finishSignIn, appSections, newerVersion, apkLink, PING_MS } from '../js/app-mode.js';
+import { inApp, startTracking, stopTracking, APP_RETURN, returnCode, signInApp, finishSignIn, appSections, PING_MS } from '../js/app-mode.js';
 
 const flush = () => new Promise((r) => setImmediate(r));
 let plugins, calls, readings, push;
@@ -18,8 +18,7 @@ beforeEach(() => {
       removeWatcher: async (a) => calls.push(['removeWatcher', a]),
     },
     Browser: { open: async (a) => calls.push(['open', a]), close: async () => calls.push(['close']) },
-    App: { getInfo: async () => ({ version: '1.0.3' }) },
-  };
+      };
   globalThis.Capacitor = { isNativePlatform: () => true, registerPlugin: (n) => plugins[n] };
 });
 afterEach(async () => {
@@ -101,12 +100,12 @@ test('AP-05 a watcher that cannot start (permission refused, plugin missing) lea
 });
 
 test('AP-06 only the exact return address, with a code in the right shape, finishes a sign-in', () => {
-  assert.equal(APP_RETURN, 'com.ippe.attendance://auth');
+  assert.equal(APP_RETURN, 'com.ippe.attendance://login-callback');
   assert.equal(returnCode(`${APP_RETURN}?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10`), '0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10');
   for (const bad of [
-    'com.evil.app://auth?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10',
-    'com.ippe.attendance://authx?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10',
-    'com.ippe.attendance://auth/../x?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10',
+    'com.evil.app://login-callback?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10',
+    'com.ippe.attendance://login-callbackx?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10',
+    'com.ippe.attendance://login-callback/../x?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10',
     'https://ippe-attendance.pages.dev/?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10',
     `${APP_RETURN}`,
     `${APP_RETURN}?code=`,
@@ -136,7 +135,7 @@ test('AP-08 coming back: the code is exchanged, the browser sheet closes; anythi
   assert.equal(await finishSignIn(sb, `${APP_RETURN}?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10`), true);
   assert.deepEqual(ex, ['0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10']);
   assert.deepEqual(calls.at(-1), ['close']);
-  assert.equal(await finishSignIn(sb, 'com.evil://auth?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10'), false);
+  assert.equal(await finishSignIn(sb, 'com.evil://login-callback?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10'), false);
   assert.equal(ex.length, 1, 'a foreign address exchanges nothing');
   assert.equal(await finishSignIn({ auth: { exchangeCodeForSession: async () => ({ error: new Error('x') }) } }, `${APP_RETURN}?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10`), false, 'a refused code is a failed sign-in');
 });
@@ -150,26 +149,3 @@ test('AP-09 in the app HR sees only their own screens, not the HR panel; everyon
   assert.deepEqual(appSections('employee', ALL, true), ALL);
 });
 
-test('AP-10 a newer version is a bigger number part by part; garbage is never newer', () => {
-  assert.equal(newerVersion('1.0.4', '1.0.3'), true);
-  assert.equal(newerVersion('1.0.10', '1.0.9'), true, 'numbers, not text');
-  assert.equal(newerVersion('1.1.0', '1.0.99'), true);
-  assert.equal(newerVersion('2.0.0', '1.9.9'), true);
-  assert.equal(newerVersion('1.0.3', '1.0.3'), false);
-  assert.equal(newerVersion('1.0.2', '1.0.3'), false);
-  for (const bad of ['', 'x', '1.0', '1.0.3.4', null, undefined, '1.0.3-beta']) {
-    assert.equal(newerVersion(bad, '1.0.3'), false, String(bad));
-    assert.equal(newerVersion('1.0.4', bad), false, String(bad));
-  }
-});
-
-test('AP-11 the download link is made only from a file name in the expected shape, on this site', () => {
-  assert.equal(apkLink({ version: '1.0.4', apk: 'ippe-attendance-1.0.4.apk' }), 'app/ippe-attendance-1.0.4.apk');
-  for (const bad of [
-    { version: '1.0.4', apk: '../evil.apk' },
-    { version: '1.0.4', apk: 'https://evil.example/x.apk' },
-    { version: '1.0.4', apk: 'ippe-attendance-1.0.5.apk' },
-    { version: '1.0.4', apk: 'ippe-attendance-1.0.4.apk?x=1' },
-    { version: '1.0.4' }, { apk: 'ippe-attendance-1.0.4.apk' }, null, 'x',
-  ]) assert.equal(apkLink(bad), null, JSON.stringify(bad));
-});

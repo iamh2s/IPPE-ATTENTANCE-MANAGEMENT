@@ -60,7 +60,7 @@ export async function stopTracking() {
 
 // ---- Google sign-in through the phone's browser and back (S2) ----
 // Google refuses sign-in inside a web view. The PKCE verifier stays in this page's storage, so only this app can finish the sign-in.
-export const APP_RETURN = 'com.ippe.attendance://auth';
+export const APP_RETURN = 'com.ippe.attendance://login-callback';
 
 /** The code in a return address, or null. Only the exact address counts, and only a code in the shape Supabase makes. */
 export function returnCode(url) {
@@ -98,18 +98,6 @@ export const listenForReturn = (onReturn) => plugin('App').addListener('appUrlOp
 const HR_IN_APP = ['dashboard', 'my', 'history', 'holidays', 'policies', 'app'];
 export const appSections = (role, ids, app) => (app && role === 'hr' ? ids.filter((id) => HR_IN_APP.includes(id)) : ids);
 
-// ---- new versions (S1) ----
-const parts = (v) => (/^\d+\.\d+\.\d+$/.test(v ?? '') ? v.split('.').map(Number) : null);
-export function newerVersion(latest, current) {
-  const a = parts(latest), b = parts(current);
-  if (!a || !b) return false;
-  return (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0;
-}
-
-/** The site-relative link for the file version.json names, or null: the name must be exactly ippe-attendance-<version>.apk. */
-export const apkLink = (v) => (parts(v?.version) && v.apk === `ippe-attendance-${v.version}.apk` ? `app/${v.apk}` : null);
-
-export const appVersion = async () => (await plugin('App').getInfo()).version;
 
 /** The phone's battery screen for this app (the NativeSettings plugin of the shell). */
 export const openBatterySettings = () => plugin('NativeSettings').openAndroid({ option: 'battery_optimization' });

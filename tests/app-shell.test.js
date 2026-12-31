@@ -166,7 +166,7 @@ test('AS-S3 in the app Sign in opens Google in the phone\'s browser (PKCE, no re
   click();
   await flush();
   assert.equal(seen[0].options.skipBrowserRedirect, true);
-  assert.equal(seen[0].options.redirectTo, 'com.ippe.attendance://auth');
+  assert.equal(seen[0].options.redirectTo, 'com.ippe.attendance://login-callback');
   assert.deepEqual(log.find(([c]) => c === 'open'), ['open', { url: 'https://accounts.google.com/o/oauth2/auth?x=1' }]);
 });
 
@@ -179,9 +179,9 @@ test('AS-S4 the app coming back with the sign-in code signs in and reloads; a fo
   location.reload = () => reloads++;
   await boot();
   const [, , onUrl] = log.find(([c]) => c === 'listen');
-  await onUrl({ url: 'com.evil://auth?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10' });
+  await onUrl({ url: 'com.evil://login-callback?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10' });
   assert.deepEqual([ex.length, reloads], [0, 0]);
-  await onUrl({ url: 'com.ippe.attendance://auth?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10' });
+  await onUrl({ url: 'com.ippe.attendance://login-callback?code=0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10' });
   assert.deepEqual([ex, reloads], [['0f3c9a2e-1b4d-4c8e-9a7f-2d6b5e4c3a10'], 1]);
 });
 
