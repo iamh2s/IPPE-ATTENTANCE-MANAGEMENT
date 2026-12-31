@@ -9,7 +9,7 @@ import postgres from 'postgres';
 // The tables the backup saves, and the key backup_page pages each by: private.backup_tables() in supabase/schema.sql (a test keeps them equal).
 // Children first (T-141): the tables are read one after another, so each is read before the tables it points to, and a row
 // added during the backup never points at a parent the backup missed. LOAD below inserts parents first.
-export const TABLES = [['attendance_audit', 'id'], ['attendance', 'id'], ['checkins', 'id'], ['correction_requests', 'id'], ['holidays', 'id'], ['work_rules', 'effective_from'], ['leave_requests', 'id'], ['overtime_requests', 'id'], ['od_requests', 'id'], ['leave_adjustments', 'id'], ['permission_requests', 'id'], ['policies', 'key'], ['holiday_work_requests', 'id'], ['zones', 'id'], ['status_codes', 'code'], ['profiles', 'id'], ['departments', 'id']];
+export const TABLES = [['attendance_audit', 'id'], ['attendance', 'id'], ['checkins', 'id'], ['correction_requests', 'id'], ['holidays', 'id'], ['work_rules', 'effective_from'], ['leave_requests', 'id'], ['overtime_requests', 'id'], ['od_requests', 'id'], ['leave_adjustments', 'id'], ['permission_requests', 'id'], ['policies', 'key'], ['holiday_work_requests', 'id'], ['zone_people', 'id'], ['zones', 'id'], ['status_codes', 'code'], ['profiles', 'id'], ['departments', 'id']];
 
 // Runs after the staging tables are loaded. Refuses a target with data unless restore.force is '1'.
 const LOAD = `do $$
@@ -24,6 +24,7 @@ begin
   delete from public.attendance_audit;
   delete from public.attendance;
   delete from public.checkins;
+  delete from public.zone_people;  -- before the zones and profiles it points at
   delete from public.zones;
   delete from public.correction_requests;
   delete from public.holidays;
@@ -43,6 +44,7 @@ begin
   update r_profiles set user_id = null;  -- Auth users are not in the backup: people re-link through link_profile
   insert into public.profiles select * from r_profiles;  -- one statement, so supervisor_id may point to a later row
   insert into public.zones overriding system value select * from r_zones;  -- before the check-ins that point at them
+  insert into public.zone_people overriding system value select * from r_zone_people;  -- after the zones and profiles it points at
   insert into public.checkins overriding system value select * from r_checkins;
   insert into public.correction_requests overriding system value select * from r_correction_requests;
   insert into public.holidays overriding system value select * from r_holidays;
@@ -60,6 +62,7 @@ begin
   perform setval(pg_get_serial_sequence('public.attendance_audit', 'id'), coalesce(max(id), 0) + 1, false) from public.attendance_audit;
   perform setval(pg_get_serial_sequence('public.checkins', 'id'), coalesce(max(id), 0) + 1, false) from public.checkins;
   perform setval(pg_get_serial_sequence('public.zones', 'id'), coalesce(max(id), 0) + 1, false) from public.zones;
+  perform setval(pg_get_serial_sequence('public.zone_people', 'id'), coalesce(max(id), 0) + 1, false) from public.zone_people;
   perform setval(pg_get_serial_sequence('public.correction_requests', 'id'), coalesce(max(id), 0) + 1, false) from public.correction_requests;
   perform setval(pg_get_serial_sequence('public.holidays', 'id'), coalesce(max(id), 0) + 1, false) from public.holidays;
   perform setval(pg_get_serial_sequence('public.leave_requests', 'id'), coalesce(max(id), 0) + 1, false) from public.leave_requests;
@@ -75,7 +78,7 @@ begin
     from r_manifest m
     full join (values ('profiles', (select count(*) from public.profiles)), ('status_codes', (select count(*) from public.status_codes)),
                       ('attendance', (select count(*) from public.attendance)), ('attendance_audit', (select count(*) from public.attendance_audit)),
-                      ('checkins', (select count(*) from public.checkins)), ('zones', (select count(*) from public.zones)),
+                      ('checkins', (select count(*) from public.checkins)), ('zones', (select count(*) from public.zones)), ('zone_people', (select count(*) from public.zone_people)),
                       ('correction_requests', (select count(*) from public.correction_requests)), ('holidays', (select count(*) from public.holidays)),
                       ('work_rules', (select count(*) from public.work_rules)),
                       ('leave_requests', (select count(*) from public.leave_requests)),
