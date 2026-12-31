@@ -1,12 +1,12 @@
 // Spec Q2: my_zones() shows anyone signed in the zones where their check-in counts (exactly private.zones_for, which
-// check_in uses), by name, with no id, creator or scope; and whether an approved OD today skips the zone check.
+// check_in uses), by name, with no id, creator or scope; and today's approved OD window (spec R2: od).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { world, rejectsWith, denied, SKIP, HQ, addDays } from './harness.js';
 
 const D = '2026-12-16';  // a Wednesday; every call below runs on a pinned clock
 const at = (w, fn, day = D, hms = '10:00:00') => w.db.withClock(new Date(`${day}T${hms}+05:30`).toISOString(), fn);
-const mine = (w, who, day) => at(w, () => w.db.rpc(who, 'my_zones'), day);
+const mine = (w, who, day, hms) => at(w, () => w.db.rpc(who, 'my_zones'), day, hms);
 const names = (r) => r.zones.map((z) => z.name);
 
 // Names sort apart from creation order. Old yard is switched off, Gone yard deleted (left active, so deleted_at alone
@@ -33,7 +33,7 @@ describe('Q2: my_zones', { skip: SKIP }, () => {
     };
     for (const [k, list] of Object.entries(expected)) {
       const r = await mine(w, w[k]);
-      assert.deepEqual(Object.keys(r).sort(), ['on_od_today', 'zones'], k);
+      assert.deepEqual(Object.keys(r).sort(), ['od', 'zones'], k);
       const want = await w.db.sql('select name, lat, lng, radius_m from private.zones_for($1) order by name', [w[k].id]);
       assert.deepEqual(r.zones, want, `${k}: exactly what check_in uses`);
       assert.deepEqual(names(r), list, k);
@@ -44,7 +44,7 @@ describe('Q2: my_zones', { skip: SKIP }, () => {
 
   test('no zone at all gives an empty list, not null', async (t) => {
     const w = await world(t);
-    assert.deepEqual(await mine(w, w.e1), { zones: [], on_od_today: false });
+    assert.deepEqual(await mine(w, w.e1), { zones: [], od: null });
   });
 
   test('a team zone stops showing once its supervisor is made inactive, and shows again once active', async (t) => {
@@ -57,27 +57,22 @@ describe('Q2: my_zones', { skip: SKIP }, () => {
     assert.deepEqual(names(await mine(w, w.e1)), ['Alpha site', 'Zeta office']);
   });
 
-  test('on_od_today is private.on_od for the India day: an approved OD today only', async (t) => {
+  test('od is the approved OD of the India day: {from, to}, both null for a request made before spec R; else null', async (t) => {
     const w = await world(t);
-    const od = (who, day, status) => w.db.sql(`insert into public.od_requests (employee_id, att_date, place, reason, status, requested_by, decided_by, decided_at)
-      values ($1, $2, 'Site B', 'Client visit', $3, $1, case when $3 = 'pending' then null else $4::uuid end, case when $3 = 'pending' then null else now() end)`,
-      [who.id, day, status, w.hr.id]);
+    const od = (who, day, status, from = null, to = null) => w.db.sql(`insert into public.od_requests
+      (employee_id, att_date, place, reason, status, requested_by, decided_by, decided_at, from_min, to_min)
+      values ($1, $2, 'Site B', 'Client visit', $3, $1, case when $3 = 'pending' then null else $4::uuid end,
+              case when $3 = 'pending' then null else now() end, $5, $6)`, [who.id, day, status, w.hr.id, from, to]);
     await od(w.e1, D, 'approved');
-    await od(w.e2, D, 'pending');
-    await od(w.wfh, D, 'rejected');
-    await od(w.e4, addDays(D, -1), 'approved');
-    await od(w.sup, addDays(D, 1), 'approved');
-    for (const k of ['e1', 'e2', 'wfh', 'e4', 'sup', 'hr']) {
-      const [{ v }] = await at(w, () => w.db.sql('select private.on_od($1, private.today()) as v', [w[k].id]));
-      assert.equal((await mine(w, w[k])).on_od_today, v, k);
-    }
-    assert.equal((await mine(w, w.e1)).on_od_today, true);
-    assert.equal((await mine(w, w.e2)).on_od_today, false, 'pending');
-    assert.equal((await mine(w, w.e4)).on_od_today, false, 'yesterday\'s');
-    assert.equal((await mine(w, w.sup)).on_od_today, false, 'tomorrow\'s');
-    assert.equal((await mine(w, w.sup, addDays(D, 1))).on_od_today, true, 'tomorrow it is today\'s');
-    assert.equal((await mine(w, w.e1, D, '23:59:59')).on_od_today, true, '23:59 India is still the 16th');
-    assert.equal((await mine(w, w.e1, addDays(D, 1), '00:00:00')).on_od_today, false, '00:00 India is the 17th (still the 16th in UTC)');
+    await od(w.e2, D, 'pending', 600, 700);
+    await od(w.wfh, D, 'rejected', 600, 700);
+    await od(w.e4, addDays(D, -1), 'approved', 600, 700);
+    await od(w.sup, addDays(D, 1), 'approved', 0, 1110);
+    assert.deepEqual((await mine(w, w.e1)).od, { from: null, to: null });
+    for (const k of ['e2', 'wfh', 'e4', 'sup', 'hr']) assert.equal((await mine(w, w[k])).od, null, k);
+    assert.deepEqual((await mine(w, w.sup, addDays(D, 1))).od, { from: '00:00', to: '18:30' }, 'tomorrow it is today\'s');
+    assert.deepEqual((await mine(w, w.e1, D, '23:59:59')).od, { from: null, to: null }, '23:59 India is still the 16th');
+    assert.equal((await mine(w, w.e1, addDays(D, 1), '00:00:00')).od, null, '00:00 India is the 17th (still the 16th in UTC)');
   });
 
   test('anon is refused; so are a Google user with no profile and an inactive person', async (t) => {

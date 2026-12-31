@@ -144,32 +144,32 @@ describe('what an overtime entry must be (spec M)', { skip: SKIP }, () => {
 });
 
 describe('OD requests', { skip: SKIP }, () => {
-  const ask = (w, who, p, iso) => rpc(w, who, 'request_od', { p: { att_date: '2026-12-17', place: 'Site B, Hosur', reason: 'Pour supervision', ...p } }, iso);
+  const ask = (w, who, p, iso) => rpc(w, who, 'request_od', { p: { att_date: '2026-12-17', from: '10:00', to: '16:00', place: 'Site B, Hosur', reason: 'Pour supervision', ...p } }, iso);
   const decide = (w, who, id, approve, iso) => rpc(w, who, 'decide_od', { p_id: id, p_approve: approve }, iso);
 
-  test('the employee, or their supervisor, asks; the team supervisor or HR approves; the empty or P day becomes OD', async (t) => {
+  test('the employee, or their supervisor, asks; only HR approves (spec R2); the empty or P day becomes OD', async (t) => {
     const w = await world(t);
     const own = await ask(w, w.e1, {});
     const forE2 = await ask(w, w.sup, { employee_id: w.e2.id, att_date: '2026-12-16' });
     assert.deepEqual([forE2.employee_id, forE2.requested_by_name, forE2.place, forE2.status], [w.e2.id, 'Sam Supervisor', 'Site B, Hosur', 'pending']);
     for (const [who, emp] of [[w.sup, w.e4], [w.e1, w.e2], [w.sup2, w.e1]]) await rejectsWith(ask(w, who, { employee_id: emp.id }), 'forbidden');
     await w.db.seedAttendance(w.e2, '2026-12-16', 'P');
-    for (const who of [w.e1, w.sup2]) await rejectsWith(decide(w, who, own.id, true), 'forbidden');
-    assert.equal((await decide(w, w.sup, own.id, true)).status, 'approved');
+    for (const who of [w.e1, w.sup, w.sup2]) await rejectsWith(decide(w, who, own.id, true), 'forbidden');
+    assert.equal((await decide(w, w.hr, own.id, true)).status, 'approved');
     assert.equal((await decide(w, w.hr, forE2.id, true)).status, 'approved');
-    assert.deepEqual((await w.db.attendanceOf(w.e1)).map((m) => [m.att_date, m.status, m.marked_by]), [['2026-12-17', 'OD', w.sup.id]]);
+    assert.deepEqual((await w.db.attendanceOf(w.e1)).map((m) => [m.att_date, m.status, m.marked_by]), [['2026-12-17', 'OD', w.hr.id]]);
     assert.deepEqual((await w.db.attendanceOf(w.e2)).map((m) => [m.att_date, m.status, m.marked_by]), [['2026-12-16', 'OD', w.hr.id]]);
   });
 
-  test('a day with another mark is refused (day_marked) and nothing changes; a supervisor only back to 7 days; nobody their own', async (t) => {
+  test('a day with another mark is refused (day_marked) and nothing changes; HR decides any day back, nobody their own', async (t) => {
     const w = await world(t);
     await w.db.seedAttendance(w.e1, '2026-12-17', 'CL');
     const r = await ask(w, w.e1, {});
     await rejectsWith(decide(w, w.hr, r.id, true), 'day_marked');
     assert.equal(await status(w, 'od_requests', r.id), 'pending');
     assert.deepEqual((await w.db.attendanceOf(w.e1)).map((m) => m.status), ['CL']);
-    const old = await ask(w, w.e2, { att_date: '2026-12-08' }, '2026-12-15T13:00:00Z'); // asked in time, decided a day too late
-    await rejectsWith(decide(w, w.sup, old.id, true), 'date_locked');
+    const old = await ask(w, w.e2, { att_date: '2026-12-08' }, '2026-12-15T13:00:00Z'); // asked in time, decided over 7 days back
+    assert.equal((await decide(w, w.hr, old.id, true)).status, 'approved', 'no 7-day limit for HR');
     const mine = await ask(w, w.sup, {});
     await rejectsWith(decide(w, w.sup, mine.id, true), 'forbidden');
     assert.equal((await decide(w, w.hr, mine.id, false)).status, 'rejected');
@@ -194,8 +194,8 @@ describe('OD requests', { skip: SKIP }, () => {
     const far = north(HQ, 5000);
     const checkIn = (who) => rpc(w, who, 'check_in', { p_lat: far.lat, p_lng: far.lng, p_accuracy: 20 }, '2026-12-17T04:00:00Z');
     await rejectsWith(checkIn(w.e2), 'out_of_zone');
-    const r = await ask(w, w.e1, {});
-    await decide(w, w.sup, r.id, true);
+    const r = await ask(w, w.e1, { from: '09:00', to: '18:30' });
+    await decide(w, w.hr, r.id, true);
     const c = await checkIn(w.e1);
     assert.equal(c.in_zone_id, null);
     assert.deepEqual((await w.db.attendanceOf(w.e1)).map((m) => m.status), ['OD']);

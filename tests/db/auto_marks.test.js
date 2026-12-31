@@ -43,7 +43,7 @@ describe('an approval replaces an automatic A, never a person\'s mark', { skip: 
     const w = await world(t);
     await hrSetsA(w);
     await nightly(w);
-    const od = (who) => rpc(w, who, 'request_od', { p: { att_date: D, place: 'Site B', reason: 'Pour' } });
+    const od = (who) => rpc(w, who, 'request_od', { p: { att_date: D, from: '10:00', to: '16:00', place: 'Site B', reason: 'Pour' } });
     const a = await od(w.e1);
     assert.equal((await rpc(w, w.hr, 'decide_od', { p_id: a.id, p_approve: true })).status, 'approved');
     assert.deepEqual(await markOf(w, w.e1), { status: 'OD', note: null, by: 'Hana HR' });
@@ -151,14 +151,14 @@ describe('Sundays and company holidays are HOL by default', () => {
     assert.deepEqual(await w.db.sql('select count(*)::int as n from public.attendance'), [{ n: 0 }]);
     assert.equal((await hrMarks(w, SUN, [[w.e1, 'P']])).saved, 1, 'HR still marks those days');
 
-    const od = (who, p) => rpc(w, who, 'request_od', { p: { place: 'Site B', reason: 'Pour', ...p } });
+    const od = (who, p) => rpc(w, who, 'request_od', { p: { from: '10:00', to: '16:00', place: 'Site B', reason: 'Pour', ...p } });
     await rejectsWith(od(w.e1, { att_date: SUN }), 'off_day');
     await rejectsWith(od(w.sup, { att_date: D, employee_id: w.e2.id }), 'off_day');
     const later = await od(w.e2, { att_date: '2026-12-24' });
     await holiday(w, '2026-12-24');
-    await rejectsWith(rpc(w, w.sup, 'decide_od', { p_id: later.id, p_approve: true }), 'off_day');
+    await rejectsWith(rpc(w, w.hr, 'decide_od', { p_id: later.id, p_approve: true }), 'off_day');
     assert.equal((await w.db.sql('select status from public.od_requests where id = $1', [later.id]))[0].status, 'pending');
-    assert.equal((await rpc(w, w.sup, 'decide_od', { p_id: later.id, p_approve: false })).status, 'rejected', 'rejecting is still possible');
+    assert.equal((await rpc(w, w.hr, 'decide_od', { p_id: later.id, p_approve: false })).status, 'rejected', 'rejecting is still possible');
   });
 
   test('comp-off earned before the go-live is never taken away: a staff Sunday worked then still counts after the nightly HOL', { skip: SKIP }, async (t) => {

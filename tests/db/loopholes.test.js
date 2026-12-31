@@ -22,7 +22,7 @@ describe('loopholes found by the tester (todo until fixed)', { skip: SKIP }, () 
   test('LH-02 (Low) an OD cannot be asked for a day that is already approved leave', async (t) => {
     const w = await world(t);
     await approvedLeave(w, w.e1, '2026-12-29');
-    await rejectsWith(rpc(w, w.e1, 'request_od', { p: { att_date: '2026-12-29', place: 'Client', reason: 'Visit' } }), 'overlap');
+    await rejectsWith(rpc(w, w.e1, 'request_od', { p: { att_date: '2026-12-29', from: '10:00', to: '16:00', place: 'Client', reason: 'Visit' } }), 'overlap');
   });
 
   test('LH-03 (Low) the People form (upsert_employee) refuses a name that starts with = + - @', async (t) => {
