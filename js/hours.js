@@ -38,13 +38,23 @@ export const showTime = (iso) => hm12(fmtTime(iso));
 /** The India date ('YYYY-MM-DD') of a moment, whatever zone the device is set to. */
 export const indiaDate = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
 
-/** Late = the India clock minute shown is after start + grace of that day's rule (09:16:00 or later with the built-in rules), and before 6:30 PM: an ON from 6:30 PM is overtime, never late. */
-export const isLate = (checkIn) => {
+/**
+ * How late a day's first check-in is, by that day's own rule (docs/specs/R-zones-od-late.md, R3). The India clock minute shown counts:
+ * 'late' = after start + grace and before start + 60 min (9:16 to 9:59 with the built-in rule);
+ * 'hour' = start + 60 min or later, and before 6:30 PM (an ON from 6:30 PM is overtime, never late); otherwise null.
+ */
+export const lateKind = (checkIn) => {
+  if (!checkIn) return null;
   const sec = (((ms(checkIn) / 1000 + IST_SECONDS) % 86400) + 86400) % 86400;
   const rule = ruleOn(indiaDate(ms(checkIn)));
   const min = Math.floor(sec / 60);
-  return min > rule.startMin + rule.graceMin && min < EVENING_MIN;
+  if (min <= rule.startMin + rule.graceMin || min >= EVENING_MIN) return null;
+  return min >= rule.startMin + 60 ? 'hour' : 'late';
 };
+/** What a day that costs half a day says, in the card, in History and in the exports. */
+export const cutText = (kind) => (kind === 'third' ? '0.5 day deducted (3rd late)' : kind === 'hour' ? '0.5 day deducted (1 hour late)' : '');
+/** Late in either way: the "(late)" notes. */
+export const isLate = (checkIn) => lateKind(checkIn) !== null;
 
 /** The card's line about the hours of one India date, from that day's rule. */
 export const dayRuleText = (day) => {
@@ -56,6 +66,35 @@ export const dayRuleText = (day) => {
 export const lateDays = (checkins, marks = []) => {
   const off = new Set(marks.filter((m) => m.status === 'HL' || m.status === 'PERM').map((m) => m.att_date));
   return checkins.filter((r) => r.check_in && isLate(r.check_in) && new Date(`${r.att_date}T00:00:00Z`).getUTCDay() !== 0 && !off.has(r.att_date)).length;
+};
+
+/**
+ * The half-day cuts for lateness (R3), from one person's first check-ins: [{ att_date, check_in }]. Counted per calendar month, in date order;
+ * Sundays, company holidays (a Set) and days marked HL or PERM (marks: [{ att_date, status }]) are skipped.
+ * Every 3rd 'late' day of a month and every 'hour' day is 0.5 day. byDate says which: 'third' or 'hour'. Days, never money.
+ */
+export const lateCuts = (checkins, { marks = [], holidays = new Set() } = {}) => {
+  const off = new Set(marks.filter((m) => m.status === 'HL' || m.status === 'PERM').map((m) => m.att_date));
+  const out = { late: 0, hour: 0, cut: 0, byDate: new Map() };
+  const seen = new Map(); // month -> late days so far
+  for (const r of [...checkins].sort((a, b) => (a.att_date < b.att_date ? -1 : a.att_date > b.att_date ? 1 : 0))) {
+    const kind = lateKind(r.check_in);
+    if (!kind || new Date(`${r.att_date}T00:00:00Z`).getUTCDay() === 0 || holidays.has(r.att_date) || off.has(r.att_date)) continue;
+    if (kind === 'hour') {
+      out.hour++;
+      out.cut += 0.5;
+      out.byDate.set(r.att_date, 'hour');
+      continue;
+    }
+    out.late++;
+    const n = (seen.get(r.att_date.slice(0, 7)) ?? 0) + 1;
+    seen.set(r.att_date.slice(0, 7), n);
+    if (n % 3 === 0) {
+      out.cut += 0.5;
+      out.byDate.set(r.att_date, 'third');
+    }
+  }
+  return out;
 };
 
 /** Whole minutes of the lunch taken; 0 when there was none or it is still running. */
@@ -116,7 +155,8 @@ export const actionText = (name, r, offDay = false) => // offDay: a Sunday or co
     check_in: () => {
       const t = r.on_at ?? r.check_in; // the answer's on_at is this ON; check_in stays the day's first
       if (!offDay && Number(fmtTime(t).slice(0, 2)) * 60 + Number(fmtTime(t).slice(3)) >= EVENING_MIN) return `Overtime from ${showTime(t)}.`;
-      return `Checked in at ${showTime(t)}${!offDay && t === r.check_in && isLate(r.check_in) ? ' (late)' : ''}.`;
+      const first = !offDay && t === r.check_in;
+      return `Checked in at ${showTime(t)}${first && isLate(r.check_in) ? ' (late)' : ''}.${first && lateKind(r.check_in) === 'hour' ? ` ${cutText('hour')}.` : ''}`; // the 3rd late needs the month: the card says that one
     },
     check_out: () => `Checked out at ${showTime(r.check_out)}. Worked ${fmtHours(netMinutes(r) ?? 0)}.`,
   })[name]();

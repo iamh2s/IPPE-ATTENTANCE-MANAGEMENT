@@ -34,7 +34,7 @@ export async function show() {
   const res = await run(() => Promise.all([rpc('get_attendance', { p_from, p_to }), rpc('get_checkins', { p_from, p_to })]), $('#sec-late'));
   if (!res || !ok()) return;
   // Active people only: the RPCs already limit the rows to what this user may see.
-  view = { ym, ...lateReport({ people: state.profiles.filter((p) => p.active), attendance: res[0], checkins: res[1] }) };
+  view = { ym, ...lateReport({ people: state.profiles.filter((p) => p.active), attendance: res[0], checkins: res[1], holidays: state.holidays ?? new Set() }) };
   render();
 }
 
@@ -70,24 +70,24 @@ function render() {
   chart($('#late-person-chart'), `Late days and absences by person, ${month}`, view.rows.map((r) => ({ label: r.full_name, late: r.late, absent: r.absent })));
 
   $('#late-team-table caption').textContent = `Late and absent by team, ${month}`;
-  $('#late-team-table thead').replaceChildren(el('tr', {}, el('th', { scope: 'col' }, 'Team'), el('th', { scope: 'col', class: 'num' }, 'People'), el('th', { scope: 'col', class: 'num' }, 'Late days'), el('th', { scope: 'col', class: 'num' }, 'Absences')));
+  $('#late-team-table thead').replaceChildren(el('tr', {}, el('th', { scope: 'col' }, 'Team'), el('th', { scope: 'col', class: 'num' }, 'People'), el('th', { scope: 'col', class: 'num' }, 'Late'), el('th', { scope: 'col', class: 'num' }, '1 h late'), el('th', { scope: 'col', class: 'num' }, 'Absences')));
   $('#late-team-table tbody').replaceChildren(
-    ...(view.teams.length ? [] : [emptyRow(4, 'No people to show.')]),
-    ...view.teams.map((t) => el('tr', {}, el('th', { scope: 'row' }, teamName(t.team)), el('td', { class: 'num' }, String(t.people)), el('td', { class: 'num' }, String(t.late)), el('td', { class: 'num' }, String(t.absent)))),
+    ...(view.teams.length ? [] : [emptyRow(5, 'No people to show.')]),
+    ...view.teams.map((t) => el('tr', {}, el('th', { scope: 'row' }, teamName(t.team)), el('td', { class: 'num' }, String(t.people)), el('td', { class: 'num' }, String(t.late)), el('td', { class: 'num' }, String(t.hourLate)), el('td', { class: 'num' }, String(t.absent)))),
   );
 
   $('#late-person-table caption').textContent = `Late and absent by person, ${month}`;
-  $('#late-person-table thead').replaceChildren(el('tr', {}, el('th', { scope: 'col' }, 'Employee'), el('th', { scope: 'col' }, 'Code'), el('th', { scope: 'col' }, 'Team'), el('th', { scope: 'col', class: 'num' }, 'Late days'), el('th', { scope: 'col', class: 'num' }, 'Absences')));
+  $('#late-person-table thead').replaceChildren(el('tr', {}, el('th', { scope: 'col' }, 'Employee'), el('th', { scope: 'col' }, 'Code'), el('th', { scope: 'col' }, 'Team'), el('th', { scope: 'col', class: 'num' }, 'Late'), el('th', { scope: 'col', class: 'num' }, '1 h late'), el('th', { scope: 'col', class: 'num' }, 'Absences')));
   $('#late-person-table tbody').replaceChildren(
-    ...(view.rows.length ? [] : [emptyRow(5, 'No people to show.')]),
-    ...view.rows.map((r) => el('tr', {}, el('th', { scope: 'row' }, r.full_name), el('td', {}, r.emp_code), el('td', {}, teamName(r.team)), el('td', { class: 'num' }, String(r.late)), el('td', { class: 'num' }, String(r.absent)))),
+    ...(view.rows.length ? [] : [emptyRow(6, 'No people to show.')]),
+    ...view.rows.map((r) => el('tr', {}, el('th', { scope: 'row' }, r.full_name), el('td', {}, r.emp_code), el('td', {}, teamName(r.team)), el('td', { class: 'num' }, String(r.late)), el('td', { class: 'num' }, String(r.hourLate)), el('td', { class: 'num' }, String(r.absent)))),
   );
 }
 
 function exportXlsx() {
   if (!view.rows.length) return say('Nothing to export.', 'info');
   const name = `late-absent-${view.ym}.xlsx`;
-  const head = ['Employee Code', 'Employee Name', 'Team', 'Late days', 'Absences'];
+  const head = ['Employee Code', 'Employee Name', 'Team', 'Late', '1 h late', 'Absences'];
   const rows = [
     [{ v: `LATE AND ABSENT - ${monthName(view.ym).toUpperCase()}`, s: 'title' }],
     head.map((v) => ({ v, s: 'head' })),
@@ -96,9 +96,10 @@ function exportXlsx() {
       { v: r.full_name, s: 'text' },
       { v: teamName(r.team), s: 'text' },
       { v: r.late, s: 'mid' },
+      { v: r.hourLate, s: 'mid' },
       { v: r.absent, s: 'mid' },
     ]),
   ];
-  downloadXlsx(name, toXlsx({ rows, styles: STYLES, widths: [14, 26, 24, 12, 12], freeze: [3, 2], sheet: 'LATE' }));
+  downloadXlsx(name, toXlsx({ rows, styles: STYLES, widths: [14, 26, 24, 12, 12, 12], freeze: [3, 2], sheet: 'LATE' }));
   say(`Downloaded ${name}.`);
 }

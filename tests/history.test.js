@@ -179,3 +179,15 @@ test('HS-12 the half-day deduction counts the whole calendar month: a range star
   const reads = history();
   if (mid > first) assert.ok(reads.some((h) => h.p_from === first && h.p_to === addDays(mid, -1)), 'the start of the month is read too');
 });
+
+test('HS-R3 a 3rd late day and a 1-hour-late day say "0.5 day deducted" in the day table, and the month summary adds them', async () => {
+  const late = (d, utc) => mark('e1', d, { check_in: `${d}T${utc}:00Z`, check_out: `${d}T12:00:00Z` });
+  server.days = [late('2026-12-08', '04:00'), late('2026-12-09', '04:00'), late('2026-12-10', '04:00'), late('2026-12-14', '04:30'), late('2026-12-15', '03:30')];
+  await open();
+  const all = rows();
+  assert.equal(all.filter((r) => r.includes('0.5 day deducted (3rd late)')).length, 1);
+  assert.equal(all.filter((r) => r.includes('0.5 day deducted (1 hour late)')).length, 1);
+  assert.equal(all.filter((r) => r.includes('0.5 day deducted')).length, 2, 'the 1st and 2nd late and an on-time day say nothing');
+  const sum = page['#hist-sum tbody'].kids.map((r) => r.text()).find((r) => r.includes('Eve One')) ?? '';
+  assert.match(sum, /\b1\s*$/, 'Days deducted is 1 (0.5 + 0.5)');
+});

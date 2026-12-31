@@ -88,3 +88,38 @@ test('PS-col the Payroll screen and its Excel file show the permission deduction
   const src = readFileSync(new URL('../js/payroll.js', import.meta.url), 'utf8');
   assert.match(src, /\['Permission', 'PERM'\], \['Permission deduction \(days\)', 'permDeducted'\]/);
 });
+
+// ---------- Spec R3: Late, 1 h late, Late cut, Total deducted ----------
+const first = (day, hm) => ({ employee_id: 'e1', att_date: day, check_in: at(day, hm) });
+const pay = (checkins, attendance = [], holidays = new Set()) => payrollRows({ people: [PERSON], attendance, checkins, codes: CODES, holidays })[0];
+
+test('PS-late the columns count lates and one-hour lates apart; every 3rd late and every hour-late day is half a day', () => {
+  setWorkRules([]);
+  const rows = [first('2026-12-01', '09:30'), first('2026-12-02', '09:20'), first('2026-12-03', '09:59'), first('2026-12-04', '10:00'), first('2026-12-07', '09:16')];
+  const r = pay(rows);
+  assert.deepEqual({ late: r.late, hourLate: r.hourLate, lateCut: r.lateCut }, { late: 4, hourLate: 1, lateCut: 1 }, '4 lates: one 3rd (0.5); 1 hour (0.5)');
+  assert.equal(pay(rows.slice(0, 2)).lateCut, 0);
+  assert.equal(pay([first('2026-12-01', '09:15')]).late, 0);
+});
+
+test('PS-late-skips Sundays, company holidays and HL or PERM days do not count, and December does not carry into January', () => {
+  setWorkRules([]);
+  const rows = [first('2026-12-06', '09:30'), first('2026-12-07', '09:30'), first('2026-12-08', '10:30'), first('2026-12-09', '09:30'), first('2026-12-10', '09:30')];
+  const r = pay(rows, [mark('2026-12-08', 'HL'), mark('2026-12-09', 'PERM')], new Set(['2026-12-07']));
+  assert.deepEqual({ late: r.late, hourLate: r.hourLate, lateCut: r.lateCut }, { late: 1, hourLate: 0, lateCut: 0 });
+  assert.equal(pay([first('2026-12-30', '09:30'), first('2026-12-31', '09:30'), first('2027-01-04', '09:30')]).lateCut, 0);
+});
+
+test('PS-total the total deducted is the permission cut plus the late cut', () => {
+  setWorkRules([]);
+  const perms = ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'].map((d) => mark(d, 'PERM')); // the 3rd and 4th cost 1 day
+  const r = pay([first('2026-12-14', '10:30'), first('2026-12-15', '10:30')], perms);
+  assert.deepEqual({ permDeducted: r.permDeducted, lateCut: r.lateCut, totalDeducted: r.totalDeducted }, { permDeducted: 1, lateCut: 1, totalDeducted: 2 });
+});
+
+test('PS-col2 the screen and the Excel file have Late, 1 h late, Late cut (days) and Total deducted (days), in that order', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../js/payroll.js', import.meta.url), 'utf8');
+  assert.match(src, /\['Late', 'late'\], \['1 h late', 'hourLate'\], \['Late cut \(days\)', 'lateCut'\], \['Total deducted \(days\)', 'totalDeducted'\]/);
+  assert.doesNotMatch(src, /'Late days'/);
+});

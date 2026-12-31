@@ -1,7 +1,7 @@
 // Slice Q, attendance history: the pure rules in js/history-rules.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { presetRange, twelveMonthsFrom, chunks, lateMinutes, historyRows, monthSummary, filterRows, dayFraction } from '../js/history-rules.js';
+import { presetRange, twelveMonthsFrom, chunks, lateMinutes, historyRows, monthSummary, filterRows, dayFraction, lateCutDays, cutText } from '../js/history-rules.js';
 
 const TODAY = '2026-12-17'; // a Thursday
 const eve = { id: 'e1', full_name: 'Eve One', emp_code: 'E1', department: 'Site', worker_type: 'staff', doj: '2026-12-10', date_of_leaving: null };
@@ -131,4 +131,36 @@ test('HR-15 the 3rd permission of a calendar month costs half a day however the 
   assert.equal(m.perm, 1, 'the Permission column still counts the days shown');
   assert.equal(m.deducted, 0.5, 'but the deduction counts the whole month');
   assert.equal(monthSummary(inRange, codeOf, counts).totals[0].deducted, 0.5);
+});
+
+// ---------- Spec R3: the half-day cuts in History ----------
+const lateDay = (date, utc = '04:00', extra = {}) => day({ att_date: date, status: 'P', check_in: `${date}T${utc}:00Z`, lunch_start: null, lunch_end: null, check_out: `${date}T12:00:00Z`, ...extra });
+
+test('HR-R3a the 3rd late of the month and every one-hour-late day are 0.5 day deducted, with the words', () => {
+  const days = [lateDay('2026-12-10'), lateDay('2026-12-11'), lateDay('2026-12-14'), lateDay('2026-12-15', '04:30'), lateDay('2026-12-16', '03:30')]; // 9:30, 9:30, 9:30, 10:00, 9:00
+  const rows = historyRows({ people: [eve], days, from: '2026-12-01', to: TODAY, today: TODAY });
+  const cuts = lateCutDays(rows);
+  assert.deepEqual([...cuts], [['e1|2026-12-14', 'third'], ['e1|2026-12-15', 'hour']]);
+  assert.equal(cutText('third'), '0.5 day deducted (3rd late)');
+  assert.equal(cutText('hour'), '0.5 day deducted (1 hour late)');
+  assert.equal(cutText(undefined), '');
+});
+
+test('HR-R3b Sunday, company holiday, HL and a permission day are skipped; the count is per person', () => {
+  const days = [lateDay('2026-12-13'), lateDay('2026-12-14'), lateDay('2026-12-15', '04:00', { status: 'HL' }), lateDay('2026-12-16', '04:00', { perm_from: '10:00', perm_to: '11:00' }), lateDay('2026-12-17')];
+  const rows = historyRows({ people: [eve], days, from: '2026-12-01', to: TODAY, today: TODAY, holidays: new Set(['2026-12-14']) });
+  assert.equal(lateCutDays(rows).size, 0, 'Sun 13, holiday 14, HL 15 and perm 16 are skipped: only 17 is late');
+  const other = { ...eve, id: 'e2', full_name: 'Raj Two' };
+  const two = historyRows({ people: [eve, other], days: [lateDay('2026-12-10'), lateDay('2026-12-11'), { ...lateDay('2026-12-14'), employee_id: 'e2' }], from: '2026-12-01', to: TODAY, today: TODAY });
+  assert.equal(lateCutDays(two).size, 0, 'two for one person and one for another is no 3rd');
+});
+
+test('HR-R3c the monthly summary adds the late cut to Days deducted', () => {
+  const days = [lateDay('2026-12-10'), lateDay('2026-12-11'), lateDay('2026-12-14'), lateDay('2026-12-15', '04:30')];
+  const rows = historyRows({ people: [eve], days, from: '2026-12-01', to: TODAY, today: TODAY });
+  const codeOf = new Map();
+  assert.equal(monthSummary(rows, codeOf).months[0].deducted, 0, 'without the cuts it is as before');
+  const { months, totals } = monthSummary(rows, codeOf, new Map(), lateCutDays(rows));
+  assert.equal(months[0].deducted, 1);
+  assert.equal(totals[0].deducted, 1);
 });

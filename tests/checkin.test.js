@@ -520,3 +520,47 @@ test('K-38 check_in before the joining date or after the last working day is ref
   await flush();
   assert.equal(page['#alert'].textContent, 'You can check in only between your joining date and your last working day.');
 });
+
+// ---- Spec R3: the card says when the day costs half a day ----
+const lateRow = (iso, utc) => row({ att_date: iso, check_in: `${iso}T${utc}:00Z` });
+
+test('K-R3a one hour late: "(late)" stays and the card says 0.5 day deducted (1 hour late)', async () => {
+  at('2026-12-23T06:00:00Z');
+  await card({ rows: [lateRow('2026-12-23', '04:30')] }); // 10:00 AM
+  assert.match(page['#ci-text'].textContent, /\(late\)\. 0\.5 day deducted \(1 hour late\)\./);
+  await card({ rows: [lateRow('2026-12-23', '04:29')] }); // 9:59 AM
+  assert.doesNotMatch(page['#ci-text'].textContent, /deducted/);
+});
+
+test('K-R3b the 3rd late day of the month says 0.5 day deducted (3rd late); the 2nd does not', async () => {
+  at('2026-12-23T06:00:00Z');
+  const earlier = [lateRow('2026-12-21', '04:00'), lateRow('2026-12-22', '04:00')];
+  await card({ rows: [...earlier, lateRow('2026-12-23', '04:00')] });
+  assert.match(page['#ci-text'].textContent, /\(late\)\. 0\.5 day deducted \(3rd late\)\./);
+  await card({ rows: [earlier[1], lateRow('2026-12-23', '04:00')] });
+  assert.doesNotMatch(page['#ci-text'].textContent, /deducted/);
+  assert.match(page['#ci-text'].textContent, /\(late\)/);
+});
+
+test('K-R3c the card reads the month from the 1st, so it can count the lates; and a holiday or Sunday does not count', async () => {
+  at('2026-12-23T06:00:00Z');
+  STATE.holidays = new Set(['2026-12-21']);
+  await card({ rows: [lateRow('2026-12-20', '04:00'), lateRow('2026-12-21', '04:00'), lateRow('2026-12-23', '04:00')] }); // Sunday 20, holiday 21
+  assert.doesNotMatch(page['#ci-text'].textContent, /deducted/);
+  const ask = argsSeen.filter(([n]) => n === 'get_checkins').at(-1)[1];
+  assert.equal(ask.p_from, '2026-12-01');
+});
+
+test('K-R3d the line after Check in says it too for an hour-late check-in, and nothing for a late one', async () => {
+  at('2026-12-23T03:00:00Z');
+  await card();
+  server.reply.check_in = lateRow('2026-12-23', '04:30');
+  page['#ci-sw'].click();
+  await flush();
+  assert.match(page['#status'].textContent, /\(late\)\. 0\.5 day deducted \(1 hour late\)\./);
+  await card();
+  server.reply.check_in = lateRow('2026-12-23', '04:00');
+  page['#ci-sw'].click();
+  await flush();
+  assert.doesNotMatch(page['#status'].textContent, /deducted/);
+});

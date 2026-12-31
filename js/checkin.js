@@ -7,11 +7,12 @@ import { here, shouldPing, whereError } from './geo.js';
 import { init as initZones } from './my-zones.js';
 import { holidayCard } from './checkin-rules.js';
 import { isOffDay } from './holidays-rules.js';
-import { showTime, fmtHours, isLate, netMinutes, awayMinutes, isMissed, dayNotes, dayRuleText, actionText, stage, nowMin, EVENING_MIN } from './hours.js';
+import { showTime, fmtHours, isLate, lateCuts, cutText, netMinutes, awayMinutes, isMissed, dayNotes, dayRuleText, actionText, stage, nowMin, EVENING_MIN } from './hours.js';
 
 const fresh = stamp();
 let row = null; // today's checkins row, or null
 let missed = false; // yesterday was left open
+let month = []; // this month's checkins rows, to count the 3rd late
 let zoneName = ''; // from the last check_in or ping_location answer
 let outside = false; // the last answer said inside === false (a missing value counts as not outside)
 let locNote = ''; // small location note (never a pop-up)
@@ -50,11 +51,12 @@ export function init(cb) {
   });
 }
 
-// Yesterday..tomorrow, so a missed check-out is seen; only today's row drives the buttons.
+// The 1st of the month (or yesterday) to tomorrow: a missed check-out is seen, and the 3rd late of the month is counted; only today's row drives the buttons.
 async function fetchToday() {
   const t = today();
-  const res = await rpc('get_checkins', { p_from: addDays(t, -1), p_to: addDays(t, 1), p_employee: state.me.id });
-  return { row: res.find((r) => r.att_date === t) ?? null, missed: res.some((r) => isMissed(r, t)) };
+  const first = `${t.slice(0, 8)}01`;
+  const res = await rpc('get_checkins', { p_from: first < addDays(t, -1) ? first : addDays(t, -1), p_to: addDays(t, 1), p_employee: state.me.id });
+  return { row: res.find((r) => r.att_date === t) ?? null, missed: res.some((r) => isMissed(r, t)), month: res };
 }
 
 // Re-read without run(): run() clears the message line, and a refusal must stay on screen.
@@ -63,7 +65,7 @@ async function quiet() {
   try {
     const r = await fetchToday();
     if (!ok()) return;
-    ({ row, missed } = r);
+    ({ row, missed, month } = r);
   } catch {
     // keep what is shown; the next action or refresh will say what is wrong
   }
@@ -74,7 +76,7 @@ export async function show() {
   const ok = fresh();
   const res = await run(fetchToday, $('#ci-card'));
   if (!res || !ok()) return;
-  ({ row, missed } = res);
+  ({ row, missed, month } = res);
   render();
   if (!pingedOnLoad) {
     pingedOnLoad = true;
@@ -164,10 +166,14 @@ function render() {
   const s = stage(row);
   const offDay = isOffDay(today(), state.holidays); // no work hours apply on a Sunday or company holiday: nothing is late
   const late = () => !offDay && row && isLate(row.check_in) ? ' (late)' : '';
+  const cut = () => { // the day costs half a day: one hour late, or the 3rd late of the month
+    const kind = !offDay && row && lateCuts([...month.filter((r) => r.att_date !== today()), row], { holidays: state.holidays ?? new Set() }).byDate.get(today());
+    return kind ? ` ${cutText(kind)}.` : '';
+  };
   const net = netMinutes(row);
   const text = {
     in: 'You have not checked in today.',
-    working: `Checked in at ${row && showTime(row.check_in)}${late()}.${outside ? ` ${OUTSIDE}` : zoneName ? ` Inside ${zoneName}.` : ''}`,
+    working: `Checked in at ${row && showTime(row.check_in)}${late()}.${cut()}${outside ? ` ${OUTSIDE}` : zoneName ? ` Inside ${zoneName}.` : ''}`,
     done: net === null ? 'Switched OFF.' : `Switched OFF at ${showTime(row.check_out)}. Worked ${fmtHours(net)} so far today.`,
   }[s];
   const notes = [];

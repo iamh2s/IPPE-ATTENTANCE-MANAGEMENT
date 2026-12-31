@@ -1,7 +1,7 @@
 // Attendance history (slice Q): turns get_history rows into one row per person per day, the per-month summary and the date ranges. Pure.
 // The server returns only days that have a record; this fills the rest with "-" from the date of joining to today (or the date of leaving).
 import { addDays, family, weekday, monthRange } from './dom.js';
-import { awayMinutes, fmtTime, hm12, indiaDate, isLate, netMinutes, ruleOn, showTime } from './hours.js';
+import { awayMinutes, cutText, fmtTime, hm12, indiaDate, isLate, lateCuts, netMinutes, ruleOn, showTime } from './hours.js';
 import { isOffDay } from './report.js';
 import { FREE_PERMISSIONS } from './extra-rules.js';
 
@@ -103,9 +103,30 @@ export function permCounts(rows) {
   return m;
 }
 
-/** Per person and month: present, leave, absent, permission days, late days, minutes worked, days deducted. Then each person's total for the range. */
-export function monthSummary(rows, codeOf, permByMonth = new Map()) {
+/**
+ * The half-day cuts for lateness (hours.js lateCuts, the same rule as the payroll summary): Map of 'id|YYYY-MM-DD' to 'third' or 'hour'.
+ * The rows must cover whole months for the 3rd late to be right, as for permCounts.
+ */
+export function lateCutDays(rows) {
   const by = new Map();
+  for (const r of rows) if (r.recorded) by.set(r.id, [...(by.get(r.id) ?? []), r]);
+  const out = new Map();
+  for (const [id, list] of by) {
+    const marks = list.flatMap((r) => [{ att_date: r.date, status: r.status }, ...(r.perm ? [{ att_date: r.date, status: 'PERM' }] : [])]);
+    const holidays = new Set(list.filter((r) => r.off).map((r) => r.date));
+    const { byDate } = lateCuts(list.filter((r) => r.raw.in).map((r) => ({ att_date: r.date, check_in: r.raw.in })), { marks, holidays });
+    for (const [date, kind] of byDate) out.set(`${id}|${date}`, kind);
+  }
+  return out;
+}
+
+export { cutText };
+
+/** Per person and month: present, leave, absent, permission days, late days, minutes worked, days deducted. Then each person's total for the range. */
+export function monthSummary(rows, codeOf, permByMonth = new Map(), cutDays = new Map()) {
+  const by = new Map();
+  const cutByMonth = new Map(); // 'id|YYYY-MM' -> days cut for lateness
+  for (const key of cutDays.keys()) cutByMonth.set(key.slice(0, -3), (cutByMonth.get(key.slice(0, -3)) ?? 0) + 0.5);
   for (const r of rows) {
     if (!r.recorded) continue;
     const key = `${r.id}|${ym(r.date)}`;
@@ -119,7 +140,7 @@ export function monthSummary(rows, codeOf, permByMonth = new Map()) {
     s.minutes += r.net ?? 0;
   }
   const months = [...by.values()]
-    .map((s) => ({ ...s, deducted: s.absent + s.lop + 0.5 * Math.max(0, (permByMonth.get(`${s.id}|${s.ym}`) ?? s.perm) - FREE_PERMISSIONS) })) // the whole month's permissions, not just the days on screen
+    .map((s) => ({ ...s, deducted: s.absent + s.lop + 0.5 * Math.max(0, (permByMonth.get(`${s.id}|${s.ym}`) ?? s.perm) - FREE_PERMISSIONS) + (cutByMonth.get(`${s.id}|${s.ym}`) ?? 0) })) // the whole month's permissions, not just the days on screen
     .sort((a, b) => (a.name === b.name ? (a.ym < b.ym ? 1 : -1) : a.name.localeCompare(b.name)));
   const totals = new Map();
   for (const m of months) {

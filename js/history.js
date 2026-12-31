@@ -11,7 +11,7 @@ import { STYLES } from './grid.js';
 import { fmtHours } from './hours.js';
 import { tenureBadge } from './tenure.js';
 import { balanceDetail } from './balance-rules.js';
-import { presetRange, twelveMonthsFrom, chunks, historyRows, monthSummary, monthEdges, permCounts, filterRows, dayFraction } from './history-rules.js';
+import { presetRange, twelveMonthsFrom, chunks, historyRows, monthSummary, monthEdges, permCounts, lateCutDays, cutText, filterRows, dayFraction } from './history-rules.js';
 
 const fresh = stamp();
 const SHOW_MAX = 1500; // rows drawn at once; the downloads hold all of them
@@ -112,12 +112,13 @@ async function readRange(person, from, to, by) {
   return { people: [...people.values()], days };
 }
 
-// The 3rd permission of a calendar month costs half a day however the dates cut the month, so the months at the edges are read whole (up to today).
+// The 3rd permission and the 3rd late of a calendar month cost half a day however the dates cut the month, so the months at the edges are read whole (up to today).
 // `all` are the unfiltered rows of from..to.
 async function monthPerms(person, from, to, all, by) {
   const extra = [];
   for (const [a, b] of monthEdges(from, to, today())) extra.push(...historyRows({ ...(await readRange(person, a, b, by)), from: a, to: b, today: today(), holidays: state.holidays }));
-  return permCounts([...all, ...extra]);
+  const whole = [...all, ...extra];
+  return { perms: permCounts(whole), cuts: lateCutDays(whole) };
 }
 
 function dates() {
@@ -141,7 +142,7 @@ async function load() {
   if (!d) return;
   const ok = fresh();
   const res = await run(
-    () => Promise.all([readRange(d.person, d.from, d.to, d.person ? 'year' : 'month').then(async (r) => ({ ...r, perms: await monthPerms(d.person, d.from, d.to, historyRows({ ...r, from: d.from, to: d.to, today: today(), holidays: state.holidays }), d.person ? 'year' : 'month') })), d.person ? rpc('get_leave_balance', { p_employee: d.person }).then((b) => b?.[0] ?? null, () => null) : null]),
+    () => Promise.all([readRange(d.person, d.from, d.to, d.person ? 'year' : 'month').then(async (r) => ({ ...r, ...(await monthPerms(d.person, d.from, d.to, historyRows({ ...r, from: d.from, to: d.to, today: today(), holidays: state.holidays }), d.person ? 'year' : 'month')) })), d.person ? rpc('get_leave_balance', { p_employee: d.person }).then((b) => b?.[0] ?? null, () => null) : null]),
     $('#sec-history'),
   );
   if (!res || !ok()) return;
@@ -170,7 +171,7 @@ function header() {
 function render() {
   const list = filterRows(view.rows, filters());
   const every = !view.person;
-  const { months, totals } = monthSummary(list, state.codeOf, view.perms);
+  const { months, totals } = monthSummary(list, state.codeOf, view.perms, view.cuts);
   header();
   $('#hist-limit').textContent = view.note;
 
@@ -196,7 +197,7 @@ function render() {
         cell(fmtDate(r.date)),
         cell(r.day),
         cell(r.recorded && r.status ? [chip(r.status, state.codeOf.get(r.status)), r.auto ? el('span', { class: 'muted' }, ' Auto') : ''] : el('span', { class: 'muted' }, '-')),
-        cell(r.checkIn, r.lateMin ? el('span', { class: 'muted block' }, `Late ${r.lateMin} min`) : '', el('span', { class: 'block' }, ...positionBits(r.inLat, r.inLng, r.inAcc, `${r.name}, ${fmtDate(r.date)}`), ...(canMap() && hasPlace(r) ? [' ', el('button', { type: 'button', class: 'btn small', 'aria-label': `Show ${r.name}, ${fmtDate(r.date)} on the map`, onclick: () => showOnMap(r) }, 'Show on map')] : []))),
+        cell(r.checkIn, r.lateMin ? el('span', { class: 'muted block' }, `Late ${r.lateMin} min`) : '', view.cuts?.has(`${r.id}|${r.date}`) ? el('span', { class: 'block' }, cutText(view.cuts.get(`${r.id}|${r.date}`))) : '', el('span', { class: 'block' }, ...positionBits(r.inLat, r.inLng, r.inAcc, `${r.name}, ${fmtDate(r.date)}`), ...(canMap() && hasPlace(r) ? [' ', el('button', { type: 'button', class: 'btn small', 'aria-label': `Show ${r.name}, ${fmtDate(r.date)} on the map`, onclick: () => showOnMap(r) }, 'Show on map')] : []))),
         cell(r.checkOut),
         cell(r.awayMin ? hours(r.awayMin) : ''),
         cell(hours(r.net)),
@@ -224,8 +225,8 @@ async function exportData() {
   }
   const all = historyRows({ people, days, from, to, today: today(), holidays: state.holidays });
   const rows = filterRows(all, f);
-  const perms = await monthPerms(view.person, from, to, all, view.person ? 'year' : 'month');
-  return { people, rows, from, to, clipped, sum: monthSummary(rows, state.codeOf, perms) };
+  const { perms, cuts } = await monthPerms(view.person, from, to, all, view.person ? 'year' : 'month');
+  return { people, rows, from, to, clipped, sum: monthSummary(rows, state.codeOf, perms, cuts) };
 }
 
 const COLS = ['Person', 'Code', 'Date', 'Day', 'Status', 'Check-in', 'Check-out', 'Switched off (hours)', 'Hours worked', 'Late minutes', 'Auto check-out', 'Permission', 'Note', 'Auto mark'];

@@ -137,8 +137,8 @@ test('late days count only working days: not Sundays, not days marked HL or PERM
 
 test('H-07 the status line after check-in says "(late)" only on a normal day', () => {
   const r = { check_in: '2026-12-16T04:30:00Z' }; // 10:00 AM
-  assert.equal(actionText('check_in', r), 'Checked in at 10:00 AM (late).');
-  assert.equal(actionText('check_in', r, false), 'Checked in at 10:00 AM (late).');
+  assert.equal(actionText('check_in', r), 'Checked in at 10:00 AM (late). 0.5 day deducted (1 hour late).');
+  assert.equal(actionText('check_in', r, false), 'Checked in at 10:00 AM (late). 0.5 day deducted (1 hour late).');
   assert.equal(actionText('check_in', r, true), 'Checked in at 10:00 AM.', 'a Sunday or company holiday');
 });
 
@@ -170,6 +170,6 @@ test('H-23 an ON from 6:30 PM is overtime, never late; ON again later in the day
   assert.equal(actionText('check_in', eve), 'Overtime from 7:00 PM.');
   assert.equal(actionText('check_in', eve, true), 'Checked in at 7:00 PM.', 'a Sunday or holiday has no overtime and no late');
   assert.equal(actionText('check_in', { check_in: T('03:30'), on_at: T('03:30') }), 'Checked in at 9:00 AM.');
-  assert.equal(actionText('check_in', { check_in: T('04:30'), on_at: T('04:30') }), 'Checked in at 10:00 AM (late).');
+  assert.equal(actionText('check_in', { check_in: T('04:30'), on_at: T('04:30') }), 'Checked in at 10:00 AM (late). 0.5 day deducted (1 hour late).');
   assert.equal(actionText('check_in', { check_in: T('04:30'), on_at: T('08:30') }), 'Checked in at 2:00 PM.', 'ON again: this ON\'s time, no late');
 });

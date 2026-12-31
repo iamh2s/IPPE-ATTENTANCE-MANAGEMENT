@@ -1,7 +1,7 @@
 // Payroll summary (HR): one row per person for one month. Pure: no DOM, no network. Spec: docs/specs/J-payroll.md.
 // Counts come from the month's attendance rows and check-in rows; the month runs from the 1st to the last day.
 import { isSunday } from './report.js';
-import { netMinutes, isLate, overtimeMinutes } from './hours.js';
+import { netMinutes, lateCuts, overtimeMinutes } from './hours.js';
 import { FREE_PERMISSIONS } from './extra-rules.js';
 
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -44,6 +44,8 @@ export function payrollRows({ people, attendance, checkins, codes, holidays = ne
     const minutes = cks.reduce((m, r) => m + (netMinutes(r) ?? 0), 0);
     const overtime = cks.reduce((m, r) => m + overtimeMinutes(netMinutes(r), r), 0);
     const compEarned = sundays + holidaysWorked;
+    const lates = lateCuts(cks, { marks: recs, holidays }); // the one late rule (hours.js): working days only, every 3rd late and every hour-late day is half a day
+    const permDeducted = 0.5 * Math.max(0, n.PERM - FREE_PERMISSIONS); // the 3rd and later permission of the month cost half a day (same as History)
     return {
       id: p.id,
       emp_code: p.emp_code,
@@ -55,7 +57,7 @@ export function payrollRows({ people, attendance, checkins, codes, holidays = ne
       SL: n.SL,
       HL: n.HL * 0.5,
       PERM: n.PERM,
-      permDeducted: 0.5 * Math.max(0, n.PERM - FREE_PERMISSIONS), // the 3rd and later permission of the month cost half a day (same as History)
+      permDeducted,
       LOP: n.LOP,
       HOL: n.HOL,
       other,
@@ -64,7 +66,10 @@ export function payrollRows({ people, attendance, checkins, codes, holidays = ne
       compEarned,
       compUsed,
       compBalance: compEarned - compUsed,
-      late: cks.filter((r) => r.check_in && isLate(r.check_in)).length,
+      late: lates.late,
+      hourLate: lates.hour,
+      lateCut: lates.cut,
+      totalDeducted: permDeducted + lates.cut,
       hours: r2(minutes / 60),
       overtime: r2(overtime / 60),
     };
