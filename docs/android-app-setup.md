@@ -27,7 +27,9 @@ The secrets are stored in GitHub. They are never written in the project files.
 
 1. On GitHub, open the repository, then **Settings**, then **Environments**.
 2. Create an environment called `android`.
-3. Under **Environment secrets**, add these four. Names must match exactly.
+3. In that environment, under **Deployment branches and tags**, choose the option that limits runs to selected branches and tags. Allow only the branch `main` and the tag pattern `v*`. This stops a run from any other branch reading the signing secrets.
+4. In the repository's **Settings**, then **Tags** (or **Rulesets**), protect the tag pattern `v*` so that only the owner can create or move these tags. A release is made from a tag, so this keeps a stranger from publishing an APK.
+5. Under **Environment secrets** (not repository secrets), add these four. Names must match exactly.
 
 | Name | Value |
 |---|---|

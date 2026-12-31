@@ -1,0 +1,75 @@
+# Spec S (D2): builds the Android app's APK, signed from four environment secrets. Runs on a v* tag or by hand.
+# The web workflow (ci-deploy.yml) does not depend on this one. Security's exception (ed54e22, CI-16) pins this job.
+name: Android APK
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build, such as 1.0.3 (used when run by hand)'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    environment: android
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+      - name: Work out the version
+        env:
+          VERSION_SRC: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+        run: |
+          v=$(bash scripts/android/version.sh "$VERSION_SRC")
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - name: Check the signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: bash scripts/android/check-signing.sh
+      - name: Put the keystore in a private temp file
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: bash scripts/android/decode-keystore.sh
+      - name: Check the Android project is there
+        run: |
+          if [ ! -f android/gradlew ]; then
+            echo "::error::android/ project is missing: the Capacitor project must be in the repo before this build can run."
+            exit 1
+          fi
+      - name: Build the signed APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_VERSION_NAME: ${{ env.VERSION }}
+        run: ./gradlew --no-daemon assembleRelease
+      - name: Check the APK is signed, then stage it
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)
+          "$apksigner" verify --print-certs "$apk"
+          mkdir -p dist
+          cp "$apk" "dist/ippe-attendance-$VERSION.apk"
+          printf '{"version":"%s","apk":"ippe-attendance-%s.apk"}\n' "$VERSION" "$VERSION" > dist/version.json
+      - name: Remove the keystore
+        if: always()
+        run: rm -f "$ANDROID_KEYSTORE_PATH"
+      - name: Publish the release (new tags only, never overwrite)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$VERSION" "dist/ippe-attendance-$VERSION.apk" dist/version.json --title "IPPE Attendance $VERSION" --notes "Android app $VERSION"
