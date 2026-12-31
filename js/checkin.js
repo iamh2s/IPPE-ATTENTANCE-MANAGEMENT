@@ -6,12 +6,14 @@ import { $, run, say, on, off, today, addDays, stamp, errorText } from './dom.js
 import { here, shouldPing, whereError } from './geo.js';
 import { init as initZones } from './my-zones.js';
 import { holidayCard } from './checkin-rules.js';
+import { odWindowText } from './extra-rules.js';
 import { isOffDay } from './holidays-rules.js';
 import { showTime, fmtHours, isLate, lateCuts, cutText, netMinutes, awayMinutes, isMissed, dayNotes, dayRuleText, actionText, stage, nowMin, EVENING_MIN } from './hours.js';
 
 const fresh = stamp();
 let row = null; // today's checkins row, or null
 let missed = false; // yesterday was left open
+let od = null; // an approved OD today: { from, to } (Spec R2), else null
 let month = []; // this month's checkins rows, to count the 3rd late
 let zoneName = ''; // from the last check_in or ping_location answer
 let outside = false; // the last answer said inside === false (a missing value counts as not outside)
@@ -55,8 +57,11 @@ export function init(cb) {
 async function fetchToday() {
   const t = today();
   const first = `${t.slice(0, 8)}01`;
-  const res = await rpc('get_checkins', { p_from: first < addDays(t, -1) ? first : addDays(t, -1), p_to: addDays(t, 1), p_employee: state.me.id });
-  return { row: res.find((r) => r.att_date === t) ?? null, missed: res.some((r) => isMissed(r, t)), month: res };
+  const [res, zones] = await Promise.all([
+    rpc('get_checkins', { p_from: first < addDays(t, -1) ? first : addDays(t, -1), p_to: addDays(t, 1), p_employee: state.me.id }),
+    rpc('my_zones').catch(() => null), // only for the OD sentence: if it fails the card still works
+  ]);
+  return { row: res.find((r) => r.att_date === t) ?? null, missed: res.some((r) => isMissed(r, t)), month: res, od: zones?.od?.from !== undefined ? zones.od : null };
 }
 
 // Re-read without run(): run() clears the message line, and a refusal must stay on screen.
@@ -65,7 +70,7 @@ async function quiet() {
   try {
     const r = await fetchToday();
     if (!ok()) return;
-    ({ row, missed, month } = r);
+    ({ row, missed, month, od } = r);
   } catch {
     // keep what is shown; the next action or refresh will say what is wrong
   }
@@ -76,7 +81,7 @@ export async function show() {
   const ok = fresh();
   const res = await run(fetchToday, $('#ci-card'));
   if (!res || !ok()) return;
-  ({ row, missed, month } = res);
+  ({ row, missed, month, od } = res);
   render();
   if (!pingedOnLoad) {
     pingedOnLoad = true;
@@ -186,6 +191,7 @@ function render() {
   const day = holidayCard({ date: today(), holidays: state.holidays, worker: state.me.worker_type });
   if (s === 'in' && !day.closed && !offDay && !closed) notes.push(`${dayRuleText(today())} Check-in uses your location, so allow it when your browser asks.`);
   if (day.note) notes.push(day.note);
+  if (od) notes.push(odWindowText(od));
   if (missed) notes.push('You missed a check-out yesterday. It counts no hours until a fix request is approved.');
   $('#ci-text').textContent = busyText || text;
   $('#ci-note').textContent = notes.join(' ');

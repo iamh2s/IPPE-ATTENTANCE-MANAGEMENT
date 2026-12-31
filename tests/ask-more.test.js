@@ -37,7 +37,7 @@ const flush = () => new Promise((r) => setImmediate(r));
 const created = (k) => `${day(-1)}T0${k}:00:00Z`;
 
 beforeEach(() => {
-  const ids = ['#od-form', '#od-for-wrap', '#od-for', '#od-date', '#od-place', '#od-reason', '#ot-form', '#ot-for', '#ot-date', '#ot-from', '#ot-to', '#ot-note', '#pm-form', '#pm-date', '#pm-from', '#pm-to', '#pm-reason', '#pm-count', '#pm-warn', '#more-table tbody', '#ask-note', '#alert', '#status'];
+  const ids = ['#od-form', '#od-for-wrap', '#od-for', '#od-date', '#od-from', '#od-to', '#od-place', '#od-reason', '#ot-form', '#ot-for', '#ot-date', '#ot-from', '#ot-to', '#ot-note', '#pm-form', '#pm-date', '#pm-from', '#pm-to', '#pm-reason', '#pm-count', '#pm-warn', '#more-table tbody', '#ask-note', '#alert', '#status'];
   page = Object.fromEntries(ids.map((s) => [s, new N()]));
   globalThis.document = { activeElement: null, querySelector: (s) => page[s], createElement: (t) => new N(t) };
   STATE.me = { id: 'me', role: 'employee' };
@@ -85,24 +85,24 @@ test('AM-01 show reads the three lists with the server names; the list holds onl
 
 test('AM-02 an OD request sends request_od for myself; a supervisor can pick someone in their team', async () => {
   await open();
-  Object.assign(page['#od-date'], { value: workday(1, 1) }); Object.assign(page['#od-place'], { value: ' Site B, Hosur ' }); Object.assign(page['#od-reason'], { value: 'Pour supervision' });
+  Object.assign(page['#od-date'], { value: workday(1, 1) }); Object.assign(page['#od-from'], { value: '10:00' }); Object.assign(page['#od-to'], { value: '16:00' }); Object.assign(page['#od-place'], { value: ' Site B, Hosur ' }); Object.assign(page['#od-reason'], { value: 'Pour supervision' });
   await send('#od-form');
-  assert.deepEqual(calls('request_od')[0][1], { p: { att_date: workday(1, 1), place: 'Site B, Hosur', reason: 'Pour supervision' } });
+  assert.deepEqual(calls('request_od')[0][1], { p: { att_date: workday(1, 1), from: '10:00', to: '16:00', place: 'Site B, Hosur', reason: 'Pour supervision' } });
   assert.equal(page['#od-for-wrap'].hidden, true);
   STATE.me = { id: 'sup', role: 'supervisor' };
   STATE.profiles = [{ id: 'm1', full_name: 'Maya Team', supervisor_id: 'sup', active: true }, { id: 'm2', full_name: 'Off Team', supervisor_id: 'x', active: true }];
   await open();
   assert.equal(page['#od-for-wrap'].hidden, false);
   assert.deepEqual(page['#od-for'].kids.map((o) => o.value), ['', 'm1']);
-  Object.assign(page['#od-for'], { value: 'm1' }); Object.assign(page['#od-date'], { value: workday(1, 1) }); Object.assign(page['#od-place'], { value: 'Site C' }); Object.assign(page['#od-reason'], { value: 'Audit' });
+  Object.assign(page['#od-for'], { value: 'm1' }); Object.assign(page['#od-date'], { value: workday(1, 1) }); Object.assign(page['#od-from'], { value: '09:30' }); Object.assign(page['#od-to'], { value: '13:00' }); Object.assign(page['#od-place'], { value: 'Site C' }); Object.assign(page['#od-reason'], { value: 'Audit' });
   server.calls = [];
   await send('#od-form');
-  assert.deepEqual(calls('request_od')[0][1], { p: { employee_id: 'm1', att_date: workday(1, 1), place: 'Site C', reason: 'Audit' } });
+  assert.deepEqual(calls('request_od')[0][1], { p: { employee_id: 'm1', att_date: workday(1, 1), from: '09:30', to: '13:00', place: 'Site C', reason: 'Audit' } });
 });
 
 test('AM-03 a bad form sends nothing and says what to fix (OD without a place, overtime backwards, permission over 2 hours)', async () => {
   await open();
-  Object.assign(page['#od-date'], { value: workday(1, 1) }); Object.assign(page['#od-place'], { value: '' }); Object.assign(page['#od-reason'], { value: 'x' });
+  Object.assign(page['#od-date'], { value: workday(1, 1) }); Object.assign(page['#od-from'], { value: '10:00' }); Object.assign(page['#od-to'], { value: '16:00' }); Object.assign(page['#od-place'], { value: '' }); Object.assign(page['#od-reason'], { value: 'x' });
   await send('#od-form');
   assert.match(page['#alert'].textContent, /place/i);
   await send('#ot-form');
@@ -151,7 +151,7 @@ test('AM-06 Cancel calls the matching cancel RPC; a server refusal shows its own
   const cancel = page['#more-table tbody'].all().find((b) => b.tag === 'button' && /Cancel on-duty/.test(b.attrs['aria-label']));
   cancel.click(); await flush(); await flush();
   assert.deepEqual(calls('cancel_od')[0][1], { p_id: 1 });
-  Object.assign(page['#od-date'], { value: workday(1, 1) }); Object.assign(page['#od-place'], { value: 'S' }); Object.assign(page['#od-reason'], { value: 'R' });
+  Object.assign(page['#od-date'], { value: workday(1, 1) }); Object.assign(page['#od-from'], { value: '10:00' }); Object.assign(page['#od-to'], { value: '16:00' }); Object.assign(page['#od-place'], { value: 'S' }); Object.assign(page['#od-reason'], { value: 'R' });
   server.fail = 'overlap';
   await send('#od-form');
   assert.match(page['#alert'].textContent, /already have/);
@@ -199,4 +199,19 @@ test('AM-10 a waiting overtime entry made by the switch (auto) has no Cancel; a 
   assert.equal(cancels.length, 1, 'only the typed entry');
   cancels[0].click(); await flush(); await flush();
   assert.deepEqual(calls('cancel_overtime')[0][1], { p_id: 12 });
+});
+
+test('AM-R2 an OD with no From or To, or To after 6:30 PM, sends nothing and says what to fix; the page asks for both times', async () => {
+  await open();
+  const fillOd = (from, to) => { Object.assign(page['#od-date'], { value: workday(1, 1) }); Object.assign(page['#od-from'], { value: from }); Object.assign(page['#od-to'], { value: to }); Object.assign(page['#od-place'], { value: 'S' }); Object.assign(page['#od-reason'], { value: 'R' }); };
+  fillOd('', '16:00');
+  await send('#od-form');
+  assert.match(page['#alert'].textContent, /From/);
+  fillOd('10:00', '19:00');
+  await send('#od-form');
+  assert.match(page['#alert'].textContent, /6:30 PM/);
+  assert.equal(calls('request_od').length, 0);
+  const html = (await import('node:fs')).readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /<label class="field"><span>From<\/span><input id="od-from" type="time" required><\/label>/);
+  assert.match(html, /<label class="field"><span>To \(6:30 PM at the latest\)<\/span><input id="od-to" type="time" required max="18:30"><\/label>/);
 });

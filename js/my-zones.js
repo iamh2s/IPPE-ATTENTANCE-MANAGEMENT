@@ -4,14 +4,19 @@
 // The line of words under the map is the answer for everyone, and the only one for keyboard and screen-reader users: shapes are no Tab stops.
 import { rpc } from './api.js';
 import { $, run } from './dom.js';
+import { odWindowText } from './extra-rules.js';
 import { here, whereError, accuracyText, accuracyOk, distanceM } from './geo.js';
 
 const GUIDE = ' The map is a guide; check-in decides.';
 const metres = (m) => (m < 1000 ? `${Math.max(1, Math.round(m))} m` : `${(m / 1000).toFixed(1)} km`);
 
-/** The answer in words. zones: [{ name, lat, lng, radius_m }]; pos: { lat, lng, accuracy } or { error }; onOd: the server says OD today. */
-export function zoneLine({ zones, pos, onOd }) {
-  if (onOd) return `You are on OD today, so you can check in anywhere.${GUIDE}`;
+/** The answer in words. zones: [{ name, lat, lng, radius_m }]; pos: { lat, lng, accuracy } or { error }; od: { from, to } when an OD is approved today (Spec R2), else null. */
+export function zoneLine({ zones, pos, od }) {
+  // On OD the window comes first; after it the zone rule applies again, so the usual answer follows.
+  return od ? `${odWindowText(od)} ${zoneAnswer({ zones, pos })}` : zoneAnswer({ zones, pos });
+}
+
+function zoneAnswer({ zones, pos }) {
   if (!zones.length) return `No work zones are set for you yet.${GUIDE}`;
   if (!pos || pos.error) return `Your location is off, so only the zones are shown. ${whereError(pos?.error)}${GUIDE}`;
   const acc = accuracyText(pos.accuracy);
@@ -26,7 +31,7 @@ export function zoneLine({ zones, pos, onOd }) {
 
 let map = null; // the map, once it has loaded; the words work without it
 let zones = [];
-let onOd = false;
+let od = null;
 let checking = false;
 
 async function check() {
@@ -35,7 +40,7 @@ async function check() {
   $('#zm-line').textContent = 'Finding your location...';
   try {
     const pos = await here();
-    $('#zm-line').textContent = zoneLine({ zones, pos, onOd });
+    $('#zm-line').textContent = zoneLine({ zones, pos, od });
     const acc = pos.error ? '' : accuracyText(pos.accuracy);
     map?.pins(pos.error ? [] : [{ key: 'me', lat: pos.lat, lng: pos.lng, label: acc ? `You are here (${acc})` : 'You are here', dot: true }], false);
     map?.fitAll();
@@ -48,7 +53,7 @@ async function open() {
   const res = await run(() => rpc('my_zones'), $('#zm-open'));
   if (!res) return;
   zones = Array.isArray(res.zones) ? res.zones : [];
-  onOd = res.on_od_today === true;
+  od = res.od?.from !== undefined ? res.od : null;
   $('#zm-open').hidden = true;
   $('#zm-again').hidden = false;
   $('#zm-again').focus(); // the pressed button is gone: keep focus on the page's next button

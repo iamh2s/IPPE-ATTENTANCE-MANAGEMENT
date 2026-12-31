@@ -1,5 +1,5 @@
 // Requests: "fix my times", leave, on-duty (OD), overtime, permission and holiday-work requests in one list.
-// HR decides everything; a supervisor decides only OD and overtime, for their own team, and never sees holiday work.
+// HR decides everything; a supervisor decides only overtime, for their own team, and never sees holiday work. An OD is HR's alone (Spec R2): a supervisor can ask for one but not decide it.
 // The server says who may decide (can_decide) and what each person sees.
 import { rpc, state } from './api.js';
 import { invalidate } from './dashboard.js';
@@ -106,7 +106,7 @@ async function refresh() {
   }
 }
 
-// Who is waiting on whom: a supervisor decides only OD and overtime, so on every other kind the answer is HR.
+// Who is waiting on whom: a supervisor decides only overtime, so on every other kind the answer is HR.
 function waitingText(r) {
   if (r.status !== 'pending') return '';
   const me = state.me;
@@ -168,7 +168,7 @@ function render() {
         el(
           'td',
           { class: 'acts' },
-          r.can_decide && r.status === 'pending'
+          r.can_decide && r.status === 'pending' && !(kind === 'od' && state.me.role === 'supervisor') // an OD is HR's alone; the server says the same
             ? [
                 el('button', { type: 'button', class: 'btn small', 'aria-label': `Approve ${r.full_name}, ${k.aria(r)}`, onclick: () => decide(row, true) }, 'Approve'),
                 el('button', { type: 'button', class: 'btn small', 'aria-label': `Reject ${r.full_name}, ${k.aria(r)}`, onclick: () => decide(row, false) }, 'Reject'),

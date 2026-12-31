@@ -564,3 +564,17 @@ test('K-R3d the line after Check in says it too for an hour-late check-in, and n
   await flush();
   assert.doesNotMatch(page['#status'].textContent, /deducted/);
 });
+
+// ---- Spec R2: an OD with a time window ----
+test('K-R2a the card says the OD window when my_zones gives one, and says nothing about OD when it does not or cannot answer', async () => {
+  server.reply.my_zones = { zones: [], od: { from: '10:00', to: '16:00' } };
+  await card();
+  assert.match(page['#ci-note'].textContent, /OD today, 10:00 AM to 4:00 PM: check-in works anywhere in this time\. After 4:00 PM, be inside a work zone or you are checked out\./);
+  server.reply.my_zones = { zones: [], od: null };
+  await card();
+  assert.doesNotMatch(page['#ci-note'].textContent, /OD today/);
+  server.fail = { my_zones: 'network' };
+  await card();
+  assert.doesNotMatch(page['#ci-note'].textContent, /OD today/);
+  assert.match(page['#ci-text'].textContent, /./, 'the card still works when my_zones fails');
+});

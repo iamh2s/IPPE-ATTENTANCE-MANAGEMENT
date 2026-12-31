@@ -32,10 +32,19 @@ const window7to90 = (date, today) => {
   return '';
 };
 
-export function odProblem({ date, place, reason, today, holidays = new Set() }) {
+export function odProblem({ date, from, to, place, reason, today, holidays = new Set() }) {
   const off = real(date) && isOffDay(date, holidays) ? 'On-duty cannot be asked for a Sunday or a company holiday. If you work on one, HR marks you present.' : '';
-  return window7to90(date, today) || off || text('place', place, 100) || text('reason', reason, REASON_MAX);
+  return window7to90(date, today) || off || odTimesProblem(from, to) || text('place', place, 100) || text('reason', reason, REASON_MAX);
 }
+
+// The OD window (Spec R2): both times, To after From, and no later than 6:30 PM. The server checks again.
+const odTimesProblem = (from, to) => {
+  if (hm(from) === null) return 'Enter the time you start on duty (From).';
+  if (hm(to) === null) return 'Enter the time you finish on duty (To).';
+  if (hm(to) <= hm(from)) return 'To must be after From, on the same day.';
+  if (hm(to) > EVENING_MIN) return 'On duty can end at 6:30 PM at the latest.';
+  return '';
+};
 
 const OT_START = EVENING_MIN; // the work day ends at 6:30 PM; request_overtime refuses an earlier start (overtime_outside)
 
@@ -69,7 +78,14 @@ export function permissionsInMonth(list, date) {
   return { used, free: FREE_PERMISSIONS, over, text: `Permissions this month: ${used} of ${FREE_PERMISSIONS} free`, warning: over ? 'This permission will cost half a day.' : '' };
 }
 
-export const odText = (r) => `On duty at ${r.place}`;
+/** An OD in a list: the place, and the times when the request has them (requests made before the window existed do not). */
+export const odText = (r) => `On duty at ${r.place}${r.from && r.to ? `, ${hm12(r.from)} to ${hm12(r.to)}` : ''}`;
+
+/** What the check-in card and "Show my zones" say on a day with an approved OD. od: { from, to } from my_zones, 'HH:MM' (null on a request without times). */
+export const odWindowText = (od) =>
+  od.from && od.to
+    ? `OD today, ${hm12(od.from)} to ${hm12(od.to)}: check-in works anywhere in this time. After ${hm12(od.to)}, be inside a work zone or you are checked out.`
+    : 'OD today: check-in works anywhere all day.';
 /** What the approver checks an overtime request against: the day's check-in and check-out, read live by the server. */
 export function overtimeDayText(r) {
   if (r.auto) return timesText(r); // made by the switch: first ON, last OFF, last seen inside

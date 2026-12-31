@@ -1,7 +1,7 @@
 // Slice O and P forms, pure rules: OD request, overtime entry, permission (js/extra-rules.js). The server checks everything again.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { odProblem, overtimeProblem, permissionProblem, permissionsInMonth, FREE_PERMISSIONS, odText, overtimeText, permissionText, minutesBetween } from '../js/extra-rules.js';
+import { odWindowText, odProblem, overtimeProblem, permissionProblem, permissionsInMonth, FREE_PERMISSIONS, odText, overtimeText, permissionText, minutesBetween } from '../js/extra-rules.js';
 
 const T = '2026-12-17'; // a Thursday
 const HOL = new Set(['2026-12-25']);
@@ -13,7 +13,7 @@ test('EX-01 minutesBetween reads HH:MM; empty or backwards is 0', () => {
 });
 
 test('EX-02 OD: a day from 7 back to 90 ahead, a place and a reason in plain text', () => {
-  const ok = { date: T, place: 'Site B, Hosur', reason: 'Pour supervision', today: T };
+  const ok = { date: T, from: '10:00', to: '16:00', place: 'Site B, Hosur', reason: 'Pour supervision', today: T };
   assert.equal(odProblem(ok), '');
   assert.match(odProblem({ ...ok, date: '2026-12-09' }), /7 days/);
   assert.match(odProblem({ ...ok, date: '2027-03-18' }), /90 days/);
@@ -65,13 +65,14 @@ test('EX-05 permissions in the calendar month: waiting and approved count, rejec
 });
 
 test('EX-06 plain-words texts for the lists', () => {
-  assert.equal(odText({ place: 'Site B, Hosur' }), 'On duty at Site B, Hosur');
+  assert.equal(odText({ place: 'Site B, Hosur' }), 'On duty at Site B, Hosur', 'an old request has no times');
+  assert.equal(odText({ place: 'Site B, Hosur', from: '10:00', to: '16:00' }), 'On duty at Site B, Hosur, 10:00 AM to 4:00 PM');
   assert.equal(overtimeText({ from: '18:00', to: '21:30', minutes: 210 }), 'Overtime 6:00 PM to 9:30 PM (3 h 30 min)');
   assert.equal(permissionText({ from: '10:00', to: '11:30', minutes: 90 }), 'Permission 10:00 AM to 11:30 AM (1 h 30 min)');
 });
 
 test('EX-07 OD is not offered for a Sunday or a company holiday', () => {
-  const base = { place: 'Site B', reason: 'Pour', today: '2026-12-16' };
+  const base = { from: '10:00', to: '16:00', place: 'Site B', reason: 'Pour', today: '2026-12-16' };
   assert.match(odProblem({ ...base, date: '2026-12-20' }), /Sunday or a company holiday/); // a Sunday
   assert.match(odProblem({ ...base, date: '2026-12-25', holidays: new Set(['2026-12-25']) }), /Sunday or a company holiday/);
   assert.equal(odProblem({ ...base, date: '2026-12-25' }), ''); // not a listed holiday here
@@ -134,4 +135,23 @@ test('EX-23 an entry made by the switch reads as hours (HR\'s say so) with its t
   return import('../js/extra-rules.js').then(({ overtimeDayText }) => {
     assert.equal(overtimeDayText(auto), 'ON 6:40 PM, last OFF 8:10 PM, last seen inside 8:05 PM');
   });
+});
+
+// ---------- Spec R2: OD with a time window ----------
+test('EX-R2a the OD form needs From and To: both times, To after From, and no later than 6:30 PM', () => {
+  const ok = { date: T, from: '10:00', to: '16:00', place: 'Site B', reason: 'Pour', today: T };
+  assert.equal(odProblem(ok), '');
+  assert.match(odProblem({ ...ok, from: '' }), /From/);
+  assert.match(odProblem({ ...ok, to: '' }), /To/);
+  assert.match(odProblem({ ...ok, to: '10:00' }), /To must be after From/);
+  assert.match(odProblem({ ...ok, to: '09:30' }), /To must be after From/);
+  assert.match(odProblem({ ...ok, to: '18:31' }), /6:30 PM/);
+  assert.equal(odProblem({ ...ok, from: '09:00', to: '18:30' }), '', '6:30 PM itself is allowed');
+  assert.match(odProblem({ ...ok, from: '18:00', to: '19:00' }), /6:30 PM/);
+});
+
+test('EX-R2b the sentence for an approved OD day: the window, anywhere inside it, a work zone after it', () => {
+  assert.equal(odWindowText({ from: '10:00', to: '16:00' }), 'OD today, 10:00 AM to 4:00 PM: check-in works anywhere in this time. After 4:00 PM, be inside a work zone or you are checked out.');
+  assert.equal(odWindowText({ from: '09:00:00', to: '18:30:00' }), 'OD today, 9:00 AM to 6:30 PM: check-in works anywhere in this time. After 6:30 PM, be inside a work zone or you are checked out.');
+  assert.equal(odWindowText({ from: null, to: null }), 'OD today: check-in works anywhere all day.', 'an old request without times covers the whole day');
 });

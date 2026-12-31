@@ -463,3 +463,29 @@ test('RP-02 no position fields, no link; and a row that shows no check-in time n
   await open();
   assert.equal(links().length, 0, 'a time fix, leave and on-duty row show no check-in time, so no position');
 });
+
+// ---------- Spec R2: only HR decides an OD; every OD list shows its times ----------
+test('R-R2a a supervisor gets no Approve or Reject on an OD (even if the server said can_decide), and the row says HR decides; HR still does', async () => {
+  server.list = [];
+  server.ods = [od({ can_decide: true, from: '10:00', to: '16:00' })];
+  STATE.me = { id: 'sup', role: 'supervisor' };
+  try {
+    await open();
+    assert.equal(page['#req-table tbody'].kids[0].all().filter((b) => b.tag === 'button').length, 0);
+    assert.match(page['#req-table tbody'].kids[0].text(), /HR decides this one/);
+    STATE.me = { id: 'hr1', role: 'hr' };
+    await open();
+    assert.equal(page['#req-table tbody'].kids[0].all().filter((b) => b.tag === 'button').length, 2);
+  } finally {
+    STATE.me = { id: 'boss' };
+  }
+});
+
+test('R-R2b the approvals list shows the OD times, and an old OD without times still reads as before', async () => {
+  server.list = [];
+  server.ods = [od({ id: 1, from: '10:00', to: '16:00' }), od({ id: 2, full_name: 'Old Request' })];
+  await open();
+  const rows = page['#req-table tbody'].kids.map((r) => r.text());
+  assert.match(rows.find((r) => /Omar/.test(r)), /On duty at Site B, Hosur, 10:00 AM to 4:00 PM, asked by Sam Supervisor/);
+  assert.match(rows.find((r) => /Old Request/.test(r)), /On duty at Site B, Hosur, asked by/);
+});

@@ -37,7 +37,7 @@ beforeEach(() => {
   globalThis.document = { querySelector: (s) => page[s], getElementById: (s) => page[`#${s}`] };
   reads = []; // each call to the phone's location is kept until the test answers it
   Object.defineProperty(globalThis, 'navigator', { configurable: true, writable: true, value: { geolocation: { getCurrentPosition: (ok) => reads.push(ok) } } });
-  globalThis.__mg = { rpc: async () => ({ zones: [HQ], on_od_today: false }) };
+  globalThis.__mg = { rpc: async () => ({ zones: [HQ], od: null }) };
 });
 const answer = (i = 0) => reads[i]({ coords: { latitude: HQ.lat, longitude: HQ.lng, accuracy: 12.3 } });
 
@@ -70,8 +70,8 @@ test('MQ-02 pressing Check again while a read is running does not start a second
 test('MQ-03 a position exactly on a zone\'s edge is inside it, as the server decides (distance <= radius)', () => {
   const pos = { lat: HQ.lat + 0.001, lng: HQ.lng, accuracy: 10 };
   const zone = { ...HQ, radius_m: distanceM(pos.lat, pos.lng, HQ.lat, HQ.lng) };
-  assert.match(zoneLine({ zones: [zone], pos, onOd: false }), /^You are inside Head office /);
-  assert.match(zoneLine({ zones: [{ ...zone, radius_m: zone.radius_m - 1e-6 }], pos, onOd: false }), /outside Head office/);
+  assert.match(zoneLine({ zones: [zone], pos, od: null }), /^You are inside Head office /);
+  assert.match(zoneLine({ zones: [{ ...zone, radius_m: zone.radius_m - 1e-6 }], pos, od: null }), /outside Head office/);
 });
 
 test('MQ-04 the check-in screen starts the Show my zones button (its init calls my-zones init), or the card is a dead button', () => {

@@ -149,7 +149,7 @@
       <li data-for="sup"><a class="btn" href="#requests" aria-describedby="q-req-sup">Requests waiting for you</a><span id="q-req-sup" class="note">Approve OD and overtime within 7 days. After that, HR decides.</span></li>
       <li data-for="own"><a class="btn" href="#my" data-focus="leave-h" aria-describedby="q-leave">Ask for leave</a><span id="q-leave" class="note">HR decides.</span></li>
       <li data-for="own"><a class="btn" href="#my" data-focus="pm-h" aria-describedby="q-pm">Ask for permission</a><span id="q-pm" class="note">Up to 2 hours. 2 free a month. From the 3rd, half a day is cut.</span></li>
-      <li data-for="own"><a class="btn" href="#my" data-focus="od-h" aria-describedby="q-od">On duty (OD)</a><span id="q-od" class="note">Working at another site. Your supervisor approves.</span></li>
+      <li data-for="own"><a class="btn" href="#my" data-focus="od-h" aria-describedby="q-od">On duty (OD)</a><span id="q-od" class="note">Working at another site, for set hours. HR approves.</span></li>
       <li data-for="own"><a class="btn" href="#my" data-focus="fix-h" aria-describedby="q-fix">Fix my times</a><span id="q-fix" class="note">A wrong or missing time in the last 31 days. HR approves.</span></li>
       <li data-for="labour"><a class="btn" href="#my" data-focus="more-wrap" aria-describedby="q-ot">My overtime</a><span id="q-ot" class="note">After 6:30 PM your switch time is overtime. Your supervisor approves. Every 8 approved hours = 1 comp-off day.</span></li>
       <li data-for="own"><a class="btn" href="#my">My attendance</a></li>
@@ -296,10 +296,12 @@
 
     <form id="od-form" class="card no-print" autocomplete="off">
       <h3 id="od-h" tabindex="-1">On duty away from the office (OD)</h3>
-      <p class="note">Working at another site? Ask here (not for Sundays or company holidays). When it is approved, the day is marked OD and you can check in from the site.</p>
+      <p class="note">Working at another site? Ask here (not for Sundays or company holidays). HR approves it. When it is approved, the day is marked OD and, from the start time to the end time, you can check in from the site. After the end time, be inside a work zone or you are checked out.</p>
       <div class="grid">
         <label class="field" id="od-for-wrap" hidden><span>For</span><select id="od-for"></select></label>
         <label class="field"><span>Day</span><input id="od-date" type="date" required></label>
+        <label class="field"><span>From</span><input id="od-from" type="time" required></label>
+        <label class="field"><span>To (6:30 PM at the latest)</span><input id="od-to" type="time" required max="18:30"></label>
         <label class="field"><span>Place</span><input id="od-place" type="text" required maxlength="100"></label>
         <label class="field"><span>Reason</span><input id="od-reason" type="text" required maxlength="300"></label>
       </div>
@@ -505,7 +507,7 @@
   <!-- Requests to fix times: supervisor (own team), HR -->
   <section id="sec-requests" hidden aria-labelledby="h-requests">
     <h2 id="h-requests" tabindex="-1">Requests</h2>
-    <p class="note no-print">People ask here to fix a wrong or missing time, for leave (a comp-off day is leave with code CO), on-duty (OD), overtime or a permission. HR decides every request. A supervisor decides on-duty and overtime for their own team. Approved leave is marked on each working day that is not marked yet; an approved on-duty or permission request marks that day.</p>
+    <p class="note no-print">People ask here to fix a wrong or missing time, for leave (a comp-off day is leave with code CO), on-duty (OD), overtime or a permission. HR decides every request. A supervisor decides overtime for their own team; on-duty (OD) is HR's alone. Approved leave is marked on each working day that is not marked yet; an approved on-duty or permission request marks that day.</p>
     <div class="bar no-print">
       <label class="field"><span>Show</span><select id="req-filter">
         <option value="pending">Waiting</option>

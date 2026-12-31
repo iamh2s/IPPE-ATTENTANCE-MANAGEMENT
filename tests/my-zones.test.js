@@ -15,6 +15,7 @@ register(
 );
 
 const { zoneLine, init } = await import('../js/my-zones.js');
+const OD = { from: '10:00', to: '16:00' }; // my_zones: an approved OD today, in HH:MM
 const HQ = { name: 'Head office', lat: 12.9716, lng: 77.5946, radius_m: 150 };
 const SITE = { name: 'Site B', lat: 13.05, lng: 80.2, radius_m: 300 };
 const M = 111194.93; // metres in a degree of latitude
@@ -42,7 +43,7 @@ beforeEach(() => {
   maps = [];
   geoCalls = 0;
   geo = { latitude: HQ.lat, longitude: HQ.lng, accuracy: 12.3 };
-  answer = { zones: [HQ, SITE], on_od_today: false };
+  answer = { zones: [HQ, SITE], od: null };
   Object.defineProperty(globalThis, 'navigator', { configurable: true, writable: true, value: { geolocation: { getCurrentPosition: (ok, bad) => { geoCalls++; return geo ? ok({ coords: geo }) : bad({ code: 1 }); } } } });
   globalThis.__mz = {
     imports: 0,
@@ -58,53 +59,54 @@ beforeEach(() => {
 
 // ---------- the words ----------
 test('QZ-01 inside a zone: "You are inside <zone> (±13 m)." and the guide line', () => {
-  assert.equal(zoneLine({ zones: [HQ, SITE], pos: { lat: HQ.lat, lng: HQ.lng, accuracy: 13 }, onOd: false }), 'You are inside Head office (±13 m). The map is a guide; check-in decides.');
+  assert.equal(zoneLine({ zones: [HQ, SITE], pos: { lat: HQ.lat, lng: HQ.lng, accuracy: 13 }, od: null }), 'You are inside Head office (±13 m). The map is a guide; check-in decides.');
 });
 
 test('QZ-02 outside: about N m to the circle\'s edge of the nearest zone, not to its centre', () => {
-  const line = zoneLine({ zones: [HQ, SITE], pos: north(390), onOd: false });
+  const line = zoneLine({ zones: [HQ, SITE], pos: north(390), od: null });
   assert.match(line, /^You are about 240 m outside Head office \(±13 m\)\./);
   assert.match(line, GUIDE);
-  assert.match(zoneLine({ zones: [HQ], pos: north(150 + 1500), onOd: false }), /about 1\.5 km outside Head office/);
-  assert.match(zoneLine({ zones: [HQ], pos: north(150.2), onOd: false }), /about 1 m outside/, 'never "0 m outside"');
+  assert.match(zoneLine({ zones: [HQ], pos: north(150 + 1500), od: null }), /about 1\.5 km outside Head office/);
+  assert.match(zoneLine({ zones: [HQ], pos: north(150.2), od: null }), /about 1 m outside/, 'never "0 m outside"');
 });
 
 test('QZ-03 the nearest zone is named, and inside beats outside; two zones that hold the person: the nearer centre, as check-in picks', () => {
-  assert.match(zoneLine({ zones: [SITE, HQ], pos: north(300), onOd: false }), /outside Head office/);
+  assert.match(zoneLine({ zones: [SITE, HQ], pos: north(300), od: null }), /outside Head office/);
   const wide = { name: 'Whole campus', lat: HQ.lat + 0.0005, lng: HQ.lng, radius_m: 2000 };
-  assert.match(zoneLine({ zones: [wide, HQ], pos: north(10), onOd: false }), /^You are inside Head office /, 'the centre nearer to the person');
-  assert.match(zoneLine({ zones: [HQ, { ...HQ, name: 'Edge', lat: HQ.lat + 0.001 }], pos: north(5), onOd: false }), /inside Head office/);
+  assert.match(zoneLine({ zones: [wide, HQ], pos: north(10), od: null }), /^You are inside Head office /, 'the centre nearer to the person');
+  assert.match(zoneLine({ zones: [HQ, { ...HQ, name: 'Edge', lat: HQ.lat + 0.001 }], pos: north(5), od: null }), /inside Head office/);
 });
 
 test('QZ-04 location off: only the zones are shown, with what to do; no position, no distance', () => {
   for (const error of ['denied', 'timeout', 'unavailable']) {
-    const line = zoneLine({ zones: [HQ], pos: { error }, onOd: false });
+    const line = zoneLine({ zones: [HQ], pos: { error }, od: null });
     assert.match(line, /^Your location is off, so only the zones are shown\. /);
     assert.doesNotMatch(line, /inside|outside/);
     assert.match(line, GUIDE);
   }
-  assert.match(zoneLine({ zones: [HQ], pos: { error: 'denied' }, onOd: false }), /Allow location for this site/);
+  assert.match(zoneLine({ zones: [HQ], pos: { error: 'denied' }, od: null }), /Allow location for this site/);
 });
 
 test('QZ-04b a fix too rough for check-in (over 150 m, the server\'s limit) never claims inside or outside: it says to move and check again', () => {
-  const rough = (accuracy, lat = HQ.lat) => zoneLine({ zones: [HQ], pos: { lat, lng: HQ.lng, accuracy }, onOd: false });
+  const rough = (accuracy, lat = HQ.lat) => zoneLine({ zones: [HQ], pos: { lat, lng: HQ.lng, accuracy }, od: null });
   assert.equal(rough(151), 'Your location is too rough for check-in (±151 m). Move somewhere with a clear view of the sky and press Check again.');
   assert.doesNotMatch(rough(300), /inside|outside/);
   assert.doesNotMatch(rough(151, north(900).lat), /inside|outside/, 'far from the zone too');
   assert.match(rough(150), /^You are inside Head office \(±150 m\)/, 'exactly 150 m is still usable, as accuracyOk says');
-  assert.match(zoneLine({ zones: [HQ], pos: { lat: HQ.lat, lng: HQ.lng }, onOd: false }), /^Your location is too rough for check-in\. /, 'no accuracy at all is not usable either');
-  assert.match(zoneLine({ zones: [HQ], pos: { lat: HQ.lat, lng: HQ.lng, accuracy: 300 }, onOd: true }), /^You are on OD today/, 'on OD the zone rule does not apply, so the OD line wins');
-  assert.match(zoneLine({ zones: [], pos: { lat: HQ.lat, lng: HQ.lng, accuracy: 300 }, onOd: false }), /^No work zones/);
+  assert.match(zoneLine({ zones: [HQ], pos: { lat: HQ.lat, lng: HQ.lng }, od: null }), /^Your location is too rough for check-in\. /, 'no accuracy at all is not usable either');
+  assert.match(zoneLine({ zones: [HQ], pos: { lat: HQ.lat, lng: HQ.lng, accuracy: 300 }, od: OD }), /^OD today, 10:00 AM to 4:00 PM: check-in works anywhere in this time\. After 4:00 PM, be inside a work zone or you are checked out\. /, 'on OD the window comes first, then where you are');
+  assert.match(zoneLine({ zones: [], pos: { lat: HQ.lat, lng: HQ.lng, accuracy: 300 }, od: null }), /^No work zones/);
 });
 
 test('QZ-05 no zones: said in words; and OD: you can check in anywhere, even with zones or no position', () => {
-  assert.match(zoneLine({ zones: [], pos: north(0), onOd: false }), /^No work zones are set for you yet\./);
-  assert.match(zoneLine({ zones: [HQ], pos: north(900), onOd: true }), /^You are on OD today, so you can check in anywhere\./);
-  assert.match(zoneLine({ zones: [], pos: { error: 'denied' }, onOd: true }), /^You are on OD today/);
+  assert.match(zoneLine({ zones: [], pos: north(0), od: null }), /^No work zones are set for you yet\./);
+  assert.match(zoneLine({ zones: [HQ], pos: north(900), od: OD }), /^OD today, 10:00 AM to 4:00 PM: check-in works anywhere in this time\. After 4:00 PM, be inside a work zone or you are checked out\. You are about 750 m outside Head office/);
+  assert.match(zoneLine({ zones: [], pos: { error: 'denied' }, od: OD }), /^OD today, 10:00 AM to 4:00 PM/);
+  assert.match(zoneLine({ zones: [HQ], pos: north(0), od: { from: null, to: null } }), /^OD today: check-in works anywhere all day\./, 'an old OD without times is the whole day');
 });
 
 test('QZ-06 a name with markup is only words', () => {
-  assert.match(zoneLine({ zones: [{ ...HQ, name: '<img src=x onerror=alert(1)>' }], pos: north(0), onOd: false }), /^You are inside <img src=x onerror=alert\(1\)> /);
+  assert.match(zoneLine({ zones: [{ ...HQ, name: '<img src=x onerror=alert(1)>' }], pos: north(0), od: null }), /^You are inside <img src=x onerror=alert\(1\)> /);
 });
 
 // ---------- the screen ----------
@@ -170,17 +172,17 @@ test('QZ-11 location off: the zones are still drawn, no dot, and the line says s
 });
 
 test('QZ-12 no zones and OD today are said in words, and the map still opens', async () => {
-  answer = { zones: [], on_od_today: false };
+  answer = { zones: [], od: null };
   init();
   await page['#zm-open'].click();
   await flush();
   assert.match(page['#zm-line'].textContent, /^No work zones are set for you yet\./);
   assert.equal(maps[0].zones.length, 0);
-  answer = { zones: [HQ], on_od_today: true };
+  answer = { zones: [HQ], od: OD };
   await page['#zm-open'].click();
   await page['#zm-again'].click();
   await flush();
-  assert.match(page['#zm-line'].textContent, /^You are on OD today/);
+  assert.match(page['#zm-line'].textContent, /^OD today, 10:00 AM to 4:00 PM: check-in works anywhere/);
 });
 
 test('QZ-13 if the map cannot load, the box stays hidden, a note says so, and the words still answer', async () => {

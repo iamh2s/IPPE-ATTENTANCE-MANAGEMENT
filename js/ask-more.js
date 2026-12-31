@@ -100,12 +100,12 @@ async function send(form, name, call, ok) {
 
 async function sendOd(ev) {
   ev.preventDefault();
-  const f = { date: $('#od-date').value, place: $('#od-place').value, reason: $('#od-reason').value };
+  const f = { date: $('#od-date').value, from: $('#od-from').value, to: $('#od-to').value, place: $('#od-place').value, reason: $('#od-reason').value };
   const problem = odProblem({ ...f, today: today(), holidays: state.holidays });
   if (problem) return fail(problem);
   const who = $('#od-for').value;
   await send('#od-form', 'od', async () => {
-    await rpc('request_od', { p: { ...(who && { employee_id: who }), att_date: f.date, place: f.place.trim(), reason: f.reason.trim() } });
+    await rpc('request_od', { p: { ...(who && { employee_id: who }), att_date: f.date, from: f.from, to: f.to, place: f.place.trim(), reason: f.reason.trim() } });
     $('#od-place').value = '';
     $('#od-reason').value = '';
   }, 'On-duty request sent. When it is approved, the day is marked OD.');
