@@ -54,6 +54,7 @@ beforeEach(() => {
       calls.push(name);
       argsSeen.push([name, args]);
       if (name === 'get_checkins') return structuredClone(server.rows);
+      if (name === 'get_attendance' && !server.fail?.[name]) return structuredClone(server.marks ?? []); // the person's marks for the month
       if (server.fail?.[name]) throw Object.assign(new Error(name), { code: server.fail[name] });
       return structuredClone(server.reply[name]);
     },
@@ -658,4 +659,48 @@ test('K-S6 an automatic check-out (a ping answers with a check_out) stops the se
   a.send();
   await flush(); await flush();
   assert.deepEqual(a.log, ['add', 'remove']);
+});
+
+// ---- F1 fix: a day marked PERM or HL costs nothing, as in payroll; unknown marks say nothing ----
+test('K-F1a a PERM day at 10:30: the card, the line after Check in and the notes after switching OFF say no deduction', async () => {
+  at('2026-12-23T06:00:00Z');
+  server.marks = [{ att_date: '2026-12-23', status: 'PERM' }];
+  await card({ rows: [lateRow('2026-12-23', '05:00')] }); // 10:30 AM
+  assert.match(page['#ci-text'].textContent, /\(late\)/);
+  assert.doesNotMatch(page['#ci-text'].textContent, /deducted/);
+  await card();
+  server.reply.check_in = lateRow('2026-12-23', '05:00');
+  page['#ci-sw'].click();
+  await flush();
+  assert.doesNotMatch(page['#status'].textContent, /deducted/);
+  await card({ rows: [row({ att_date: '2026-12-23', check_in: '2026-12-23T05:00:00Z', check_out: '2026-12-23T12:00:00Z' })] });
+  assert.doesNotMatch(page['#ci-text'].textContent + page['#ci-note'].textContent, /deducted/);
+  assert.equal(argsSeen.filter(([n_]) => n_ === 'get_attendance').at(-1)[1].p_from, '2026-12-01', 'marks are read from the 1st of the month');
+});
+
+test('K-F1b an earlier PERM day does not count toward the 3rd late', async () => {
+  at('2026-12-23T06:00:00Z');
+  server.marks = [{ att_date: '2026-12-21', status: 'PERM' }];
+  await card({ rows: [lateRow('2026-12-21', '04:00'), lateRow('2026-12-22', '04:00'), lateRow('2026-12-23', '04:00')] });
+  assert.doesNotMatch(page['#ci-text'].textContent, /deducted/, 'only the 2nd late counts');
+  server.marks = [{ att_date: '2026-12-21', status: 'CL' }];
+  await card({ rows: [lateRow('2026-12-21', '04:00'), lateRow('2026-12-22', '04:00'), lateRow('2026-12-23', '04:00')] });
+  assert.match(page['#ci-text'].textContent, /3rd late/, 'a leave day with a check-in still counts, as in payroll');
+});
+
+test('K-F1c when the marks cannot be read, no deduction is shown (and the card still works)', async () => {
+  at('2026-12-23T06:00:00Z');
+  server.fail = { get_attendance: 'network' };
+  await card({ rows: [lateRow('2026-12-23', '04:30')] });
+  assert.match(page['#ci-text'].textContent, /Checked in at 10:00 AM \(late\)\./);
+  assert.doesNotMatch(page['#ci-text'].textContent, /deducted/);
+});
+
+test('K-F1d after switching OFF the notes keep saying the deduction (1 hour late and the 3rd late)', async () => {
+  at('2026-12-23T13:00:00Z');
+  const out = (d, i) => row({ att_date: d, check_in: `${d}T${i}:00Z`, check_out: `${d}T12:00:00Z` });
+  await card({ rows: [out('2026-12-23', '04:30')] });
+  assert.match(page['#ci-note'].textContent, /0\.5 day deducted \(1 hour late\)\./);
+  await card({ rows: [lateRow('2026-12-21', '04:00'), lateRow('2026-12-22', '04:00'), out('2026-12-23', '04:00')] });
+  assert.match(page['#ci-note'].textContent, /0\.5 day deducted \(3rd late\)\./);
 });

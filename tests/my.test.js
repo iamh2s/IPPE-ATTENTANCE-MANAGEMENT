@@ -43,7 +43,7 @@ beforeEach(() => {
     rpc: async (name, args) => {
       server.calls.push([name, args]);
       if (server.fail[name]) throw Object.assign(new Error(name), { code: server.fail[name] });
-      if (name === 'get_attendance') return [{ employee_id: 'u1', att_date: `${YM}-02`, status: 'P' }];
+      if (name === 'get_attendance') return server.marks ?? [{ employee_id: 'u1', att_date: `${YM}-02`, status: 'P' }];
       if (name === 'get_comp_off') return [{ balance: 0 }];
       if (name === 'get_holiday_work_requests') return structuredClone(server.hw);
       if (name === 'get_checkins') return server.checkins ?? [{ employee_id: 'u1', att_date: `${YM}-02`, check_in: `${YM}-02T03:30:00Z`, check_out: `${YM}-02T11:30:00Z` }]; // 8 h
@@ -181,4 +181,21 @@ test('M-13 a saved position shows "View on Google Maps" and "±N m" on its own l
   server.checkins = [inAt(workday)];
   await open();
   assert.deepEqual(parentOfLink(page['#my-table tbody'].kids[Number(workday) - 1].kids[3]), [], 'no position, no link');
+});
+
+// ---- F1 fix: the day table says the late deduction by the same rule as payroll: not on a PERM or HL day ----
+test('M-F1 My attendance says 0.5 day deducted on a 1-hour-late day and on a 3rd late, and nothing on a PERM day', async () => {
+  const wd = [...Array(28)].map((_, i) => `${YM}-${String(i + 1).padStart(2, '0')}`).filter((d) => new Date(`${d}T00:00:00Z`).getUTCDay() !== 0);
+  const [a, b, c, d] = wd; // four working days
+  const ck = (day, utc) => ({ employee_id: 'u1', att_date: day, check_in: `${day}T${utc}:00Z`, check_out: `${day}T12:00:00Z` });
+  server.checkins = [ck(a, '04:00'), ck(b, '04:00'), ck(c, '04:00'), ck(d, '05:00')]; // 9:30 x3 (late), then 10:30 (1 hour late)
+  server.marks = [{ employee_id: 'u1', att_date: d, status: 'PERM' }];
+  await open();
+  const row = (day) => page['#my-table tbody'].kids.map(textOf)[Number(day.slice(8)) - 1];
+  assert.match(row(c), /0\.5 day deducted \(3rd late\)/);
+  assert.doesNotMatch(row(a) + row(b), /deducted/);
+  assert.doesNotMatch(row(d), /deducted/, 'a PERM day costs no late deduction');
+  server.marks = [];
+  await open();
+  assert.match(row(d), /0\.5 day deducted \(1 hour late\)/);
 });

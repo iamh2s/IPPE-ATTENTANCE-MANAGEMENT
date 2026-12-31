@@ -6,7 +6,7 @@ import { summarizeMonth, toCsv } from './report.js';
 import { isOffDay, holidayName } from './holidays-rules.js';
 import { FIELDS, WINDOW_DAYS, INVALID_REQUEST, canFix, fixProblem, fixArgs, changeText, statusLabel, askedOn } from './corrections.js';
 import { holidayWorkStatus } from './extra-rules.js';
-import { fmtTime, showTime, fmtHours, isLate, netMinutes, awayMinutes, dayNotes } from './hours.js';
+import { fmtTime, showTime, fmtHours, isLate, netMinutes, awayMinutes, dayNotes, lateCuts, cutText } from './hours.js';
 import * as ask from './ask.js';
 import * as askMore from './ask-more.js';
 
@@ -106,6 +106,7 @@ function render(allTime) {
   const { codes, codeOf, me } = state;
   const sum = summarizeMonth(records, codes);
   const byDate = new Map(records.map((r) => [r.att_date, r]));
+  const cuts = lateCuts(view.checkins, { marks: records, holidays: state.holidays }).byDate; // the payroll rule: not on a PERM or HL day
 
   $('#my-sum').replaceChildren(
     ...[
@@ -163,7 +164,7 @@ function render(allTime) {
         el('td', {}, at(t?.check_in), t && !isOffDay(d, state.holidays) && isLate(t.check_in) ? ' (late)' : '', el('span', { class: 'block' }, ...positionBits(t?.in_lat, t?.in_lng, t?.in_accuracy_m, fmtDate(d)))),
         el('td', {}, at(t?.check_out), t?.auto_out ? el('span', { class: 'muted' }, ' Auto') : ''),
         el('td', {}, awayMinutes(t) ? fmtHours(awayMinutes(t)) : ''),
-        el('td', {}, net !== null ? fmtHours(net) : '', dayNotes(t, today()).map((n) => el('span', { class: 'muted block' }, n))),
+        el('td', {}, net !== null ? fmtHours(net) : '', cuts.has(d) ? el('span', { class: 'muted block' }, cutText(cuts.get(d))) : '', dayNotes(t, today()).map((n) => el('span', { class: 'muted block' }, n))),
         el('td', {}, r?.note ?? '', view.work.has(d) && el('span', { class: 'muted block' }, `Holiday work: ${holidayWorkStatus(view.work.get(d))}`)),
         el('td', { class: 'no-print' }, canFix(d, today()) ? el('button', { type: 'button', class: 'btn small', 'aria-label': `Fix times for ${fmtDate(d)}`, onclick: () => startFix(d) }, 'Fix') : ''),
       );

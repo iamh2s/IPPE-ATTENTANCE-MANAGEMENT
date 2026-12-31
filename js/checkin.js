@@ -16,6 +16,7 @@ let row = null; // today's checkins row, or null
 let missed = false; // yesterday was left open
 let od = null; // an approved OD today: { from, to } (Spec R2), else null
 let month = []; // this month's checkins rows, to count the 3rd late
+let marks = null; // my marks this month ([{ att_date, status }]); null when they could not be read: no deduction is said then
 let zoneName = ''; // from the last check_in or ping_location answer
 let outside = false; // the last answer said inside === false (a missing value counts as not outside)
 let locNote = ''; // small location note (never a pop-up)
@@ -58,11 +59,12 @@ export function init(cb) {
 async function fetchToday() {
   const t = today();
   const first = `${t.slice(0, 8)}01`;
-  const [res, zones] = await Promise.all([
+  const [res, zones, mine] = await Promise.all([
     rpc('get_checkins', { p_from: first < addDays(t, -1) ? first : addDays(t, -1), p_to: addDays(t, 1), p_employee: state.me.id }),
     rpc('my_zones').catch(() => null), // only for the OD sentence: if it fails the card still works
+    rpc('get_attendance', { p_from: first, p_to: addDays(t, 1), p_employee: state.me.id }).catch(() => null), // HL and PERM days are not counted late, as in payroll
   ]);
-  return { row: res.find((r) => r.att_date === t) ?? null, missed: res.some((r) => isMissed(r, t)), month: res, od: zones?.od?.from !== undefined ? zones.od : null };
+  return { row: res.find((r) => r.att_date === t) ?? null, missed: res.some((r) => isMissed(r, t)), month: res, marks: Array.isArray(mine) ? mine : null, od: zones?.od?.from !== undefined ? zones.od : null };
 }
 
 // Re-read without run(): run() clears the message line, and a refusal must stay on screen.
@@ -71,7 +73,7 @@ async function quiet() {
   try {
     const r = await fetchToday();
     if (!ok()) return;
-    ({ row, missed, month, od } = r);
+    ({ row, missed, month, od, marks } = r);
   } catch {
     // keep what is shown; the next action or refresh will say what is wrong
   }
@@ -82,7 +84,7 @@ export async function show() {
   const ok = fresh();
   const res = await run(fetchToday, $('#ci-card'));
   if (!res || !ok()) return;
-  ({ row, missed, month, od } = res);
+  ({ row, missed, month, od, marks } = res);
   render();
   if (!pingedOnLoad) {
     pingedOnLoad = true;
@@ -134,7 +136,8 @@ async function act(name, btn) {
     render(); // clears the old lock state, then sets the new one
     if (btn.hidden) $('#ci-sw').focus(); // the pressed button went away: do not drop focus on the page
     onChange(); // first: the dashboard's re-read clears the message line when it starts, so the result is said after it
-    say(actionText(name, res, isOffDay(today(), state.holidays)));
+    const first = (res.on_at ?? res.check_in) === res.check_in; // ON again later in the day is not late
+    say(actionText(name, res, isOffDay(today(), state.holidays)) + (name === 'check_in' && first && !isOffDay(today(), state.holidays) ? cutNote() : ''));
   } finally {
     acting = false;
     if (busyText) {
@@ -186,14 +189,18 @@ async function fromService(pos) {
   }
 }
 
+// The day costs half a day: one hour late, or the 3rd late of the month. ' 0.5 day deducted (…).' or ''; '' when the marks are not known.
+function cutNote() {
+  if (!row || !marks) return '';
+  const kind = lateCuts([...month.filter((r) => r.att_date !== today()), row], { marks, holidays: state.holidays ?? new Set() }).byDate.get(today());
+  return kind ? ` ${cutText(kind)}.` : '';
+}
+
 function render() {
   const s = stage(row);
   const offDay = isOffDay(today(), state.holidays); // no work hours apply on a Sunday or company holiday: nothing is late
   const late = () => !offDay && row && isLate(row.check_in) ? ' (late)' : '';
-  const cut = () => { // the day costs half a day: one hour late, or the 3rd late of the month
-    const kind = !offDay && row && lateCuts([...month.filter((r) => r.att_date !== today()), row], { holidays: state.holidays ?? new Set() }).byDate.get(today());
-    return kind ? ` ${cutText(kind)}.` : '';
-  };
+  const cut = () => (offDay ? '' : cutNote());
   const net = netMinutes(row);
   const text = {
     in: 'You have not checked in today.',
@@ -204,6 +211,7 @@ function render() {
   const closed = evening(state.me.worker_type) && s !== 'working'; // after 6:30 PM, not a labourer: no ON, first or again
   if (s === 'done') {
     notes.push(...dayNotes(row, today()).map((n) => `${n}.`));
+    if (cut()) notes.push(cut().trim());
     if (!closed) notes.push('Still working? Switch ON again.');
   }
   if (closed) notes.push(`${CLOSED}`);

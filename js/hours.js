@@ -156,7 +156,7 @@ export const actionText = (name, r, offDay = false) => // offDay: a Sunday or co
       const t = r.on_at ?? r.check_in; // the answer's on_at is this ON; check_in stays the day's first
       if (!offDay && Number(fmtTime(t).slice(0, 2)) * 60 + Number(fmtTime(t).slice(3)) >= EVENING_MIN) return `Overtime from ${showTime(t)}.`;
       const first = !offDay && t === r.check_in;
-      return `Checked in at ${showTime(t)}${first && isLate(r.check_in) ? ' (late)' : ''}.${first && lateKind(r.check_in) === 'hour' ? ` ${cutText('hour')}.` : ''}`; // the 3rd late needs the month: the card says that one
+      return `Checked in at ${showTime(t)}${first && isLate(r.check_in) ? ' (late)' : ''}.`; // the deduction needs the person's marks (PERM, HL) and the month for the 3rd late: the card says that one
     },
     check_out: () => `Checked out at ${showTime(r.check_out)}. Worked ${fmtHours(netMinutes(r) ?? 0)}.`,
   })[name]();
