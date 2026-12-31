@@ -46,3 +46,18 @@ test('BK-05 the finished file is one valid workbook that reads back with every s
   const names = Buffer.from(bytes).toString('latin1');
   for (const n of ['Backup info', 'profiles', 'holidays', 'attendance_audit']) assert.ok(names.includes(`name="${n}"`), n);
 });
+
+test('BK-06 zone_people (who each zone is for, Spec R1) is exported as its own sheet, listed on the info sheet, and reads back', async () => {
+  const data = {
+    zones: [{ id: 1, name: 'Site B', scope: 'people' }],
+    zone_people: [{ zone_id: 1, person_id: 'a' }, { zone_id: 1, person_id: 'b' }],
+  };
+  const sheets = backupSheets(data, '2026-12-31');
+  assert.deepEqual(sheets.map((s) => s.sheet), ['Backup info', 'zones', 'zone_people']);
+  assert.deepEqual(sheets[2].rows[0].map((c) => c.v), ['zone_id', 'person_id']);
+  assert.equal(sheets[2].rows.length, 3, 'a header and two people');
+  assert.ok(sheets[0].rows.some((r) => r[0].v === 'zone_people' && r[1].v === 2), 'the info sheet counts its rows');
+  const bytes = backupFile(data, '2026-12-31');
+  await readXlsx(bytes); // a valid workbook
+  assert.ok(Buffer.from(bytes).toString('latin1').includes('name="zone_people"'));
+});
