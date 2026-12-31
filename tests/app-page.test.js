@@ -15,11 +15,11 @@ beforeEach(() => {
   globalThis.document = { querySelector: (s) => (nodes.has(s) ? nodes.get(s) : nodes.set(s, node()).get(s)) };
 });
 afterEach(() => { delete globalThis.Capacitor; });
-const asApp = (settings = { openAndroid: async (a) => opened.push(a) }) => {
-  globalThis.Capacitor = { isNativePlatform: () => true, registerPlugin: (n) => ({ NativeSettings: settings }[n]) };
+const asApp = (plugin = { openSettings: async () => opened.push('settings') }) => {
+  globalThis.Capacitor = { isNativePlatform: () => true, registerPlugin: (n) => ({ BackgroundGeolocation: plugin }[n]) };
 };
 
-test('AG-01 the battery button shows only in the app and opens the phone\'s battery settings', async () => {
+test('AG-01 the battery button shows only in the app and opens this app\'s page in the phone\'s settings', async () => {
   init();
   show();
   assert.equal(nodes.get('#app-battery').hidden, true, 'a website has no phone settings to open');
@@ -30,11 +30,11 @@ test('AG-01 the battery button shows only in the app and opens the phone\'s batt
   assert.equal(nodes.get('#app-battery').hidden, false);
   nodes.get('#app-battery').click();
   await flush();
-  assert.deepEqual(opened, [{ option: 'battery_optimization' }]);
+  assert.deepEqual(opened, ['settings']);
 });
 
 test('AG-02 if the battery screen cannot be opened, a note says where to go', async () => {
-  asApp({ openAndroid: async () => { throw new Error('no'); } });
+  asApp({ openSettings: async () => { throw new Error('no'); } });
   init();
   nodes.get('#app-battery').click();
   await flush();

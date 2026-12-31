@@ -99,5 +99,5 @@ const HR_IN_APP = ['dashboard', 'my', 'history', 'holidays', 'policies', 'app'];
 export const appSections = (role, ids, app) => (app && role === 'hr' ? ids.filter((id) => HR_IN_APP.includes(id)) : ids);
 
 
-/** The phone's battery screen for this app (the NativeSettings plugin of the shell). */
-export const openBatterySettings = () => plugin('NativeSettings').openAndroid({ option: 'battery_optimization' });
+/** This app's page in the phone's settings (the location plugin's openSettings): Battery is one tap from there. */
+export const openAppSettings = () => plugin('BackgroundGeolocation').openSettings();
