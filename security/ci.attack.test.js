@@ -8,7 +8,7 @@ import { readFileSync, readdirSync, statSync, existsSync, mkdtempSync, mkdirSync
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { request } from 'node:http';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { connect } from 'node:net';
@@ -26,6 +26,10 @@ const jobsOf = (text) => {
   const parts = body.split(/^ {2}(?=[\w-]+:\s*$)/m).slice(1);
   return Object.fromEntries(parts.map((p) => [p.slice(0, p.indexOf(':')), p]));
 };
+// Spec S (D2): the APK workflow, the one place the Android signing secrets and a release upload are allowed (CI-02, CI-02b, CI-03, CI-16).
+const APK_WF = 'android-apk.yml';
+const ANDROID_SECRETS = ['ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'];
+const APK_PUBLISH = /^ +run: gh release create "v\$VERSION" "dist\/ippe-attendance-\$VERSION\.apk" dist\/version\.json --title "(?:[^"$`\\\n]|\$VERSION)*" --notes "(?:[^"$`\\\n]|\$VERSION)*"[ \t]*$/m;
 const secretsIn = (text) => [...text.matchAll(/\$\{\{\s*secrets\.(\w+)/g)].map((m) => m[1]);
 const triggeredByPR = (text) => /^\s+pull_request:/m.test(text);
 const mainOnly = (job) => /^\s+if:[^\n]*github\.ref == 'refs\/heads\/main'/m.test(job);
@@ -105,9 +109,16 @@ test('CI-01b2 the key allowlist refuses secret, service-role and malformed keys 
 });
 
 // The encrypted GitHub backup and its key pair are retired (13c1b91): no key file of any kind may sit in the repo.
-test('CI-01e no key file in the repo (.pem, .key, .p12, .pfx)', () => {
-  const keyFiles = [...walk(ROOT)].map((p) => relative(ROOT, p).replaceAll('\\', '/')).filter((rel) => /\.(pem|key|p12|pfx)$/i.test(rel));
+test('CI-01e no key file in the repo (.pem, .key, .p12, .pfx, and the Android .jks, .keystore and key.properties, T-184)', () => {
+  const keyFiles = [...walk(ROOT)].map((p) => relative(ROOT, p).replaceAll('\\', '/')).filter((rel) => KEY_FILE.test(rel));
   assert.deepEqual(keyFiles, []);
+});
+
+// shortcut: names only, not contents; a keystore renamed to .bin would pass, which CI-02's secret scope and the owner-only key cover.
+const KEY_FILE = /\.(pem|key|p12|pfx|jks|keystore)$|(^|\/)key\.properties$/i;
+test('CI-01e3 the key-file pattern finds an Android keystore and its properties file, and not ordinary files (self-check)', () => {
+  for (const p of ['android/app/release.jks', 'upload.keystore', 'android/key.properties', 'x/IPPE.JKS']) assert.match(p, KEY_FILE, p);
+  for (const p of ['android/gradle.properties', 'docs/keystore-setup.md', 'scripts/android/decode-keystore.sh']) assert.doesNotMatch(p, KEY_FILE, p);
 });
 
 test('CI-01e2 the private-key pattern finds a real key file but not a test that only names the header (self-check)', () => {
@@ -132,16 +143,17 @@ test('CI-01d .gitignore keeps .dev.vars out (wrangler pages dev reads TURNSTILE_
 test('CI-02 secrets appear only in the two deploy jobs, as step env or action inputs', () => {
   const allowed = {
     'ci-deploy.yml': { deploy: ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN'] },
+    [APK_WF]: { apk: ANDROID_SECRETS }, // Spec S (T-184): only the APK job, pinned step by step in CI-16
   };
   for (const { name, text } of workflows) {
     // Workflow-level env reaches every job and step, including third-party actions.
-    assert.doesNotMatch(text.slice(0, text.search(/^jobs:\s*$/m)), /secrets\./, `${name}: secrets above jobs:`);
+    assert.doesNotMatch(text.slice(0, text.search(/^jobs:\s*$/m)).replace(/^\s*#.*$/gm, ''), /secrets\./, `${name}: secrets above jobs:`);
     for (const [job, jt] of Object.entries(jobsOf(text))) {
       const got = [...new Set(secretsIn(jt))].sort();
       assert.deepEqual(got, allowed[name]?.[job] ?? [], `${name} job ${job}`);
       // Secrets reach a shell only through env:, never interpolated into run: (log and injection safety).
       for (const [, run] of jt.matchAll(/run:\s*(\|[\s\S]*?(?=\n\s+-\s|\n\s+\w[\w-]*:\s|$)|[^\n]*)/g)) {
-        assert.doesNotMatch(run, /\$\{\{\s*(secrets|github\.event)\./, `${name} ${job}: expression inside run:`);
+        assert.doesNotMatch(run, /\$\{\{\s*(secrets\.|github\.event\.|inputs\.|github\.(?:ref_name|head_ref)\b)/, `${name} ${job}: expression inside run:`);
       }
     }
   }
@@ -150,7 +162,9 @@ test('CI-02 secrets appear only in the two deploy jobs, as step env or action in
 // The repo is public: Actions logs are public and artifacts are downloadable by any signed-in GitHub user.
 // The backup runs as a Google Apps Script in the owner's account (CI-14), so no workflow here reads data or stores anything.
 test('CI-02b no workflow traces commands, prints a secret, saves an artifact, exports data or uploads anything', () => {
-  for (const { name, text } of workflows) {
+  for (const { name, text: raw } of workflows) {
+    // The APK workflow's single `gh release create` (CI-16 pins it) is the only upload any workflow may make.
+    const text = name === APK_WF ? raw.replace(APK_PUBLISH, '') : raw;
     assert.doesNotMatch(text, /set -x|set -o xtrace|bash -x|\bprintenv\b|^\s*env\s*$|ACTIONS_STEP_DEBUG|ACTIONS_RUNNER_DEBUG/m, `${name}: tracing or an env dump`);
     assert.doesNotMatch(text, /\b(echo|printf)\b[^\n]*\$\{?\w*(DB_URL|PASSPHRASE|TOKEN|PASSWORD|ACCOUNT_ID|ACCESS_KEY|SECRET)/, `${name}: prints a secret`);
     assert.doesNotMatch(text, /upload-artifact|actions\/cache|download-artifact/, `${name}: artifacts or caches are public in a public repo`);
@@ -509,10 +523,12 @@ test('CI-13 functions/ holds only api/verify.js, and no _worker.js or _routes.js
 
 // ---------- CI-03 permissions ----------
 test('CI-03 every workflow sets top-level contents: read; write scopes only where needed', () => {
-  const allowed = { 'codeql.yml': ['security-events'] };
+  const allowed = { 'codeql.yml': ['security-events'], [APK_WF]: ['contents'] };
   for (const { name, text } of workflows) {
     assert.match(text, /^permissions:\s*\n\s+contents: read\s*$/m, name);
-    assert.doesNotMatch(text, /write-all|read-all|contents: write/, name);
+    // The APK job alone may write contents, to create its release (CI-16); never at the top level, never write-all.
+    const t = name === APK_WF ? text.replace(/^ {4}permissions:\n {6}contents: write\n/m, '') : text;
+    assert.doesNotMatch(t, /write-all|read-all|contents: write/, name);
     const writes = [...text.matchAll(/^\s+([\w-]+): write\s*$/gm)].map((m) => m[1]).sort();
     assert.deepEqual(writes, allowed[name] ?? [], name);
   }
@@ -552,6 +568,50 @@ test('CI-06 every checkout sets persist-credentials: false', () => {
     const checkouts = text.match(/actions\/checkout@/g)?.length ?? 0;
     const off = text.match(/persist-credentials: false/g)?.length ?? 0;
     assert.equal(off, checkouts, name);
+  }
+});
+
+// ---------- CI-16 the Android APK workflow (Spec S, THREAT_MODEL T-184, T-192) ----------
+// The only job that holds the signing key and the only one that may write to the repo (a release). It runs only for a v* tag or
+// by hand, in the android environment (whose deployment rule the owner locks to main and v* tags). Each secret reaches only the
+// step that needs it; the keystore file is removed before the one step that holds the token; the release is new, never replaced.
+test('CI-16 android-apk.yml: v* tag or manual only, one job in the android environment, each secret only where needed, keystore gone before the token', (t) => {
+  if (!existsSync(join(ROOT, WF_DIR, APK_WF))) return t.todo('pending Spec S: .github/workflows/android-apk.yml is not in the repo yet');
+  const text = wf(APK_WF);
+  const on = text.slice(text.search(/^on:\s*$/m), text.search(/^permissions:/m));
+  assert.match(on, /^ {2}push:\n {4}tags: \['v\*'\]\n {2}workflow_dispatch:/m, 'a v* tag push or a manual run');
+  assert.doesNotMatch(on, /pull_request|branches|schedule|workflow_call|repository_dispatch/, 'no other trigger');
+  const jobs = jobsOf(text);
+  assert.deepEqual(Object.keys(jobs), ['apk'], 'one job');
+  assert.match(jobs.apk, /^ {4}environment: android\s*$/m);
+  const steps = stepsOfJob(jobs.apk);
+  const at = (re) => steps.findIndex((st) => re.test(st));
+  const holding = (name) => steps.map((st, i) => (new RegExp(`secrets\\.${name}\\b`).test(st) ? i : -1)).filter((i) => i >= 0);
+  const check = at(/run: bash scripts\/android\/check-signing\.sh\s*$/m);
+  const decode = at(/run: bash scripts\/android\/decode-keystore\.sh\s*$/m);
+  const build = at(/run: \.\/gradlew --no-daemon assembleRelease\s*$/m);
+  const remove = at(/run: rm -f "\$ANDROID_KEYSTORE_PATH"\s*$/m);
+  const publish = at(APK_PUBLISH);
+  assert.ok(check >= 0 && decode > check && build > decode && remove > build && publish > remove, 'check, decode, build, remove the keystore, then publish');
+  assert.equal(publish, steps.length - 1, 'publishing is the last step');
+  assert.match(steps[remove], /^\s+if: always\(\)\s*$/m, 'the keystore is removed even when the build fails');
+  assert.deepEqual(holding('ANDROID_KEYSTORE_BASE64'), [check, decode], 'the keystore itself only reaches the check and the decode');
+  for (const n of ['ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD']) assert.deepEqual(holding(n), [check, build], `${n} only reaches the check and Gradle`);
+  assert.deepEqual(steps.map((st, i) => (/github\.token|GITHUB_TOKEN|GH_TOKEN/.test(st) ? i : -1)).filter((i) => i >= 0), [publish], 'the token only in the publish step');
+  assert.doesNotMatch(text, /--clobber|gh release (?:upload|edit|delete)|gh api|git push|git tag/, 'a release is created, never replaced or edited');
+  // Log masking covers the secret strings, not the decoded keystore: only Gradle (through GITHUB_ENV) and the rm may touch the file.
+  assert.equal(text.match(/ANDROID_KEYSTORE_PATH/g)?.length, 1, 'the keystore path is named only by the removal step');
+  assert.doesNotMatch(text, /\b(base64|xxd|hexdump|od|keytool|tee)\b|\.jks\b/, 'no step decodes, dumps or copies the keystore (decode-keystore.sh does that)');
+  // The version names the release and goes into GITHUB_ENV, so it must be digits and dots only.
+  // printf %b builds the value inside bash: Windows drops a newline passed straight in argv.
+  const version = (v) => spawnSync('bash', ['-c', 'bash scripts/android/version.sh "$(printf %b "$1")"', '_', v], { cwd: ROOT, encoding: 'utf8' });
+  for (const bad of ['1.0', 'v1.0.3-x', '1.0.3\\nX=1', '../1.0.3', '1.0.3 ', '']) assert.notEqual(version(bad).status, 0, JSON.stringify(bad));
+  assert.equal(version('v1.0.3').stdout, '1.0.3\n');
+  // Gradle runs with the passwords in its environment, so the wrapper it downloads and runs must be the one Gradle published.
+  if (existsSync(join(ROOT, 'android/gradlew'))) {
+    const v = at(/uses: gradle\/actions\/wrapper-validation@/);
+    assert.ok(v >= 0 && v < build, 'the Gradle wrapper is validated before the build');
+    assert.match(read('android/gradle/wrapper/gradle-wrapper.properties'), /^distributionSha256Sum=[0-9a-f]{64}\s*$/m, 'the Gradle download is pinned by hash');
   }
 });
 
