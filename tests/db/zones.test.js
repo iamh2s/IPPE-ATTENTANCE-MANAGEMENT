@@ -392,7 +392,7 @@ describe('ping_location', { skip: SKIP }, () => {
 });
 
 describe('get_zones and upsert_zone', { skip: SKIP }, () => {
-  const zoneKeys = ['active', 'can_edit', 'created_by', 'created_by_name', 'id', 'lat', 'lng', 'name', 'radius_m', 'scope'];
+  const zoneKeys = ['active', 'can_edit', 'created_by', 'created_by_name', 'id', 'kind', 'lat', 'lng', 'name', 'radius_m', 'scope'];  // kind: spec R1
   const up = (w, who, p) => w.db.rpc(who, 'upsert_zone', { p });
   const get = (w, who) => w.db.rpc(who, 'get_zones');
   const audit = (w) => w.db.sql(`select changed_by, action, employee_id, old_value, new_value from public.attendance_audit where action = 'zone_change' order by id`);
@@ -401,7 +401,7 @@ describe('get_zones and upsert_zone', { skip: SKIP }, () => {
     const w = await world(t);
     const z = await up(w, w.hr, { name: '  Head office ', lat: HQ.lat, lng: HQ.lng });
     assert.deepEqual(Object.keys(z).sort(), zoneKeys);
-    assert.deepEqual({ ...z, id: typeof z.id }, { id: 'number', name: 'Head office', lat: HQ.lat, lng: HQ.lng, radius_m: 150, scope: 'everyone', active: true, created_by: w.hr.id, created_by_name: 'Hana HR', can_edit: true });
+    assert.deepEqual({ ...z, id: typeof z.id }, { id: 'number', name: 'Head office', lat: HQ.lat, lng: HQ.lng, radius_m: 150, scope: 'everyone', kind: 'hr', active: true, created_by: w.hr.id, created_by_name: 'Hana HR', can_edit: true });
   });
 
   test('a supervisor creates a team zone', async (t) => {

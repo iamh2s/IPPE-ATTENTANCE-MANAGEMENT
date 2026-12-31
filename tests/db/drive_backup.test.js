@@ -11,7 +11,9 @@ import { join } from 'node:path';
 import { world, createDb, rejectsWith, denied, SKIP, row } from './harness.js';
 import { TABLES, readDriveFolder, runRestore, restoreFile, summarize, connectUrl, restoreFailLine } from '../../scripts/backup/lib.mjs';
 
-const EXCLUDED = []; // public tables the backup leaves out on purpose, by name: none today
+// public tables the backup leaves out on purpose, by name. zone_people (spec R1) until devops adds it to lib.mjs TABLES and the
+// restore, with backup_tables() in the same change.
+const EXCLUDED = ['zone_people'];
 const NIL = '00000000-0000-0000-0000-000000000000'; // the backup calls' rate rows: anon has no uid
 
 const newKey = async (db) => (await db.sql('select private.new_backup_key() as k'))[0].k;
@@ -198,7 +200,7 @@ describe('table order (T-141): the backup reads children first, the restore writ
     const w = await world(t);
     const pairs = (await w.db.sql(`select distinct c.conrelid::regclass::text as child, c.confrelid::regclass::text as parent from pg_constraint c
       join pg_namespace n on n.oid = c.connamespace where c.contype = 'f' and n.nspname = 'public' and c.conrelid <> c.confrelid`))
-      .filter((p) => !p.parent.startsWith('auth.'));
+      .filter((p) => !p.parent.startsWith('auth.') && !EXCLUDED.includes(p.child));
     const names = TABLES.map(([name]) => name);
     assert.ok(pairs.length >= 15 && pairs.every((p) => names.includes(p.child) && names.includes(p.parent)), JSON.stringify(pairs));
     const manifest = (await page(w.db, { p_key: await newKey(w.db) })).tables.map((m) => m.table);

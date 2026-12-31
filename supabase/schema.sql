@@ -115,7 +115,8 @@ create table if not exists public.checkins (
 
 create index if not exists checkins_date_idx on public.checkins (att_date);  -- the reports query by date range
 
--- Places where check-in is allowed. 'everyone' zones are made by HR, 'team' zones by a supervisor for their own team.
+-- Places where check-in is allowed. kind, fixed at creation by the maker's role: 'hr' zones are for everyone or for chosen
+-- people, 'team' zones for a supervisor's whole team or chosen members of it (scope 'everyone', 'team' or 'people', spec R1).
 -- RPCs only (no policy). Of a person's positions only the one at the day's first check-in is kept (public.checkins in_lat,
 -- in_lng, in_accuracy_m: HR's and the person's supervisor's only, erased after private.position_days()); pings and check-outs are compared, never stored.
 create table if not exists public.zones (
@@ -124,7 +125,7 @@ create table if not exists public.zones (
   lat        double precision not null check (lat between -90 and 90),
   lng        double precision not null check (lng between -180 and 180),
   radius_m   int not null default 150 check (radius_m between 100 and 2000),
-  scope      text not null check (scope in ('everyone', 'team')),
+  scope      text not null,  -- checked together with kind: zones_kind_scope
   active     boolean not null default true,
   created_by uuid not null references public.profiles(id),
   created_at timestamptz not null default now()
@@ -158,6 +159,46 @@ begin
       check ((in_lat is null) = (in_lng is null) and (in_lat is null) = (in_accuracy_m is null));  -- all three or none
   end if;
 end $$;
+
+-- Spec R1: the kind. A writer that leaves it out (older code, tests) gets it from the scope: 'everyone' is HR's, 'team' a
+-- supervisor's. Zones made before spec R get it the same way, once.
+alter table public.zones add column if not exists kind text;
+create or replace function private.zone_kind() returns trigger language plpgsql set search_path = '' as $$
+begin
+  new.kind := coalesce(new.kind, case new.scope when 'everyone' then 'hr' when 'team' then 'team' end);
+  return new;
+end $$;
+drop trigger if exists zones_kind on public.zones;
+create trigger zones_kind before insert on public.zones for each row execute function private.zone_kind();
+create or replace function private.migrate_zone_kind() returns void
+language sql security definer set search_path = '' as $$
+  update public.zones set kind = case scope when 'team' then 'team' else 'hr' end where kind is null;
+$$;
+select private.migrate_zone_kind();
+do $$
+begin
+  alter table public.zones drop constraint if exists zones_scope_check;  -- before spec R: 'everyone' or 'team'
+  if not exists (select 1 from pg_constraint where conrelid = 'public.zones'::regclass and conname = 'zones_kind_scope') then
+    alter table public.zones add constraint zones_kind_scope check (kind is not null
+      and ((kind = 'hr' and scope in ('everyone', 'people')) or (kind = 'team' and scope in ('team', 'people'))));
+  end if;
+end $$;
+
+-- Spec R1: who a 'people' zone is for. RPCs only (RLS on, no policy, no grant). One key column, so the backup pages it as any table.
+create table if not exists public.zone_people (
+  id        bigint generated always as identity primary key,
+  zone_id   bigint not null references public.zones(id),
+  person_id uuid not null references public.profiles(id),
+  unique (zone_id, person_id)
+);
+alter table public.zone_people enable row level security;
+
+-- The ids of a zone's chosen people, by name; null when it has none.
+create or replace function private.zone_people_of(p_zone bigint) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select jsonb_agg(zp.person_id order by p.full_name, p.id)
+    from public.zone_people zp join public.profiles p on p.id = zp.person_id where zp.zone_id = p_zone
+$$;
 
 -- Spec N6, O7: a saved position is read by HR (the owner too) and by the supervisor of the person who checked in, never by
 -- that supervisor for their own row or another team's. Every reply that carries check-in rows or times drops
@@ -323,22 +364,27 @@ returns boolean language sql immutable set search_path = '' as $$
                   and p_accuracy between 0 and private.max_accuracy(), false)
 $$;
 
--- The zones that apply to a person: active, and either for everyone or made by that person's supervisor
--- (a supervisor's own zones therefore never apply to the supervisor). A demoted or deactivated creator's team zones stop applying.
+-- The zones that apply to a person: active, not deleted, for everyone or the whole team or with the person chosen (spec R1).
+-- A team zone (whole team or chosen) counts only while the person's supervisor made it and is an active supervisor, so
+-- a supervisor's own zones never apply to the supervisor, and a person moved to another team loses them.
 create or replace function private.zones_for(p_person uuid) returns setof public.zones
 language sql stable security definer set search_path = '' as $$
   select z.* from public.zones z
-  where z.active and z.deleted_at is null and (z.scope = 'everyone'
-     or (z.scope = 'team' and z.created_by = (select p.supervisor_id from public.profiles p where p.id = p_person)
-         and exists (select 1 from public.profiles s where s.id = z.created_by and s.role = 'supervisor' and s.active)))
+  where z.active and z.deleted_at is null
+    and (z.scope <> 'people' or exists (select 1 from public.zone_people zp where zp.zone_id = z.id and zp.person_id = p_person))
+    and (z.kind = 'hr'
+         or (z.created_by = (select p.supervisor_id from public.profiles p where p.id = p_person)
+             and exists (select 1 from public.profiles s where s.id = z.created_by and s.role = 'supervisor' and s.active)))
 $$;
 
 create or replace function private.zone_json(z public.zones, p_me public.profiles) returns jsonb
 language sql stable security definer set search_path = '' as $$
   select jsonb_build_object('id', z.id, 'name', z.name, 'lat', z.lat, 'lng', z.lng, 'radius_m', z.radius_m,
-    'scope', z.scope, 'active', z.active, 'created_by', z.created_by,
+    'scope', z.scope, 'kind', z.kind, 'active', z.active, 'created_by', z.created_by,
     'created_by_name', (select p.full_name from public.profiles p where p.id = z.created_by),
-    'can_edit', p_me.role = 'hr' or (z.created_by = p_me.id and z.scope = 'team'))
+    'can_edit', e.can_edit)
+    || case when z.scope = 'people' and e.can_edit then jsonb_build_object('people', coalesce(private.zone_people_of(z.id), '[]')) else '{}' end
+  from (select p_me.role = 'hr' or (z.created_by = p_me.id and z.kind = 'team') as can_edit) e  -- people: only to who may edit
 $$;
 
 -- One audit row per attendance change. Values look like 'P' or 'P: note'.
@@ -711,13 +757,17 @@ begin
     'on_od_today', private.on_od(v_me.id, private.today()));
 end $$;
 
--- Create (no id) or edit (id). The scope comes from the role: HR makes 'everyone' zones, a supervisor 'team' zones, and
--- it never changes. Keys left out keep their value. A supervisor may only edit their own zones.
+-- Create (no id) or edit (id). The kind comes from the maker's role and never changes (spec R1): an HR zone is for
+-- 'everyone' or 'people', a supervisor's for the 'team' or 'people'. p.scope picks one (default everyone or team); p.people,
+-- 1 or more distinct active people, replaces the list (required to make or switch to 'people'; a team zone's people must be on
+-- its maker's team, else forbidden). Keys left out keep their value. A supervisor may only edit their own zones, HR any.
 create or replace function public.upsert_zone(p jsonb)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_me      public.profiles := private.me();
+  v_kind    text := case when v_me.role = 'hr' then 'hr' else 'team' end;  -- a new zone's kind
   v_scope   text;
+  v_people  uuid[];  -- set only when p.people is given
   v_z       public.zones;
   v_old     jsonb := '{}';  -- the fields below before this call; empty when creating
   v_new     jsonb;
@@ -727,27 +777,51 @@ begin
   if v_me.role not in ('hr', 'supervisor') then raise exception 'forbidden'; end if;
   perform private.check_rate('write', private.write_limit());
   if jsonb_typeof(p) is distinct from 'object' or not private.plain(p ->> 'name') then raise exception 'invalid_input'; end if;
-  if v_created then
-    v_scope := case when v_me.role = 'hr' then 'everyone' else 'team' end;
-    if p ? 'scope' and p ->> 'scope' is distinct from v_scope then raise exception 'forbidden'; end if;
-    insert into public.zones (name, lat, lng, scope, created_by)
-    values (btrim(p ->> 'name'), (p ->> 'lat')::double precision, (p ->> 'lng')::double precision, v_scope, v_me.id)
-    returning * into v_z;
-  else
+  if not v_created then
     select * into v_z from public.zones where id = (p ->> 'id')::bigint and deleted_at is null for update;
     if not found then raise exception 'invalid_input'; end if;  -- a deleted zone too (O5): never edited or switched on again
-    if v_me.role <> 'hr' and (v_z.created_by <> v_me.id or v_z.scope <> 'team') then raise exception 'forbidden'; end if;
-    if p ? 'scope' and p ->> 'scope' is distinct from v_z.scope then raise exception 'forbidden'; end if;
-    v_old := jsonb_build_object('name', v_z.name, 'lat', v_z.lat, 'lng', v_z.lng, 'radius_m', v_z.radius_m, 'active', v_z.active);
+    if v_me.role <> 'hr' and (v_z.created_by <> v_me.id or v_z.kind <> 'team') then raise exception 'forbidden'; end if;
+    v_kind := v_z.kind;
+    v_old := jsonb_build_object('name', v_z.name, 'lat', v_z.lat, 'lng', v_z.lng, 'radius_m', v_z.radius_m, 'active', v_z.active,
+                                'scope', v_z.scope, 'people', private.zone_people_of(v_z.id));
+  end if;
+  v_scope := case when p ? 'scope' then p ->> 'scope' else coalesce(v_z.scope, case v_kind when 'hr' then 'everyone' else 'team' end) end;
+  if v_scope is null or v_scope not in (case v_kind when 'hr' then 'everyone' else 'team' end, 'people') then
+    raise exception 'forbidden';  -- any other scope, an unknown or null one too, would change the kind
+  end if;
+  if p ? 'people' then
+    if v_scope <> 'people' or jsonb_typeof(p -> 'people') is distinct from 'array' then raise exception 'invalid_input'; end if;
+    v_people := array(select x::uuid from jsonb_array_elements_text(p -> 'people') x);
+    if cardinality(v_people) = 0 or cardinality(v_people) <> (select count(distinct x) from unnest(v_people) x) then raise exception 'invalid_input'; end if;
+    if v_kind = 'team' and exists (select 1 from unnest(v_people) x where not exists (
+         select 1 from public.profiles q where q.id = x and q.supervisor_id = coalesce(v_z.created_by, v_me.id))) then
+      raise exception 'forbidden';
+    end if;
+    if exists (select 1 from unnest(v_people) x where not exists (select 1 from public.profiles q where q.id = x and q.active)) then
+      raise exception 'invalid_input';
+    end if;
+  elsif v_scope = 'people' and v_z.scope is distinct from 'people' then
+    raise exception 'invalid_input';  -- a new 'people' zone, or a switch to it, names its people
+  end if;
+  if v_created then
+    insert into public.zones (name, lat, lng, scope, kind, created_by)
+    values (btrim(p ->> 'name'), (p ->> 'lat')::double precision, (p ->> 'lng')::double precision, v_scope, v_kind, v_me.id)
+    returning * into v_z;
   end if;
   update public.zones set
+    scope    = v_scope,
     name     = case when p ? 'name'     then btrim(p ->> 'name')                     else name end,
     lat      = case when p ? 'lat'      then (p ->> 'lat')::double precision         else lat end,
     lng      = case when p ? 'lng'      then (p ->> 'lng')::double precision         else lng end,
     radius_m = case when p ? 'radius_m' then (p ->> 'radius_m')::int                 else radius_m end,
     active   = case when p ? 'active'   then (p ->> 'active')::boolean               else active end
   where id = v_z.id returning * into v_z;
-  v_new := jsonb_build_object('name', v_z.name, 'lat', v_z.lat, 'lng', v_z.lng, 'radius_m', v_z.radius_m, 'active', v_z.active);
+  if v_people is not null or v_scope <> 'people' then  -- a new list replaces the old one; other scopes have none
+    delete from public.zone_people where zone_id = v_z.id;
+    insert into public.zone_people (zone_id, person_id) select v_z.id, x from unnest(v_people) x;
+  end if;
+  v_new := jsonb_build_object('name', v_z.name, 'lat', v_z.lat, 'lng', v_z.lng, 'radius_m', v_z.radius_m, 'active', v_z.active,
+                              'scope', v_z.scope, 'people', private.zone_people_of(v_z.id));
   select coalesce(jsonb_object_agg(key, value), '{}') into v_changed from jsonb_each(v_new) where v_old -> key is distinct from value;
   if v_changed <> '{}' then
     insert into public.attendance_audit (changed_by, action, old_value, new_value) values (
@@ -845,7 +919,7 @@ declare v_z public.zones;
 begin
   select * into v_z from public.zones where id = p_id and deleted_at is null for update;
   if not found then raise exception 'invalid_input'; end if;
-  if p_me.role <> 'hr' and (v_z.created_by <> p_me.id or v_z.scope <> 'team') then raise exception 'forbidden'; end if;
+  if p_me.role <> 'hr' and (v_z.created_by <> p_me.id or v_z.kind <> 'team') then raise exception 'forbidden'; end if;
   return v_z;
 end $$;
 
@@ -1727,6 +1801,7 @@ begin
     'status_codes',        (select coalesce(jsonb_agg(to_jsonb(x) order by x.sort, x.code), '[]') from public.status_codes x),
     'attendance',          (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.attendance x where x.att_date between v_from and v_to),
     'zones',               (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.zones x),
+    'zone_people',         (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.zone_people x),  -- spec R1
     'correction_requests', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]') from public.correction_requests x where x.att_date between v_from and v_to),
     'holidays',            (select coalesce(jsonb_agg(to_jsonb(x) order by x.holiday_date), '[]') from public.holidays x),
     'work_rules',          (select coalesce(jsonb_agg(to_jsonb(x) order by x.effective_from), '[]') from public.work_rules x),
