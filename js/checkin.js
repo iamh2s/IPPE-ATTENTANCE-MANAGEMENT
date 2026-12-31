@@ -7,6 +7,7 @@ import { here, shouldPing, whereError } from './geo.js';
 import { init as initZones } from './my-zones.js';
 import { holidayCard } from './checkin-rules.js';
 import { odWindowText } from './extra-rules.js';
+import { inApp, startTracking, stopTracking } from './app-mode.js';
 import { isOffDay } from './holidays-rules.js';
 import { showTime, fmtHours, isLate, lateCuts, cutText, netMinutes, awayMinutes, isMissed, dayNotes, dayRuleText, actionText, stage, nowMin, EVENING_MIN } from './hours.js';
 
@@ -95,7 +96,7 @@ async function checkIn() {
   const pos = await here();
   render(); // puts the usual location note back
   try {
-    return await rpc('check_in', { p_lat: pos.lat ?? null, p_lng: pos.lng ?? null, p_accuracy: pos.accuracy ?? null }); // no position: nulls, the server decides
+    return await rpc('check_in', { p_lat: pos.lat ?? null, p_lng: pos.lng ?? null, p_accuracy: pos.accuracy ?? null, ...(inApp() && { p_app: true }) }); // no position: nulls, the server decides. The app says so: the website's check-in is refused (use_app) unless HR allowed it
   } catch (e) {
     if (e.code === 'location_unclear') {
       locNote = pos.error ? whereError(pos.error) : 'Allow location for this site in your browser, and turn on precise location in your phone settings.';
@@ -143,22 +144,40 @@ async function act(name, btn) {
   }
 }
 
-// A location ping. Failures only change the small note under the card: no alert, nothing that interrupts the person.
+// A location ping from the page (the website). Failures only change the small note under the card: no alert, nothing that interrupts the person.
+// In the app the location service sends the readings instead (fromService), also with the phone locked.
 async function ping(force) {
-  if (pinging || !row || row.att_date !== today()) return;
+  if (inApp() || pinging || !row || row.att_date !== today()) return;
   if (!shouldPing({ stage: stage(row), visible: document.visibilityState === 'visible', last: lastPing, now: Date.now(), force })) return;
   pinging = true;
   lastPing = Date.now();
   try {
     const pos = await here();
     if (pos.error) locNote = `${whereError(pos.error)} Your position was not checked.`;
-    else {
-      const res = await rpc('ping_location', { p_lat: pos.lat, p_lng: pos.lng, p_accuracy: pos.accuracy });
-      if (res?.att_date === today()) row = res;
-      zoneName = res?.zone_name ?? '';
-      outside = res?.inside === false;
-      locNote = '';
-    }
+    else await sendPing(pos);
+  } catch (e) {
+    locNote = errorText(e);
+  } finally {
+    pinging = false;
+    render();
+  }
+}
+
+async function sendPing(pos) {
+  const res = await rpc('ping_location', { p_lat: pos.lat, p_lng: pos.lng, p_accuracy: pos.accuracy });
+  if (res?.att_date === today()) row = res;
+  zoneName = res?.zone_name ?? '';
+  outside = res?.inside === false;
+  locNote = '';
+}
+
+// A reading from the app's location service. An answer with a check_out (left the zone) puts the card to OFF, and render() stops the service.
+async function fromService(pos) {
+  if (pinging || !row || row.att_date !== today()) return;
+  pinging = true;
+  lastPing = Date.now();
+  try {
+    await sendPing(pos);
   } catch (e) {
     locNote = errorText(e);
   } finally {
@@ -201,5 +220,6 @@ function render() {
   sw.setAttribute('aria-checked', checked);
   $('#ci-sw-t').textContent = checked ? 'ON' : 'OFF';
   $('#ci-ot').hidden = !(s === 'working' && state.me.worker_type === 'labour' && nowMin() >= EVENING_MIN && !offDay); // labourer ON after 6:30 PM: this time is overtime
+  if (inApp()) (s === 'working' ? startTracking(fromService) : stopTracking()); // the service runs exactly while checked in
   off(sw, locked || closed || (s === 'in' && day.closed)); // closed: after 6:30 PM for everyone but labourers; day.closed: admin staff on a Sunday
 }

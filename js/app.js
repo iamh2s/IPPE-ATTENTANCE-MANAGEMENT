@@ -4,6 +4,7 @@ import { $, ROLES, clearMsg, fail, on, run, say, today, weekday, fmtDate, fmtTim
 import * as session from './session.js';
 import { watch as watchOnline } from './online.js';
 import * as gate from './gate.js';
+import { inApp, appSections, signInApp, finishSignIn, listenForReturn, stopTracking } from './app-mode.js';
 import * as bar from './nav.js';
 import * as dashboard from './dashboard.js';
 import * as my from './my.js';
@@ -21,6 +22,7 @@ import * as late from './late.js';
 import * as holidays from './holidays.js';
 import * as balances from './balances.js';
 import * as policies from './policies.js';
+import * as appPage from './app-page.js';
 import * as historyPage from './history.js'; // not `history`: that would hide the browser's history.replaceState below
 
 const ALL = ['employee', 'supervisor', 'hr'];
@@ -41,6 +43,7 @@ const SECTIONS = {
   holidays: { title: 'Holidays', roles: ALL, mod: holidays },
   balances: { title: 'Leave balances', roles: ['supervisor', 'hr'], mod: balances },
   policies: { title: 'Policies', roles: ALL, mod: policies },
+  app: { title: 'Android app', roles: ALL, mod: appPage },
   audit: { title: 'Audit log', roles: ['hr'], mod: audit },
 };
 const IDS = Object.keys(SECTIONS);
@@ -111,6 +114,7 @@ async function boot() {
   on($('#btn-login'), () =>
     run(async () => {
       await gate.verify(); // Turnstile token must pass /api/verify first
+      if (inApp()) return signInApp(sb); // Google refuses a web view: the phone's browser, then back through listenForReturn
       const { error } = await sb.auth.signInWithOAuth({
         provider: 'google',
         // select_account: lets someone who hit "not registered" pick another Google account instead of looping
@@ -119,7 +123,9 @@ async function boot() {
       if (error) throw error;
     }, $('#btn-login')),
   );
+  $('#btn-logout').addEventListener('click', stopTracking); // nothing is read once signed out
   $('#btn-logout').addEventListener('click', () => sb.auth.signOut({ scope: 'local' }));
+  if (inApp()) listenForReturn(async (url) => (await finishSignIn(sb, url)) && location.reload()); // the session is in storage now: boot reads it
 
   // Google denied or Supabase refused the sign-in: the error comes back in the URL.
   // Only the fact of an error is used. URL text is attacker-controlled, so it is never shown.
@@ -149,6 +155,7 @@ async function boot() {
 
 // A timeout, or another tab, ended the session: hide everything now, then sign out. The reload wipes every in-memory copy of the data.
 async function endSession() {
+  stopTracking();
   dashboard.invalidate();
   screen('login');
   try {
@@ -163,13 +170,15 @@ function start() {
   $('#who-name').textContent = me.full_name;
   $('#who-init').textContent = [...me.full_name.trim()][0]?.toUpperCase() ?? '';
   $('#who-role').textContent = me.is_owner ? 'Owner' : ROLES[me.role]; // an owner is an HR account with a protected flag
-  allowed = IDS.filter((id) => SECTIONS[id].roles.includes(me.role));
+  allowed = appSections(me.role, IDS.filter((id) => SECTIONS[id].roles.includes(me.role)), inApp()); // in the app HR's panel is on the website
+  $('#nav-hr-note').hidden = !(inApp() && me.role === 'hr');
   for (const id of IDS) $(`#nav-${id}`).parentElement.hidden = !allowed.includes(id);
   bar.fit(); // which items stay in the phone bar, and whether More has anything behind it
   $('#swirl-date').textContent = `${weekday(today())}, ${fmtDate(today())}`;
   for (const id of allowed) SECTIONS[id].mod.init();
   screen('app');
-  session.start({ onEnd: endSession, onSignOut: () => $('#btn-logout').click(), id: me.id });
+  // The app stays signed in on a personal phone, and its location service must keep running while the phone sits idle: no idle or 8-hour sign-out there.
+  if (!inApp()) session.start({ onEnd: endSession, onSignOut: () => $('#btn-logout').click(), id: me.id });
   addEventListener('hashchange', () => route(true));
   route(false);
 }

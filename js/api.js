@@ -2,14 +2,18 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { setWorkRules, indiaDate } from './hours.js';
+import { inApp } from './app-mode.js';
 
 // createClient throws on a placeholder URL, so only build it once real values are pasted in.
 export const configured = SUPABASE_URL !== 'YOUR_SUPABASE_URL' && SUPABASE_ANON_KEY !== 'YOUR_SUPABASE_ANON_KEY';
 // sessionStorage: closing the browser signs the person out (shared site PCs). The PKCE verifier lives in the same storage and
 // survives the same-tab Google redirect. Cost: a new tab means signing in again.
-export const sb = configured
-  ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce', storage: window.sessionStorage } })
-  : null;
+// The Android app is a personal phone: its session stays in localStorage so it survives a restart (Spec S2).
+export const sb = !configured
+  ? null
+  : inApp()
+    ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce', storage: window.localStorage } })
+    : createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce', storage: window.sessionStorage } });
 
 // Shared, read-mostly data: the signed-in profile, every status code (inactive ones too, old rows still use them) and visible profiles.
 // holidays: a Set of 'YYYY-MM-DD' (a year back to a year ahead); holidayNames: the same dates with their names.

@@ -51,10 +51,12 @@
         <li><a id="nav-requests" href="#requests">Requests</a></li>
         <li><a id="nav-balances" href="#balances">Leave balances</a></li>
         <li><a id="nav-zones" href="#zones">Zones</a></li>
+        <li><a id="nav-app" href="#app">Android app</a></li>
         <li><a id="nav-audit" href="#audit">Audit log</a></li>
       </ul>
     </div>
     <button id="nav-more" type="button" class="more" aria-expanded="false" aria-controls="nav-general">More</button>
+    <p id="nav-hr-note" class="note" hidden>HR panel: use the website</p>
   </nav>
   <div id="swirl" class="swirl" hidden>
     <p class="swirl-k">Today</p>
@@ -89,6 +91,7 @@
 </header>
 
 <div class="panel">
+<p id="app-update" class="note" role="status" hidden>A new version of the Android app is out. <a href="#app">Get it here</a>.</p>
 <div class="msg"><p id="alert" role="alert"></p><p id="offline" role="status"></p><p id="status" role="status"></p></div>
 
 <main id="main" tabindex="-1">
@@ -758,6 +761,39 @@
   </section>
 
   <!-- Policies: everyone reads, HR edits -->
+  <!-- Android app: download, permissions, battery settings (Spec S) -->
+  <section id="sec-app" hidden aria-labelledby="h-app">
+    <h2 id="h-app" tabindex="-1">Android app</h2>
+    <div class="card">
+      <h3>Get the app</h3>
+      <p><a id="app-get-link" class="btn primary" href="./" hidden>Download</a></p>
+      <p id="app-get-note" class="note" role="status"></p>
+      <ol>
+        <li>Open the downloaded file. If your phone asks, allow installing from this source (it is only for this app).</li>
+        <li>Open IPPE Attendance and sign in with the same Google account as on the website.</li>
+        <li>When it asks, allow location "While using the app" and allow notifications.</li>
+      </ol>
+      <p class="note">An iPhone cannot install this app. iPhone users keep using this website, after HR allows it for them. The website can only see you leave a zone while it is open on your screen.</p>
+    </div>
+    <div class="card">
+      <h3>While you are checked in</h3>
+      <p>The app sends your location every few minutes, also when the phone is locked, and shows a notification. It sends nothing while you are checked out.</p>
+      <p><strong>Do not swipe the app away</strong> from the recent apps list while you are checked in: that can stop it, and your day would then be closed after 30 minutes without a location.</p>
+    </div>
+    <div class="card">
+      <h3>Battery settings</h3>
+      <p>Some phones stop apps in the background to save battery. Set IPPE Attendance to <strong>No restrictions</strong>. The menu names change a little between phone versions.</p>
+      <ul>
+        <li><strong>Xiaomi:</strong> Settings, Apps, Manage apps, IPPE Attendance, Battery saver, No restrictions. Also turn on Autostart.</li>
+        <li><strong>Vivo:</strong> Settings, Battery, Background power consumption management, IPPE Attendance, Allow high background power consumption.</li>
+        <li><strong>Oppo:</strong> Settings, Battery, IPPE Attendance (App battery management), turn on Allow background activity and Auto launch.</li>
+        <li><strong>Realme:</strong> Settings, Battery, App battery management, IPPE Attendance, Allow background activity. Also turn on Auto launch.</li>
+        <li><strong>Samsung:</strong> Settings, Apps, IPPE Attendance, Battery, Unrestricted. Then Settings, Battery, Background usage limits: make sure IPPE Attendance is not in the sleeping apps.</li>
+      </ul>
+      <p><button id="app-battery" type="button" class="btn" hidden>Open this phone's battery settings</button></p>
+    </div>
+  </section>
+
   <section id="sec-policies" hidden aria-labelledby="h-policies">
     <h2 id="h-policies" tabindex="-1">Policies</h2>
     <div id="pol-list"></div>

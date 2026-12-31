@@ -578,3 +578,84 @@ test('K-R2a the card says the OD window when my_zones gives one, and says nothin
   assert.doesNotMatch(page['#ci-note'].textContent, /OD today/);
   assert.match(page['#ci-text'].textContent, /./, 'the card still works when my_zones fails');
 });
+
+// ---- Spec S: inside the Android app ----
+// The native shell is faked: window.Capacitor, and a background-location plugin whose readings the test pushes by hand.
+async function app(t, rows = []) {
+  const { stopTracking } = await import('../js/app-mode.js');
+  let push = null;
+  const log = [];
+  globalThis.Capacitor = {
+    isNativePlatform: () => true,
+    registerPlugin: () => ({ addWatcher: async (o, cb) => (log.push('add'), (push = cb), 'w'), removeWatcher: async () => log.push('remove') }),
+  };
+  t.after(async () => { await stopTracking(); delete globalThis.Capacitor; });
+  const m = await card({ rows });
+  return { m, log, send: (o = {}) => push({ latitude: 12.9, longitude: 77.5, accuracy: 20, simulated: false, ...o }) };
+}
+
+test('K-S1 in the app, check-in tells the server so (p_app) and starts the location service; the website sends no marker', async (t) => {
+  const a = await app(t);
+  server.reply.check_in = row();
+  page['#ci-sw'].click();
+  await flush(); await flush();
+  const [, args] = argsSeen.find(([n_]) => n_ === 'check_in');
+  assert.equal(args.p_app, true);
+  assert.deepEqual(a.log, ['add']);
+  delete globalThis.Capacitor;
+  await card();
+  page['#ci-sw'].click();
+  await flush(); await flush();
+  const web = argsSeen.filter(([n_]) => n_ === 'check_in').at(-1)[1];
+  assert.equal('p_app' in web, false, 'the website never sends the marker');
+});
+
+test('K-S2 already checked in when the app opens: the service starts at once', async (t) => {
+  const a = await app(t, [row()]);
+  assert.deepEqual(a.log, ['add']);
+});
+
+test('K-S2b not checked in: the service is not started', async (t) => {
+  const b = await app(t, []);
+  assert.deepEqual(b.log, []);
+});
+
+test('K-S3 a reading from the service goes to ping_location, and a mock reading goes nowhere', async (t) => {
+  server.reply.ping_location = row();
+  const a = await app(t, [row()]);
+  await flush();
+  a.send({ simulated: true });
+  await flush();
+  assert.equal(pingCalls(), 0);
+  a.send();
+  await flush();
+  const [, args] = argsSeen.find(([n_]) => n_ === 'ping_location');
+  assert.deepEqual(args, { p_lat: 12.9, p_lng: 77.5, p_accuracy: 20 });
+});
+
+test('K-S4 the page itself does not ping in the app (the service does), even when it comes back to the screen', async (t) => {
+  withPosition(t);
+  const a = await app(t, [row()]);
+  globalThis.document.fire?.();
+  mock.timers.tick(5 * 60 * 1000);
+  await flush();
+  assert.equal(pingCalls(), 0);
+  assert.equal(a.log.length, 1);
+});
+
+test('K-S5 check-out stops the service', async (t) => {
+  const a = await app(t, [row()]);
+  server.reply.check_out = row({ check_out: `${T}T07:00:00Z` });
+  page['#ci-sw'].click();
+  await flush(); await flush();
+  assert.deepEqual(a.log, ['add', 'remove']);
+});
+
+test('K-S6 an automatic check-out (a ping answers with a check_out) stops the service', async (t) => {
+  server.reply.ping_location = row({ check_out: `${T}T07:00:00Z`, auto_out: true });
+  const a = await app(t, [row()]);
+  await flush();
+  a.send();
+  await flush(); await flush();
+  assert.deepEqual(a.log, ['add', 'remove']);
+});
