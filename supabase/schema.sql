@@ -152,6 +152,7 @@ alter table public.checkins add column if not exists on_at     timestamptz;  -- 
 alter table public.checkins add column if not exists in_lat        double precision check (in_lat between -90 and 90);
 alter table public.checkins add column if not exists in_lng        double precision check (in_lng between -180 and 180);
 alter table public.checkins add column if not exists in_accuracy_m double precision check (in_accuracy_m >= 0);  -- metres
+alter table public.checkins add column if not exists by_app boolean not null default false;  -- spec S4: the current or last ON came from the app
 do $$
 begin
   if not exists (select 1 from pg_constraint where conrelid = 'public.checkins'::regclass and conname = 'checkins_position_whole') then
@@ -479,9 +480,21 @@ end $$;
 -- When a zone applies to the caller the position must be inside one, else out_of_zone and nothing is written.
 -- Someone allowed to work from home gets WFH instead of a refusal. The day's first ON also saves a usable position, any
 -- role, WFH, OD and permission too (spec N4, N5); later ONs only compare it.
+-- Spec S4: while private.app_only() is on, only the app checks in (p_app = true), unless HR ticked the person (web_checkin);
+-- else use_app. by_app keeps where each ON came from.
+-- The switch ships off. The owner turns it on, once staff have the app, with one line in the SQL Editor (and 'select false' turns
+-- it off again):  create or replace function private.app_only() returns boolean language sql stable set search_path = '' as 'select true';
+-- It is made only when missing, so re-running this file keeps the owner's choice.
+do $$
+begin
+  if to_regprocedure('private.app_only()') is null then
+    create function private.app_only() returns boolean language sql stable set search_path = '' as 'select false';
+  end if;
+end $$;
 drop function if exists public.check_in();  -- step A's version; the one below has defaults, so a no-argument call still works
+drop function if exists public.check_in(double precision, double precision, double precision);  -- before spec S4 (no p_app)
 create or replace function public.check_in(p_lat double precision default null, p_lng double precision default null,
-                                           p_accuracy double precision default null)
+                                           p_accuracy double precision default null, p_app boolean default false)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_me     public.profiles := private.me();
@@ -491,6 +504,7 @@ declare
   v_status text := 'P';
 begin
   perform private.check_rate('write', private.write_limit());
+  if private.app_only() and p_app is not true and not v_me.web_checkin then raise exception 'use_app'; end if;  -- spec S4
   if not private.on_books(v_me, private.today()) then raise exception 'not_employed'; end if;  -- before the joining date or after leaving
   if private.sunday_closed(v_me.worker_type, private.today()) then raise exception 'sunday_closed'; end if;
   if private.india_min(now()) >= private.auto_out_min() and v_me.worker_type <> 'labour' then raise exception 'checkin_closed'; end if;  -- spec M, R5
@@ -518,13 +532,13 @@ begin
   end if;
   if v_row.id is not null then  -- ON again after an OFF (spec M, R2): the off time adds up; no new mark, no second holiday-work request
     update public.checkins set away_secs = away_secs + round(extract(epoch from now() - check_out))::int, check_out = null,
-      auto_out = false, on_at = now(), in_zone_id = v_zone.id, first_out_at = null,
+      auto_out = false, on_at = now(), in_zone_id = v_zone.id, first_out_at = null, by_app = coalesce(p_app, false),
       last_inside_at = case when v_zone.id is not null then now() else last_inside_at end
     where id = v_row.id returning * into v_row;
     return to_jsonb(v_row) - 'id' - private.position_keys() || private.position_json(v_row, v_me) || jsonb_build_object('zone_name', v_zone.name);
   end if;
-  insert into public.checkins (employee_id, att_date, in_zone_id, last_inside_at, on_at, in_lat, in_lng, in_accuracy_m)
-    values (v_me.id, private.today(), v_zone.id, case when v_zone.id is not null then now() end, now(),
+  insert into public.checkins (employee_id, att_date, in_zone_id, last_inside_at, on_at, by_app, in_lat, in_lng, in_accuracy_m)
+    values (v_me.id, private.today(), v_zone.id, case when v_zone.id is not null then now() end, now(), coalesce(p_app, false),
             case when v_ok then p_lat end, case when v_ok then p_lng end, case when v_ok then p_accuracy end)
     on conflict (employee_id, att_date) do nothing returning * into v_row;
   if v_row.id is null then raise exception 'already_checked_in'; end if;
@@ -605,7 +619,7 @@ begin
   if p_to < p_from or p_to - p_from > private.max_days() then raise exception 'range_too_large'; end if;
   if p_employee is not null and not private.can_see(p_employee) then raise exception 'forbidden'; end if;
   return coalesce((
-    select jsonb_agg(to_jsonb(c) - 'id' - 'in_zone_id' - 'last_inside_at' - 'first_out_at' - 'on_at' - private.position_keys()
+    select jsonb_agg(to_jsonb(c) - 'id' - 'in_zone_id' - 'last_inside_at' - 'first_out_at' - 'on_at' - 'by_app' - private.position_keys()
                      || private.position_json(c, v_me) order by c.att_date, c.employee_id)
     from public.checkins c
     where c.att_date between p_from and p_to
@@ -1139,6 +1153,7 @@ begin
     emp_code        = case when p ? 'emp_code'        then btrim(p ->> 'emp_code')                     else emp_code end,
     department      = case when p ? 'department'      then v_dept                                      else department end,
     wfh_eligible    = case when p ? 'wfh_eligible'    then (p ->> 'wfh_eligible')::boolean            else wfh_eligible end,
+    web_checkin     = case when p ? 'web_checkin'     then (p ->> 'web_checkin')::boolean             else web_checkin end,
     doj             = case when p ? 'doj'             then nullif(btrim(p ->> 'doj'), '')::date        else doj end,
     worker_type     = case when p ? 'worker_type'     then btrim(p ->> 'worker_type')                  else worker_type end,
     date_of_leaving = case when p ? 'date_of_leaving' then nullif(btrim(p ->> 'date_of_leaving'), '')::date else date_of_leaving end,
@@ -2763,6 +2778,8 @@ end $$;
 -- ===== Slice L: owners and departments (docs/specs/L-owner-and-departments.md, update #2) =====
 -- An owner is an HR with a protected flag, so the role = 'hr' checks stay as they are.
 alter table public.profiles add column if not exists is_owner boolean not null default false;
+-- Spec S4: HR ticked "may check in on the website" (someone without an Android phone); everyone else checks in in the app.
+alter table public.profiles add column if not exists web_checkin boolean not null default false;
 
 create table if not exists public.departments (
   id     bigint generated always as identity primary key,
