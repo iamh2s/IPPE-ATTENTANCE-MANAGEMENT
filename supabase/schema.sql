@@ -2983,8 +2983,8 @@ language sql immutable set search_path = '' as $$
   select * from (values (1, 'attendance_audit', 'id'), (2, 'attendance', 'id'), (3, 'checkins', 'id'), (4, 'correction_requests', 'id'),
     (5, 'holidays', 'id'), (6, 'work_rules', 'effective_from'), (7, 'leave_requests', 'id'), (8, 'overtime_requests', 'id'),
     (9, 'od_requests', 'id'), (10, 'leave_adjustments', 'id'), (11, 'permission_requests', 'id'), (12, 'policies', 'key'),
-    (13, 'holiday_work_requests', 'id'), (14, 'zones', 'id'), (15, 'status_codes', 'code'), (16, 'profiles', 'id'),
-    (17, 'departments', 'id')) t(ord, name, key)
+    (13, 'holiday_work_requests', 'id'), (14, 'zone_people', 'id'), (15, 'zones', 'id'), (16, 'status_codes', 'code'),
+    (17, 'profiles', 'id'), (18, 'departments', 'id')) t(ord, name, key)
 $$;
 
 -- The backup key, made once in the SQL Editor:  select private.new_backup_key();  It is shown only now: put it in the Apps

@@ -11,9 +11,8 @@ import { join } from 'node:path';
 import { world, createDb, rejectsWith, denied, SKIP, row } from './harness.js';
 import { TABLES, readDriveFolder, runRestore, restoreFile, summarize, connectUrl, restoreFailLine } from '../../scripts/backup/lib.mjs';
 
-// public tables the backup leaves out on purpose, by name. zone_people (spec R1) until devops adds it to lib.mjs TABLES and the
-// restore, with backup_tables() in the same change.
-const EXCLUDED = ['zone_people'];
+// public tables the backup leaves out on purpose, by name
+const EXCLUDED = [];
 const NIL = '00000000-0000-0000-0000-000000000000'; // the backup calls' rate rows: anon has no uid
 
 const newKey = async (db) => (await db.sql('select private.new_backup_key() as k'))[0].k;
