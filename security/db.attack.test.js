@@ -510,7 +510,9 @@ describe('Z: zones and location (step B)', { skip: SKIP }, () => {
     const pos = { args: 'p_lat,p_lng,p_accuracy', types: 'p_lat double precision, p_lng double precision, p_accuracy double precision', v: 'v' };
     // volatile: PostgREST takes them by POST only, so a position never sits in a URL (and an access log)
     // spec M (2026-12-18): start_lunch and end_lunch are dropped, so they must not come back; R18: the OFF takes the position too
-    assert.deepEqual(sig, [{ f: 'check_in', ...pos }, { f: 'check_out', ...pos }, { f: 'ping_location', ...pos }]);
+    // Spec S4: check_in also takes p_app, the app's marker; a boolean, never a time, date or zone.
+    const app = { args: `${pos.args},p_app`, types: `${pos.types}, p_app boolean`, v: 'v' };
+    assert.deepEqual(sig, [{ f: 'check_in', ...app }, { f: 'check_out', ...pos }, { f: 'ping_location', ...pos }]);
     const iso = `${await w.db.today()}T05:30:00.000Z`;
     await w.db.withClock(iso, () => w.db.rpc(w.e1, 'check_in'));
     const [r] = await w.db.sql('select extract(epoch from check_in) * 1000 as ms, att_date::text as d from public.checkins where employee_id = $1', [w.e1.id]);
@@ -1892,5 +1894,76 @@ describe('RO: OD with a time window (Spec R2)', { skip: SKIP }, () => {
     await w.db.withClock(T('18:30:05'), () => w.db.sql('select private.auto_checkout()'));
     assert.equal(await checkOut(w, w.wfh), T('18:30'), 'WFH: ping_location never judges them, so nothing can show they stopped');
     assert.equal(await checkOut(w, w.e1), T('18:30'), 'no zone applies to them: check-in counts anywhere');
+  });
+});
+
+// ---------- SA: Spec S4, the app-only switch and HR's website tick (THREAT_MODEL T-182, T-191; REVIEW S-24) ----------
+describe('SA: app-only check-in (Spec S4)', { skip: SKIP }, () => {
+  let realNow;
+  beforeEach(() => {  // a Wednesday at 10:00 India time, as in Z
+    realNow = Date.now;
+    const offset = Date.parse('2026-12-16T04:30:00Z') - realNow();
+    Date.now = () => realNow() + offset;
+  });
+  afterEach(() => { Date.now = realNow; });
+  const at = (p, extra = {}) => ({ p_lat: p.lat, p_lng: p.lng, p_accuracy: 10, ...extra });
+  const appOnly = (db, on) => db.exec(`create or replace function private.app_only() returns boolean language sql stable set search_path = '' as 'select ${on}'`);
+  const rows = (db) => db.sql('select employee_id, by_app, check_out is null as on from public.checkins order by id');
+
+  test('SA-01 with the switch on, only p_app = true or HR\'s tick checks in; the refusal comes first and writes nothing; a forged p_app is the accepted T-182', async (t) => {
+    const w = await world(t);
+    await w.db.addZone({ by: w.hr, name: 'Head office', ...HQ });
+    await appOnly(w.db, true);
+    for (const extra of [{}, { p_app: false }, { p_app: null }]) await rejectsWith(w.db.rpc(w.e1, 'check_in', at(HQ, extra)), 'use_app');
+    await rejectsWith(w.db.rpc(w.e1, 'check_in', at(north(HQ, 5000))), 'use_app');            // before out_of_zone: says nothing about where zones are
+    await rejectsWith(w.db.rpc(w.e1, 'check_in', { p_lat: 'NaN', p_lng: 0, p_accuracy: 0 }), 'use_app');
+    await rejectsWith(w.db.rpc(w.wfh, 'check_in', at(north(HQ, 5000))), 'use_app', 'WFH needs the app too');
+    await denied(w.db.rpc('anon', 'check_in', at(HQ, { p_app: true })));
+    assert.deepEqual(await rows(w.db), []);
+    // A browser can send p_app: true itself. Accepted (T-182): the day is then an app day, which S5 closes when no reading comes.
+    await w.db.rpc(w.e1, 'check_in', at(HQ, { p_app: true }));
+    await w.db.sql('update public.profiles set web_checkin = true where id = $1', [w.e2.id]);
+    await w.db.rpc(w.e2, 'check_in', at(HQ));
+    assert.deepEqual((await rows(w.db)).map((r) => [r.employee_id, r.by_app]), [[w.e1.id, true], [w.e2.id, false]]);
+    // by_app follows every ON: an app day switched OFF and ON again from the website (ticked) is a website day now.
+    await w.db.sql('update public.profiles set web_checkin = true where id = $1', [w.e1.id]);
+    await w.db.rpc(w.e1, 'check_out', at(HQ));
+    await w.db.rpc(w.e1, 'check_in', at(HQ));
+    assert.equal((await rows(w.db))[0].by_app, false);
+    // Switch off: the website checks in as before, for anyone.
+    await appOnly(w.db, false);
+    assert.equal((await w.db.rpc(w.e4, 'check_in', at(HQ))).by_app, false);
+    // The switch is the owner's: nobody signed in may call or replace it, and others' check-in lists do not show by_app.
+    for (const who of ['anon', w.e1, w.hr]) {
+      await denied(w.db.query(who, 'select private.app_only()'));
+      await denied(w.db.query(who, "create or replace function private.app_only() returns boolean language sql as 'select false'"));
+    }
+    const d = await w.db.today();
+    for (const r of await w.db.rpc(w.hr, 'get_checkins', { p_from: d, p_to: d })) assert.ok(!('by_app' in r), 'by_app in get_checkins');
+  });
+
+  test('SA-10 web_checkin: only HR sets it, through upsert_employee, audited; no one sets it on a profile directly or by any other RPC', async (t) => {
+    const w = await world(t);
+    for (const who of [w.sup, w.e1, w.free]) await rejectsWith(w.db.rpc(who, 'upsert_employee', { p: { id: who.id, web_checkin: true } }), 'forbidden');
+    await denied(w.db.rpc('anon', 'upsert_employee', { p: { id: w.e1.id, web_checkin: true } }));
+    for (const who of ['anon', w.e1, w.sup, w.hr]) await denied(w.db.query(who, `update public.profiles set web_checkin = true where id = '${w.e1.id}'`));
+    assert.deepEqual((await w.db.sql('select count(*)::int as n from public.profiles where web_checkin')), [{ n: 0 }]);
+    await w.db.rpc(w.hr, 'upsert_employee', { p: { id: w.e1.id, web_checkin: true } });
+    const [a] = await w.db.sql(`select changed_by, old_value, new_value from public.attendance_audit where action = 'profile_change' and employee_id = $1 order by id desc limit 1`, [w.e1.id]);
+    assert.equal(a.changed_by, w.hr.id);
+    assert.match(a.old_value + a.new_value, /web_checkin/);
+    // Only save_profile (upsert_employee) writes the column: the import's key list leaves it out.
+    const sql = readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8');
+    const writes = [...sql.matchAll(/^\s*web_checkin\s*=/gm)].length + [...sql.matchAll(/set web_checkin\b/g)].length;
+    assert.equal(writes, 1);
+    await w.db.rpc(w.hr, 'import_employees', { p: [{ emp_code: w.e2.profile.emp_code, full_name: w.e2.profile.full_name, email: w.e2.profile.email, web_checkin: true }] }).catch(() => null);
+    assert.equal((await w.db.sql('select web_checkin from public.profiles where id = $1', [w.e2.id]))[0].web_checkin, false, 'the import set the tick');
+  });
+
+  test('SA-10b HR never ticks themselves for the website (as T-191 planned); another HR\'s tick needs the owner', async (t) => {
+    t.todo('S-24 finding 1: upsert_employee lets any HR set web_checkin on themselves and on other HR (wfh_eligible works the same today); waiting for the master');
+    const w = await world(t);
+    await rejectsWith(w.db.rpc(w.hr, 'upsert_employee', { p: { id: w.hr.id, web_checkin: true } }), 'forbidden');
+    await rejectsWith(w.db.rpc(w.hr, 'upsert_employee', { p: { id: w.hr2.id, web_checkin: true } }), 'owner_only');
   });
 });
